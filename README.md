@@ -71,7 +71,7 @@ datatrust/
 │     ├─ config/             JMS、OpenAPI、Jackson
 │     └─ common/             通用类型与工具
 ├─ frontend/                 React + Vite UI
-├─ packs/movie-dw/           数据集包：套件、规则、引擎、查询
+├─ packs/movie-dw/           数据集包：套件、规则、引擎、查询、golden、fixture
 ├─ docker/                   Compose 与初始化脚本
 ├─ docs/                     架构、分工、契约、流程、AI4SE
 └─ .github/workflows/        CI
@@ -122,13 +122,16 @@ datatrust/
 ## 当前状态
 
 - [x] 目录骨架、Maven、Spring Boot、Flyway
-- [x] `QueryExecutor` SPI v0.1
+- [x] `QueryExecutor` SPI + 三个深度块端口（`ComparisonEngine` / `RunOrchestrator` / `LineageService`）
+- [x] Flyway V1 基线 + V2 验收模型；14 个实体 + Repository
 - [x] Docker Compose（PostgreSQL / Neo4j / ActiveMQ）
-- [x] CI 骨架
-- [x] 分工、契约、流程、AI4SE 文档
-- [ ] PG executor + B01 端到端（W1）
-- [ ] 24 项断言（W2）
-- [ ] Neo4j / Hive fixture（W1–W2）
-- [ ] 报告、问题、Gate、UI（W2–W3）
+- [x] CI 骨架；`mvn test`、`npm run build`、compose config 本地通过
+- [x] 17 条契约 / 35 个实现声明；19 个真实 golden；B01 三引擎 fixture
+- [x] 分工、契约 v1.0、流程、任务卡、开工说明、AI4SE 文档
+- [ ] `movie_dw` 导入脚本 + PG executor + B01 端到端（M2，W1）
+- [ ] 比较引擎实现 + 25 个单测（M2，W1）
+- [ ] JMS 编排 + fixture executor（M3，W1）
+- [ ] Neo4j 血缘与影响分析（M4，W1）
+- [ ] 24 项断言、问题台账、Gate、报告、UI 接真实 API（W2–W3）
 
 范围与“明确不做”清单见 `../DataTrust-项目设计.md`。
