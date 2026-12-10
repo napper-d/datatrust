@@ -18,7 +18,7 @@
 | `gate.yaml` | M1 | YAML schema | D5 |
 | fixture JSON | M3 | JSON schema | D3 |
 | REST API / `ApiError` | M1 | HTTP + JSON | D5 |
-| `Issue` 状态机 | M2 | 状态枚举 | D5 |
+| `Issue` 状态机 | M1 | 状态枚举（4 态） | D5 |
 | `Lineage` schema | M4 | 节点/边 | D7 |
 | `ComparisonEngine` | M2 | Java 接口 + DTO | D5 |
 | `RunOrchestrator` | M3 | Java 接口 + 状态机 | D5 |
@@ -172,6 +172,14 @@ gate:
 ```
 
 > `WARN` 不能掩盖失败，只记录已接受（`ACCEPTED`）的告警或显式豁免。
+
+`warnOnFixtureOnly` 的判定依据是 `test_result.evidence_source`：
+
+| 值 | 含义 | Gate |
+|---|---|---|
+| `LIVE` | 运行期真实连接引擎执行 | 正常判定 |
+| `RECORDED` | 回放真实引擎录下的 fixture | 触发 `warnOnFixtureOnly` |
+| `SYNTHETIC` | 从 golden 复制，仅用于开发 | **不得进入验收运行** |
 
 ## 7. REST API
 
@@ -358,7 +366,7 @@ public record ImpactResult(
 - `goldenVersion` 变化必须在运行记录里留痕（`test_result.golden_version`）。
 - 来源固定为 ETL bench，由 `scripts/import_golden.py` 转换；不手改数值。
 
-### 9.5 Issue 状态机（M2 定义，M1 实现）
+### 9.5 Issue 状态机（M1，4 态）
 
 ```text
 OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED

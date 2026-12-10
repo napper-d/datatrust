@@ -32,15 +32,16 @@ fixtures/
 - 三个引擎的 `B01` 行集**完全相同**，只是顺序不同；比较结果应为 PASS。
 - 当前只有 B01 样例；M3 按需为其余用例录制/生成 fixture。
 
-## 两种 fixture，不能混用
+## 三种证据来源，不能混用
 
-| `source` | 含义 | 能用在哪 |
-|---|---|---|
-| `synthetic-from-golden` | 从 golden 复制并打乱行序 | 比较引擎单测、前端联调、CI |
-| `recorded` | 从真实引擎执行后录制 | 验收证据、演示、报告 |
+| `source` | `test_result.evidence_source` | 含义 | 能用在哪 |
+|---|---|---|---|
+| `synthetic-from-golden` | `SYNTHETIC` | 从 golden 复制并打乱行序 | 比较引擎单测、前端联调、CI |
+| `recorded` | `RECORDED` | 从真实引擎执行后录制 | 验收证据、演示、报告 |
+| （不产生 fixture） | `LIVE` | 运行期直接连引擎执行 | 验收证据、演示、报告 |
 
-- **synthetic 不能当作 Hive/PG/Neo4j 的验收证据**：那等于拿标准答案和标准答案比较，比较结果没有验证意义。
-- 验收运行时，`test_result` 必须记录 `source`；Gate 和报告要区分“现场”与“回放”。
+- **SYNTHETIC 不能当作 Hive/PG/Neo4j 的验收证据**：那等于拿标准答案和标准答案比较，比较结果没有验证意义。
+- 验收运行时，`test_result` 必须记录 `evidence_source`；Gate 和报告要区分“现场 / 录制回放 / 合成”。
 - 录制真实 fixture 时，在文件里补：`source: recorded`、`recordedAt`、`engineVersion`、`queryHash`、`recordedBy`。
 
 ## 用法

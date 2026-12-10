@@ -51,6 +51,12 @@ Hive 启动慢、环境重、现场网络/资源不可控。
 - 报告与 UI 显示 `fixture` 标签。
 - 若现场 live 成功，作为加分项，不写进硬承诺。
 
+**修订（2026-12-11）**
+
+- 新增 `test_result.evidence_source`（V4），取值 `LIVE` / `RECORDED` / `SYNTHETIC`。
+- `SYNTHETIC`（从 golden 复制的 fixture）只用于开发与单测，**不得进入验收运行**；否则等于 golden 与自身比较。
+- `warnOnFixtureOnly` 只对 `RECORDED` 生效，不对 `SYNTHETIC` 生效——`SYNTHETIC` 应直接被拒绝。
+
 ## 未采纳
 
 - 纯现场 Hive：风险不可控。

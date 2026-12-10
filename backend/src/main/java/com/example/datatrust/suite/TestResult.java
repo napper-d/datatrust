@@ -62,6 +62,10 @@ public class TestResult {
     @Column(nullable = false)
     private boolean truncated;
 
+    /** LIVE / RECORDED / SYNTHETIC。见 V4 迁移。 */
+    @Column(name = "evidence_source", nullable = false)
+    private String evidenceSource = "LIVE";
+
     @PrePersist
     void prePersist() {
         if (createdAt == null) {
@@ -97,4 +101,6 @@ public class TestResult {
     public void setGoldenVersion(String goldenVersion) { this.goldenVersion = goldenVersion; }
     public boolean isTruncated() { return truncated; }
     public void setTruncated(boolean truncated) { this.truncated = truncated; }
+    public String getEvidenceSource() { return evidenceSource; }
+    public void setEvidenceSource(String evidenceSource) { this.evidenceSource = evidenceSource; }
 }

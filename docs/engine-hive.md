@@ -28,9 +28,20 @@ B01、B02、B03、B04、B05、B06、B07、B08、B09、B11。
 
 ## 演示策略
 
-1. 默认 fixture：回放 `packs/movie-dw/fixtures/hive/`。
+1. 默认 fixture：回放 `packs/movie-dw/fixtures/queryresult/` 下的 `*-hive.json`。
 2. 若现场 live 可用，切换 `demoMode: live`，报告中标注。
 3. 不承诺现场性能对比；性能数字标注来源与数据版本。
+
+## 证据来源
+
+| 情况 | `evidence_source` | 能否作为验收证据 |
+|---|---|---|
+| 现场连 Hive 执行 | `LIVE` | ✅ |
+| 在真实 Hive 上跑过并录下 fixture | `RECORDED` | ✅ |
+| 从 golden 复制的 fixture | `SYNTHETIC` | ❌ 只能用于开发 |
+
+- 当前仓库里的 `B01-hive.json` 是 `SYNTHETIC`，**不是** Hive 的验收证据。
+- 若第一周内无法获得真实 Hive/Spark 环境，Hive 的 10 条在验收运行中记 `SKIPPED`，并在报告里单列“未验证项”。
 
 ## 验证
 
@@ -41,9 +52,10 @@ mvn -f backend/pom.xml test -Dtest=FixtureExecutorTest
 
 ## 待办
 
-- [ ] 第一周判断 live 是否可行，写入本文。
+- [ ] **D3 前给出环境结论**：本机/实验室能否起 Hive 或 Spark；结论写进本文。
 - [ ] 补全 10 条 SQL 与限制说明。
-- [ ] 录制 B01/B02 的 fixture，带 `recordedAt` 与数据版本。
+- [ ] Hive DDL 与 SQLite → Parquet 装载脚本（可重复执行）。
+- [ ] 环境可用时录制 B01/B02 的 fixture，带 `recordedAt`、`engineVersion`、`queryHash`。
 - [ ] 与 PG 的差异（NULL、日期、精度）逐条记录。
 
 ## 相关
