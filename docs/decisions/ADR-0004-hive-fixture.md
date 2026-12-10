@@ -56,6 +56,8 @@ Hive 启动慢、环境重、现场网络/资源不可控。
 - 新增 `test_result.evidence_source`（V4），取值 `LIVE` / `RECORDED` / `SYNTHETIC`。
 - `SYNTHETIC`（从 golden 复制的 fixture）只用于开发与单测，**不得进入验收运行**；否则等于 golden 与自身比较。
 - `warnOnFixtureOnly` 只对 `RECORDED` 生效，不对 `SYNTHETIC` 生效——`SYNTHETIC` 应直接被拒绝。
+- **“环境重”需要修正**：本项目只验证查询语义，**单机 Hive 或 Spark local 模式就够**，不需要集群。分片、分桶、广播 join 只影响性能，不影响 33 条查询的结果。
+- 因此本 ADR 的选项 3 仍然成立，但“现场 live”的门槛比最初估计低：`SparkSession.enableHiveSupport()` 的 local 模式即可产生 `LIVE` / `RECORDED` 证据。
 
 ## 未采纳
 
