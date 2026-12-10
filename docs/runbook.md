@@ -1,0 +1,128 @@
+# 运行手册
+
+> Owner：M3 ｜ 更新：2026-12-09
+
+## 1. 前置条件
+
+| 工具 | 版本 | 检查 |
+|---|---|---|
+| JDK | 21 | `java -version` |
+| Maven | 3.9+ | `mvn -v` |
+| Node | 20+ | `node -v` |
+| Docker | 24+ | `docker --version` |
+
+## 2. 首次启动
+
+```bash
+# 1) 基础设施
+docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq
+
+# 2) 等待健康
+docker compose -f docker/docker-compose.yml ps
+
+# 3) 后端（连容器 ActiveMQ；默认内嵌 broker 可省略这两行）
+export DATATRUST_BROKER_URL=tcp://localhost:61616
+export DATATRUST_BROKER_IN_MEMORY=false
+mvn -f backend/pom.xml spring-boot:run
+
+# 4) 前端（另开终端）
+cd frontend
+npm install
+npm run dev
+```
+
+首次启动时 Flyway 会自动执行 `V1__baseline.sql` 与 `V2__acceptance_model.sql`。
+
+### 2.1 目标库数据（movie_dw）
+
+`movie_dw` 的数据**不在本仓库**，由 ETL 项目导入或 M2 提供导出脚本。仓库内只提供：
+
+- 表/字段说明：`packs/movie-dw/README.md`
+- 查询契约：`packs/movie-dw/suite.yaml`
+- 比较引擎样例：`packs/movie-dw/golden/B01.json`（标注 `source: sample`）
+- 回放数据：`packs/movie-dw/fixtures/queryresult/`
+
+没有目标库数据时：
+
+- 单元测试用 `FakeQueryExecutor` 与 fixture，不依赖数据库；
+- 集成测试用 Testcontainers，自带空库，只验证 schema 与 SQL 语法；
+- 真实 golden 必须从 ETL bench 结果导入，不能用样例冒充。
+
+## 3. 地址
+
+| 服务 | 地址 | 凭据 |
+|---|---|---|
+| 前端 | <http://localhost:5173> | - |
+| 后端 API | <http://localhost:8080/api> | - |
+| Swagger UI | <http://localhost:8080/swagger-ui.html> | - |
+| 健康检查 | <http://localhost:8080/actuator/health> | - |
+| Neo4j Browser | <http://localhost:7474> | `neo4j` / `datatrust123` |
+| ActiveMQ 控制台 | <http://localhost:8161> | `admin` / `admin` |
+| PostgreSQL | `localhost:5432` | `datatrust` / `datatrust` |
+
+## 4. 环境变量
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `DATATRUST_DB_URL` | `jdbc:postgresql://localhost:5432/datatrust` | 元数据库 |
+| `DATATRUST_DB_USER` | `datatrust` | 元数据库用户 |
+| `DATATRUST_DB_PASSWORD` | `datatrust` | 元数据库密码 |
+| `DATATRUST_BROKER_URL` | `vm://localhost?broker.persistent=false` | JMS |
+| `DATATRUST_BROKER_IN_MEMORY` | `true` | 内嵌 broker |
+| `DATATRUST_NEO4J_URI` | `bolt://localhost:7687` | 图目标库 |
+| `DATATRUST_NEO4J_USER` | `neo4j` | 图库用户 |
+| `DATATRUST_NEO4J_PASSWORD` | `datatrust123` | 与 `NEO4J_AUTH` 一致 |
+| `DATATRUST_EXECUTOR_TIMEOUT_MS` | `60000` | 查询超时 |
+| `DATATRUST_EXECUTOR_MAX_ROWS` | `10000` | 行数上限 |
+| `DATATRUST_PACKS_ROOT` | `../packs` | pack 根目录 |
+| `SERVER_PORT` | `8080` | 后端端口 |
+
+## 5. 常用命令
+
+```bash
+# 编译（跳过测试）
+mvn -f backend/pom.xml -DskipTests package
+
+# 跑测试
+mvn -f backend/pom.xml test
+
+# 只起基础设施
+docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq
+
+# 起全套
+docker compose -f docker/docker-compose.yml --profile full up -d --build
+
+# 看后端日志
+docker compose -f docker/docker-compose.yml logs -f backend
+
+# 重置数据库（会删数据）
+docker compose -f docker/docker-compose.yml down -v
+
+# 前端构建
+cd frontend && npm run build
+```
+
+## 6. 排错
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `Connection refused: 5432` | PG 未启动/端口冲突 | `docker compose ps`；改 `.env` 端口 |
+| Flyway 校验失败 | 改了已执行迁移 | 本地 `down -v` 重建；不要改历史迁移 |
+| `movie_dw` 不存在 | initdb 只在首次执行 | 手动 `CREATE DATABASE movie_dw;` |
+| ActiveMQ 连不上 | broker-url 错/容器未起 | 检查 `DATATRUST_BROKER_URL` |
+| Neo4j 认证失败 | 密码不一致 | 看 `NEO4J_AUTH` 与 `NEO4J_PASSWORD` |
+| Swagger 404 | 路径大小写 | 用 `/swagger-ui.html` |
+| 测试卡住 | Testcontainers 拉镜像慢 | 先 `docker pull`；或跳过集成测试 |
+| 端口 8080 占用 | 其他进程 | `SERVER_PORT=8081` |
+
+## 7. 演示前清单
+
+- [ ] `docker compose ps` 三个基础设施均为 healthy/running。
+- [ ] 后端启动无异常，`/actuator/health` 为 `UP`。
+- [ ] Swagger UI 可打开。
+- [ ] 已导入套件与引擎配置。
+- [ ] B01 在 PG 与 Neo4j 上跑通。
+- [ ] Hive fixture 可回放，报告标注 `fixture`。
+- [ ] 差异页、发现页、Gate 结论可展示。
+- [ ] 断网时演示路径仍可走（fixture）。
+- [ ] 备份一次成功运行的报告与截图。

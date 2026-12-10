@@ -1,0 +1,81 @@
+name: datatrust
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: datatrust-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-datatrust}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-datatrust}
+      POSTGRES_DB: ${POSTGRES_DB:-datatrust}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-datatrust} -d ${POSTGRES_DB:-datatrust}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  neo4j:
+    image: neo4j:5.26-community
+    container_name: datatrust-neo4j
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-datatrust123}
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 1G
+      NEO4J_server_memory_pagecache_size: 512m
+    ports:
+      - "${NEO4J_HTTP_PORT:-7474}:7474"
+      - "${NEO4J_BOLT_PORT:-7687}:7687"
+    volumes:
+      - neo4jdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p ${NEO4J_PASSWORD:-datatrust123} 'RETURN 1' || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+
+  activemq:
+    image: apache/activemq-classic:6.1.4
+    container_name: datatrust-activemq
+    ports:
+      - "${ACTIVEMQ_OPENWIRE_PORT:-61616}:61616"
+      - "${ACTIVEMQ_WEB_PORT:-8161}:8161"
+    volumes:
+      - activemqdata:/opt/apache-activemq/data
+
+  backend:
+    profiles: ["full"]
+    build:
+      context: ../backend
+    container_name: datatrust-backend
+    environment:
+      DATATRUST_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-datatrust}
+      DATATRUST_DB_USER: ${POSTGRES_USER:-datatrust}
+      DATATRUST_DB_PASSWORD: ${POSTGRES_PASSWORD:-datatrust}
+      DATATRUST_BROKER_URL: tcp://activemq:61616
+      DATATRUST_BROKER_IN_MEMORY: "false"
+      DATATRUST_NEO4J_URI: bolt://neo4j:7687
+      DATATRUST_NEO4J_USER: neo4j
+      DATATRUST_NEO4J_PASSWORD: ${NEO4J_PASSWORD:-datatrust123}
+      DATATRUST_PACKS_ROOT: /app/packs
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      activemq:
+        condition: service_started
+    volumes:
+      - ../packs:/app/packs:ro
+
+volumes:
+  pgdata:
+  neo4jdata:
+  activemqdata:

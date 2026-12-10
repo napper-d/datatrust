@@ -1,0 +1,57 @@
+# ADR-0004：Hive 采用 fixture 回放，不承诺现场运行
+
+- 状态：Accepted
+- 日期：2026-12-09
+- 决策者：全员
+- 相关：`executor/fixture`、`packs/movie-dw/engines/hive.yaml`、`docs/testing.md`
+
+## 背景
+
+ETL 项目使用 Hive/Spark 作为分布式引擎。Java 平台需要在 3 周内演示三引擎对比。
+Hive 启动慢、环境重、现场网络/资源不可控。
+
+## 选项
+
+1. **现场跑 Hive**：最有说服力，但启动与稳定性风险高。
+2. **只做 fixture**：稳定，但会被质疑“没有真跑”。
+3. **适配器 + fixture 回放，能 live 则 live**：双轨。
+
+## 决策
+
+选 **3**：
+
+- 实现 `HiveQueryExecutor`（JDBC，方言、超时、行数上限）。
+- 同时实现 `FixtureQueryExecutor`，回放 bench 已记录结果。
+- 演示默认 fixture；若环境可用，现场切 live。
+- 报告中明确标注 `live` / `fixture`，Gate 对“仅 fixture”记 `WARN`。
+
+## 理由
+
+- 保证演示可控，不被环境拖垮。
+- 仍然保留真实适配器与查询实现，不是“假做”。
+- fixture 来自真实历史结果，可交叉验证。
+- 答辩口径诚实：讲清限制，比强行现场跑更可信。
+
+## 后果
+
+**正面**
+
+- CI 与离线演示稳定。
+- Hive 查询逻辑仍会被实现与审查。
+- 性能结论不依赖现场环境。
+
+**负面 / 风险**
+
+- 现场不能声称“Hive 实时对比”。
+- fixture 可能过期，需要记录数据版本。
+
+**缓解**
+
+- fixture 文件带 `recordedAt`、数据版本、引擎版本。
+- 报告与 UI 显示 `fixture` 标签。
+- 若现场 live 成功，作为加分项，不写进硬承诺。
+
+## 未采纳
+
+- 纯现场 Hive：风险不可控。
+- 纯 fixture 且不写适配器：功能分与诚信分都受损。

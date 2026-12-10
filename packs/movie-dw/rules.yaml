@@ -1,0 +1,64 @@
+# 数据质量规则包 v0.1
+# 完整 24 项由 M2 从 ETL docs/05_数据治理.md 导入并核对字段名。
+# 本文件先放已确认的 8 条，作为规则引擎的输入样例。
+
+pack:
+  id: movie-dw
+  version: 1.0.0
+  source: docs/05_数据治理.md（上游 ETL 项目）
+  note: 字段名以 docs/01_数据字典与口径.md 为准；M2 负责逐条核对。
+
+rules:
+  - id: PK_product_asin
+    type: UNIQUENESS
+    target: product
+    params: { columns: [asin] }
+    severity: CRITICAL
+
+  - id: PK_review_review_id
+    type: UNIQUENESS
+    target: review
+    params: { columns: [review_id] }
+    severity: CRITICAL
+
+  - id: PK_entity_entity_id
+    type: UNIQUENESS
+    target: entity
+    params: { columns: [entity_id] }
+    severity: CRITICAL
+
+  - id: PK_person_person_id
+    type: UNIQUENESS
+    target: person
+    params: { columns: [person_id] }
+    severity: CRITICAL
+
+  - id: PK_entity_genre
+    type: UNIQUENESS
+    target: entity_genre
+    params: { columns: [entity_id, genre_id, source] }
+    severity: CRITICAL
+
+  - id: PK_entity_product
+    type: UNIQUENESS
+    target: entity_product
+    params: { columns: [asin] }
+    severity: CRITICAL
+
+  - id: null_entity_year
+    type: NULL_RATE
+    target: entity.year
+    params: { maxRate: 0.65 }
+    severity: MEDIUM
+
+  - id: range_review_rating
+    type: VALUE_RANGE
+    target: review.rating
+    params: { min: 1, max: 5 }
+    severity: HIGH
+
+# TODO(M2): 补齐剩余 16 项
+# - 4 项主键唯一
+# - 7 项外键孤儿
+# - 3 项空值率
+# - 2 项值域/枚举

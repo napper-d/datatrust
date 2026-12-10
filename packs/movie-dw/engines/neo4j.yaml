@@ -1,0 +1,12 @@
+engine:
+  name: neo4j
+  type: NEO4J
+  language: CYPHER
+  dataset: movie_dw
+  uri: bolt://localhost:7687
+  username: neo4j
+  password: ${NEO4J_PASSWORD}
+  readOnly: true
+  timeoutMs: 120000
+  maxRows: 10000
+  owner: M4

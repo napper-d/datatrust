@@ -1,0 +1,15 @@
+engine:
+  name: hive
+  type: HIVE
+  language: SQL
+  dialect: hive
+  dataset: movie_dw
+  url: jdbc:hive2://localhost:10000/movie_dw
+  username: hive
+  password: ${HIVE_PASSWORD:}
+  readOnly: true
+  timeoutMs: 180000
+  maxRows: 10000
+  owner: M3
+  # live：能连就现场跑；fixture：回放 bench 结果（演示默认）
+  demoMode: fixture

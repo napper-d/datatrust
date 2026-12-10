@@ -1,0 +1,49 @@
+# compare — 归一化、比较与差异
+
+> Owner：**M1**
+
+## 职责
+
+- 列映射与类型归一化：数值、字符串、时间、布尔。
+- NULL / NaN / Infinity / `-0.0` 统一处理。
+- 浮点容差（默认 `1e-6`），小数位按契约配置。
+- 行序无关比较：canonical row hash + count map，O(n)。
+- 差异输出：缺失行、多余行、字段级不一致、行数不一致。
+- 与 golden 比较，产出 `PASS` / `FAIL` 与可读 diff。
+
+## 算法要点
+
+```text
+for each row:
+    key = canonicalRowHash(row)
+    counts[key] += 1
+compare counts(expected) vs counts(actual)
+    missing = expected - actual
+    extra   = actual - expected
+```
+
+- 不逐行两两扫描（bench 的 `compare.py` 是 O(n×m)，这里是实质改进）。
+- 哈希必须包含列顺序与归一化后的值。
+- 差异保留原始值，便于定位。
+
+## 不做
+
+- 模糊匹配、语义等价、LLM 判断。
+- 跨引擎的“自动修数据”。
+
+## 第一周
+
+- D3：`Normalizer` + `RowHasher`。
+- D4：`Comparator` + diff DTO。
+- D5：golden 加载与 B01 比较；契约 v1.0 冻结。
+
+## DoD
+
+- 单元测试覆盖 NULL、浮点、`-0.0`、行序、重复行、空结果。
+- 1 万行比较在 1 秒内完成（本地基准）。
+- 差异可直接渲染到 UI。
+
+## 相关
+
+- [契约](../../../../../../../../docs/contracts.md)
+- [测试策略](../../../../../../../../docs/testing.md)

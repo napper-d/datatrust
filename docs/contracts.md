@@ -1,0 +1,364 @@
+# 契约
+
+> Owner：M1 ｜ 更新：2026-12-10 ｜ 状态：**v1.0（已冻结）**
+> 冻结：W1 D2 → v0.1，**2026-12-10 → v1.0**。冻结后修改走本文第 8 节。
+
+契约先行是 4 人并行的前提。引擎 owner 只依赖本文与 `executor/spi`，不互相等代码。
+
+## 1. 契约清单
+
+| 契约 | Owner | 形式 | 冻结 |
+|---|---|---|---|
+| `QueryExecutor` | M1 | Java 接口 | D2 v0.1 / D5 v1.0 |
+| `SchemaIntrospector` | M1 | Java 接口 | D2 v0.1 |
+| `QueryRequest` / `QueryResult` | M1 | Java record | D2 v0.1 / D5 v1.0 |
+| `suite.yaml` | M1 | YAML schema | D3 |
+| `engine.yaml` | M1 | YAML schema | D3 |
+| `rules.yaml` | M2 | YAML schema | D5 |
+| `gate.yaml` | M1 | YAML schema | D5 |
+| fixture JSON | M3 | JSON schema | D3 |
+| REST API / `ApiError` | M1 | HTTP + JSON | D5 |
+| `Issue` 状态机 | M2 | 状态枚举 | D5 |
+| `Lineage` schema | M4 | 节点/边 | D7 |
+| `ComparisonEngine` | M2 | Java 接口 + DTO | D5 |
+| `RunOrchestrator` | M3 | Java 接口 + 状态机 | D5 |
+| `LineageService` | M4 | Java 接口 + DTO | D7 |
+| golden JSON | M1 | JSON schema | D3 |
+| 前端读侧 DTO | M1 | JSON | D5 |
+
+## 2. QueryExecutor
+
+```java
+public interface QueryExecutor {
+    EngineType engineType();
+    QueryResult execute(QueryRequest request);
+}
+```
+
+语义：
+
+- 输入只读查询；实现不得执行 DDL/DML。
+- 超时到点必须取消并抛 `QueryExecutionException`。
+- 超过 `maxRows` 时截断，置 `truncated=true`，不报错。
+- 结果保持数据库返回的列顺序与行顺序；排序由查询自己保证。
+- 不在这里做 NULL/浮点归一化。
+
+`EngineType`：`POSTGRES` / `HIVE` / `NEO4J` / `FIXTURE`。
+`QueryLanguage`：`SQL` / `CYPHER`。
+
+### QueryRequest
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `caseId` | string | 是 | 例如 `B01` |
+| `engine` | enum | 是 | 目标引擎 |
+| `language` | enum | 是 | SQL / CYPHER |
+| `body` | string | 是 | 查询正文 |
+| `parameters` | map | 否 | 值允许 `null` |
+| `timeoutMs` | int | 否 | 0 表示用平台默认 |
+| `maxRows` | int | 否 | 0 表示用平台默认 |
+
+### QueryResult
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `columns` | list<string> | 列名，保持顺序 |
+| `rows` | list<list<object>> | 行数据，元素允许 `null` |
+| `elapsedMs` | long | 执行耗时，不含比较 |
+| `truncated` | boolean | 是否因行数上限截断 |
+
+## 3. suite.yaml
+
+```yaml
+suite:
+  id: movie-dw
+  dataset: movie_dw
+  version: "20261202"
+  defaults:
+    tolerance: 1e-6
+    severity: HIGH
+    timeoutMs: 60000
+    maxRows: 10000
+  cases:
+    - queryId: B01
+      title: 年度电影数
+      tier: core
+      severity: HIGH
+      owners: [M2, M3, M4]
+      implementations:
+        - { engine: postgres, language: SQL, file: queries/postgres/B01.sql }
+        - { engine: hive, language: SQL, file: queries/hive/B01.sql }
+        - { engine: neo4j, language: CYPHER, file: queries/neo4j/B01.cypher }
+```
+
+| 字段 | 说明 |
+|---|---|
+| `tier` | `core` / `coverage` / `showcase` |
+| `severity` | `CRITICAL` / `HIGH` / `MEDIUM` / `LOW` |
+| `tolerance` | 浮点相对/绝对容差，默认 `1e-6` |
+| `file` | 相对 pack 根目录的路径 |
+| `golden` | 相对 pack 根目录的 golden 文件；缺失时运行标记 `SKIPPED` |
+| `implementations` | 为空表示尚未实现，运行时 `SKIPPED` |
+
+**为什么用文件引用而不是内联正文**：避免 YAML 膨胀、减少合并冲突、让每个引擎 owner 独立改自己的文件。
+
+## 4. engine.yaml
+
+```yaml
+engine:
+  name: postgres
+  type: POSTGRES          # POSTGRES | HIVE | NEO4J
+  language: SQL           # SQL | CYPHER
+  dialect: postgres
+  dataset: movie_dw
+  url: jdbc:postgresql://localhost:5432/movie_dw
+  username: datatrust
+  password: ${POSTGRES_PASSWORD}
+  readOnly: true
+  timeoutMs: 60000
+  maxRows: 10000
+```
+
+Neo4j 用 `uri: bolt://localhost:7687`，无 `dialect`。
+
+- 密码只允许环境变量占位，不写明文。
+- `readOnly` 必须为 `true`，否则拒绝注册。
+- Hive 额外有 `demoMode: live | fixture`。
+
+## 5. rules.yaml
+
+```yaml
+pack:
+  id: movie-dw
+  version: 1.0.0
+rules:
+  - id: PK_review_review_id
+    type: UNIQUENESS
+    target: review
+    params: { columns: [review_id] }
+    severity: CRITICAL
+```
+
+| `type` | `params` | 语义 |
+|---|---|---|
+| `UNIQUENESS` | `columns` | 列组合唯一，NULL 不参与 |
+| `FOREIGN_KEY` | `childColumns`, `parentTable`, `parentColumns` | 孤儿检测 |
+| `NULL_RATE` | `maxRate` | 空值比例 ≤ 阈值 |
+| `VALUE_RANGE` | `min`, `max`, `allowed` | 值域/枚举 |
+
+- `target` 为 `table` 或 `table.column`。
+- 复合主键必须写全列，例如 `[entity_id, genre_id, source]`。
+- 规则只读，不修改数据。
+
+## 6. gate.yaml
+
+```yaml
+gate:
+  policy:
+    blockOnCaseFailure: true        # 100% 验收口径：任一未豁免失败 → BLOCK
+    blockOnCriticalAssertion: true
+    blockOnCoreQueryFailure: true
+    warnOnAcceptedOnly: true        # 只有已接受豁免才允许 WARN
+    warnOnFixtureOnly: true
+    warnPerformanceRegression: 0.20
+    ignoreSeverity: [LOW]
+  exitCodes: { PASS: 0, WARN: 0, BLOCK: 1 }
+```
+
+> `WARN` 不能掩盖失败，只记录已接受（`ACCEPTED`）的告警或显式豁免。
+
+## 7. REST API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/engines` | 新增引擎 |
+| POST | `/api/engines/{id}/test` | 测试连接 |
+| POST | `/api/datasets/import` | 导入数据集 |
+| GET | `/api/datasets/{id}/schema` | 表/字段 |
+| POST | `/api/suites/import` | 导入套件 |
+| GET | `/api/suites` | 套件列表 |
+| POST | `/api/runs` | 触发运行（202） |
+| GET | `/api/runs/{id}` | 运行状态 |
+| GET | `/api/runs/{id}/results` | 结果 |
+| GET | `/api/runs/{id}/diff` | 差异 |
+| GET | `/api/reports/{runId}` | 导出报告 |
+| GET | `/api/issues` | 问题列表 |
+| PATCH | `/api/issues/{id}` | 状态流转 |
+| GET | `/api/lineage/{nodeId}/impact` | 影响分析 |
+| POST | `/api/gates/evaluate` | Gate 评估 |
+| POST | `/api/observations/import` | 导入性能数据 |
+| GET | `/api/compare` | 质量/性能对比 |
+
+### 错误模型
+
+```json
+{
+  "code": "EXECUTOR_TIMEOUT",
+  "message": "B01 on postgres exceeded 60000 ms",
+  "details": { "caseId": "B01", "engine": "POSTGRES" },
+  "traceId": "6f1c..."
+}
+```
+
+| HTTP | 场景 |
+|---|---|
+| 400 | 参数校验失败、YAML 不合法 |
+| 404 | 资源不存在 |
+| 409 | 状态冲突（重复运行、非法流转） |
+| 422 | 契约不满足（如缺少 golden） |
+| 500 | 未预期错误 |
+| 504 | 执行超时 |
+
+## 8. 变更流程
+
+1. 在 `docs/rfcs/` 写 RFC：动机、影响、迁移、回滚（模板见 `docs/rfcs/README.md`）。
+2. M1 批准；涉及多模块需相关 owner 同意。
+3. 先改契约与测试，再改实现。
+4. 在 PR 描述中标注 `contract-change`。
+5. 更新本文与模块 README。
+
+**兼容性**：字段只增不改；枚举新增值兼容，删除/重命名是破坏性变更。
+
+## 9. v1.0 端口契约（三个深度块）
+
+三个深度块各暴露一个 Java 端口，M1 的组装层只依赖端口，不依赖实现。
+
+### 9.1 ComparisonEngine（M2）
+
+```java
+public interface ComparisonEngine {
+    ComparisonOutcome compare(ComparisonInput input);
+}
+
+public record ComparisonInput(
+        String caseId,
+        List<String> columns,
+        List<List<Object>> expected,
+        List<List<Object>> actual,
+        CompareOptions options
+) {}
+
+public record CompareOptions(
+        double tolerance,        // 默认 1e-6
+        boolean ignoreRowOrder,  // 默认 true
+        boolean mapByColumnName, // 默认 true
+        NullPolicy nullPolicy    // NULL_EQUALS_NULL / NULL_AS_VALUE
+) {}
+
+public record ComparisonOutcome(
+        boolean pass,
+        String resultHash,
+        Diff diff,
+        long elapsedMs
+) {}
+
+public record Diff(
+        List<RowDiff> missing,
+        List<RowDiff> extra,
+        List<FieldDiff> mismatched,
+        Integer expectedRows,
+        Integer actualRows
+) {}
+```
+
+语义：
+
+- `expected` 与 `actual` 均视为多重集，重复行按次数比较。
+- 浮点按 `|a-b| <= tolerance * max(1, |a|, |b|)`。
+- `-0.0` 与 `0.0` 相等；`NaN` 只与 `NaN` 相等。
+- 差异保留原始值，便于前端定位。
+- 纯函数，无数据库依赖，可单测。
+
+### 9.2 RunOrchestrator（M3）
+
+```java
+public interface RunOrchestrator {
+    void submit(long runId);
+    void cancel(long runId);
+    RunProgress progress(long runId);
+}
+
+public record RunProgress(
+        long runId,
+        RunState state,
+        int completed,
+        int total,
+        Instant updatedAt
+) {}
+
+public enum RunState { PENDING, RUNNING, SUCCESS, FAILED, CANCELLED }
+```
+
+语义：
+
+- `submit` 幂等：同一 `runId` 重复调用不重复执行。
+- 单条用例 `ERROR` 不改变整体 `SUCCESS`，只记录该条状态。
+- 重试 2 次后进 DLQ，`state=FAILED`。
+- `cancel` 后 5 秒内 `state=CANCELLED`。
+- 进度 `completed/total` 单调递增。
+
+### 9.3 LineageService（M4）
+
+```java
+public interface LineageService {
+    CoverageMatrix coverage(long suiteId);
+    ImpactResult impact(String nodeKey, int maxDepth);
+    String toMermaid(long suiteId);
+}
+
+public record CoverageMatrix(
+        List<String> contracts,
+        List<String> engines,
+        Map<String, Map<String, CoverageCell>> cells
+) {}
+
+public record ImpactResult(
+        String root,
+        List<LineageNodeView> nodes,
+        List<LineageEdgeView> edges,
+        boolean truncated
+) {}
+```
+
+节点 kind：`contract / impl / run / diff / finding / gate / table`。
+边 kind：`COVERS / EXECUTES / PRODUCES / RAISES / BLOCKS`。
+
+语义：
+
+- `nodeKey` 形如 `contract:B05`、`table:product`。
+- 影响分析只向下游走；有环时去重，不重复访问。
+- `maxDepth` 默认 6，超过置 `truncated=true`。
+- 表（`table:*`）是背景输入，不作为证据链主方向。
+
+### 9.4 golden JSON（M1 提供，M2 消费）
+
+```json
+{
+  "caseId": "B01",
+  "goldenVersion": "v3",
+  "recordedAt": "2026-12-08T10:00:00Z",
+  "columns": ["year", "movie_count"],
+  "rows": [[1990, 120], [1991, 98]]
+}
+```
+
+- `rows` 允许乱序；比较层负责多重集。
+- `goldenVersion` 变化必须在运行记录里留痕。
+
+### 9.5 Issue 状态机（M2 定义，M1 实现）
+
+```text
+OPEN → TRIAGED → FIXING → VERIFIED → CLOSED
+  │                                      │
+  ├────────────── ACCEPTED（豁免）        │
+  └────────────── WONTFIX                │
+```
+
+- 去重键：`(suiteId, caseId, engine, contractVersion)`。
+- 每次流转写 `issue_event`。
+- 非法流转返回 409。
+
+### 9.6 前端读侧 DTO（M1）
+
+前端只读，不写业务规则。6 个页面需要的字段在 `frontend/src/data/mock.js` 里已有形状，接 API 时以本文 DTO 为准；改字段必须同步改 `mock.js` 并通知全员。
+

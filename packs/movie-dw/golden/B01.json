@@ -1,0 +1,15 @@
+{
+  "caseId": "B01",
+  "goldenVersion": "v0-sample",
+  "recordedAt": "2026-12-10T00:00:00Z",
+  "source": "sample",
+  "note": "样例占位，仅用于比较引擎开发；真实 golden 待从 ETL bench 结果导入。",
+  "columns": ["year", "movie_count"],
+  "rows": [
+    [1990, 120],
+    [1991, 98],
+    [1992, 143],
+    [1993, 87],
+    [1994, 156]
+  ]
+}

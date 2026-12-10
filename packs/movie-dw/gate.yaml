@@ -1,0 +1,17 @@
+# Gate 策略 v0.1
+# 与 backend/gate 的默认策略一致；可在运行请求中覆盖。
+
+gate:
+  policy:
+    blockOnCaseFailure: true
+    blockOnCriticalAssertion: true
+    blockOnCoreQueryFailure: true
+    warnOnAcceptedOnly: true
+    warnOnFixtureOnly: true
+    warnPerformanceRegression: 0.20
+    ignoreSeverity: [LOW]
+
+  exitCodes:
+    PASS: 0
+    WARN: 0
+    BLOCK: 1

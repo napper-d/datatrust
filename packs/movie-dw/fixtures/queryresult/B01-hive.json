@@ -1,0 +1,14 @@
+{
+  "caseId": "B01",
+  "engine": "hive",
+  "columns": ["year", "movie_count"],
+  "rows": [
+    [1994, 156],
+    [1992, 143],
+    [1990, 120],
+    [1991, 98],
+    [1993, 87]
+  ],
+  "elapsedMs": 48,
+  "truncated": false
+}

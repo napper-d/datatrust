@@ -1,0 +1,50 @@
+# docs — 文档索引
+
+> 原则：**决策进 docs，实现细节进模块 README，过程证据进 ai4se。**
+> 上游设计文档在工作区根目录（`../../DataTrust-*.md`），本目录是仓库内的可执行版本。
+
+## 读什么
+
+| 你是 | 先读 | 再读 |
+|---|---|---|
+| 新加入的组员 | [roles.md](roles.md) 第 2、6 节 | [roadmap.md](roadmap.md)、[architecture.md](architecture.md) |
+| 要写代码 | [contracts.md](contracts.md) | 对应模块 README、[tasks/](tasks/) |
+| 要跑起来 | [runbook.md](runbook.md) | [docker/README.md](../docker/README.md) |
+| 要提 PR | [workflow.md](workflow.md) | [testing.md](testing.md) |
+| 要准备答辩 | [architecture.md](architecture.md) | [decisions/](decisions/) + [ai4se/](ai4se/) |
+
+## 文档清单
+
+| 文档 | 内容 | Owner |
+|---|---|---|
+| [architecture.md](architecture.md) | 分层、模块、运行时序、非目标 | M1 |
+| [roles.md](roles.md) | 分工、所有权、查询分配、排期、检查点 | M1 |
+| [roadmap.md](roadmap.md) | 三个深度块、目录发布前置清单、未决问题 | M1 |
+| [tasks/](tasks/) | M2/M3/M4 任务卡（目标、接口、验收、DoD） | 全员 |
+| [contracts.md](contracts.md) | SPI、YAML schema、API、错误模型、冻结流程 | M1 |
+| [workflow.md](workflow.md) | 分支、PR、会议、DoD、提交规范 | M1 |
+| [testing.md](testing.md) | 测试金字塔、Testcontainers、交叉验证、CI | M2 |
+| [runbook.md](runbook.md) | 环境、命令、端口、排错 | M3 |
+| [engine-postgres.md](engine-postgres.md) | PG 方言、坑、验证 | M2 |
+| [engine-hive.md](engine-hive.md) | Hive 限制、fixture、验证 | M3 |
+| [engine-neo4j.md](engine-neo4j.md) | Cypher、图归一化、验证 | M4 |
+| [decisions/](decisions/) | ADR：JMS、分工、元数据存储、Hive 策略 | 全员 |
+| [rfcs/](rfcs/) | 契约变更流程与模板 | M1 |
+| [ai4se/](ai4se/) | 阶段日志、模板、每人记录 | 全员，M1 汇总 |
+
+## 写作约定
+
+- 中文为主，代码/字段/命令用英文。
+- 一篇文档只回答一类问题；超过 300 行就拆。
+- 决策必须写“为什么不选另一个”，否则不算决策。
+- 过期内容直接删，不保留“历史版本”段落（Git 有历史）。
+- 每篇文档头部写 Owner 和最后更新日期。
+
+## 上游文档
+
+| 文档 | 用途 |
+|---|---|
+| `../../DataTrust-项目设计.md` | 提案、范围、减法清单 |
+| `../../DataTrust-技术设计-详细版.md` | 实体、算法、API、3 周排期 |
+| `../../DataTrust-项目结构与分工.md` | 分工讨论稿（本目录 `roles.md` 为权威版） |
+| `../../REUSE.md` | 与 ETL 项目的复用边界（仓库根目录同名文件） |

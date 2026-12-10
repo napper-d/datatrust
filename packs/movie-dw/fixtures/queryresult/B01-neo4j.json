@@ -1,0 +1,14 @@
+{
+  "caseId": "B01",
+  "engine": "neo4j",
+  "columns": ["year", "movie_count"],
+  "rows": [
+    [1991, 98],
+    [1993, 87],
+    [1994, 156],
+    [1990, 120],
+    [1992, 143]
+  ],
+  "elapsedMs": 23,
+  "truncated": false
+}

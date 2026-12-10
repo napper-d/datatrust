@@ -1,0 +1,186 @@
+# 套件契约 v1.0
+# 查询正文按引擎放在 queries/{engine}/，这里只声明用例、golden 与文件引用。
+# 字段说明见 docs/contracts.md §3；实现清单见 docs/roles.md §5。
+
+suite:
+  id: movie-dw
+  dataset: movie_dw
+  version: "20261202"
+  description: 电影数仓三引擎查询一致性与数据质量套件
+  defaults:
+    tolerance: 1e-6
+    severity: HIGH
+    timeoutMs: 60000
+    maxRows: 10000
+
+  cases:
+    - queryId: B01
+      title: 年度电影数
+      tier: core
+      severity: HIGH
+      owners: [M2, M3, M4]
+      golden: golden/B01.json
+      implementations:
+        - { engine: postgres, language: SQL,    file: queries/postgres/B01.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B01.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B01.cypher }
+
+    - queryId: B02
+      title: 年度评论量与均分
+      tier: core
+      severity: HIGH
+      owners: [M2, M3, M4]
+      golden: golden/B02.json
+      implementations:
+        - { engine: postgres, language: SQL,    file: queries/postgres/B02.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B02.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B02.cypher }
+
+    - queryId: B03
+      title: 月度/季度评论量
+      tier: coverage
+      severity: MEDIUM
+      owners: [M2, M3]
+      golden: golden/B03.json
+      implementations:
+        - { engine: postgres, language: SQL, file: queries/postgres/B03.sql }
+        - { engine: hive,     language: SQL, file: queries/hive/B03.sql }
+
+    - queryId: B04
+      title: 周几评论量
+      tier: coverage
+      severity: MEDIUM
+      owners: [M2, M3]
+      golden: golden/B04.json
+      implementations:
+        - { engine: postgres, language: SQL, file: queries/postgres/B04.sql }
+        - { engine: hive,     language: SQL, file: queries/hive/B04.sql }
+
+    - queryId: B05
+      title: 片名检索与版本数
+      tier: core
+      severity: HIGH
+      owners: [M2, M3, M4]
+      golden: golden/B05.json
+      implementations:
+        - { engine: postgres, language: SQL,    file: queries/postgres/B05.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B05.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B05.cypher }
+
+    - queryId: B06
+      title: 导演作品数
+      tier: core
+      severity: HIGH
+      owners: [M2, M3, M4]
+      golden: golden/B06.json
+      implementations:
+        - { engine: postgres, language: SQL,    file: queries/postgres/B06.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B06.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B06.cypher }
+
+    - queryId: B07
+      title: 演员参演/主演作品数
+      tier: core
+      severity: HIGH
+      owners: [M2, M3, M4]
+      golden: golden/B07.json
+      implementations:
+        - { engine: postgres, language: SQL,    file: queries/postgres/B07.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B07.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B07.cypher }
+
+    - queryId: B08
+      title: 类型电影数
+      tier: core
+      severity: HIGH
+      owners: [M2, M3, M4]
+      golden: golden/B08.json
+      implementations:
+        - { engine: postgres, language: SQL,    file: queries/postgres/B08.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B08.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B08.cypher }
+
+    - queryId: B09
+      title: 演员—演员合作 TopN
+      tier: core
+      severity: HIGH
+      owners: [M2, M3, M4]
+      golden: golden/B09.json
+      implementations:
+        - { engine: postgres, language: SQL,    file: queries/postgres/B09.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B09.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B09.cypher }
+
+    - queryId: B10
+      title: 导演—演员合作 TopN
+      tier: coverage
+      severity: MEDIUM
+      owners: [M4]
+      golden: golden/B10.json
+      implementations:
+        - { engine: neo4j, language: CYPHER, file: queries/neo4j/B10.cypher }
+
+    - queryId: B11
+      title: 高分电影 TopN
+      tier: core
+      severity: HIGH
+      owners: [M2, M3, M4]
+      golden: golden/B11.json
+      implementations:
+        - { engine: postgres, language: SQL,    file: queries/postgres/B11.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B11.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B11.cypher }
+
+    - queryId: B12
+      title: 类型 + 年代统计
+      tier: coverage
+      severity: MEDIUM
+      owners: [M2]
+      golden: golden/B12.json
+      implementations:
+        - { engine: postgres, language: SQL, file: queries/postgres/B12.sql }
+
+    - queryId: B13
+      title: 非电影数据量
+      tier: coverage
+      severity: MEDIUM
+      owners: [M2]
+      golden: golden/B13.json
+      implementations:
+        - { engine: postgres, language: SQL, file: queries/postgres/B13.sql }
+
+    - queryId: B14
+      title: 哈利波特系列溯源
+      tier: coverage
+      severity: MEDIUM
+      owners: [M2]
+      golden: golden/B14.json
+      implementations:
+        - { engine: postgres, language: SQL, file: queries/postgres/B14.sql }
+
+    - queryId: S01
+      title: 实体全景
+      tier: showcase
+      severity: LOW
+      owners: [M4]
+      golden: golden/S01.json
+      implementations:
+        - { engine: neo4j, language: CYPHER, file: queries/neo4j/S01.cypher }
+
+    - queryId: S02
+      title: 类型内演员组合
+      tier: showcase
+      severity: LOW
+      owners: [M4]
+      golden: golden/S02.json
+      implementations:
+        - { engine: neo4j, language: CYPHER, file: queries/neo4j/S02.cypher }
+
+    - queryId: S03
+      title: 正面评价占比
+      tier: showcase
+      severity: LOW
+      owners: [M4]
+      golden: golden/S03.json
+      implementations:
+        - { engine: neo4j, language: CYPHER, file: queries/neo4j/S03.cypher }

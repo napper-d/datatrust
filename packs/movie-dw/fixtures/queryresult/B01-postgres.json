@@ -1,0 +1,14 @@
+{
+  "caseId": "B01",
+  "engine": "postgres",
+  "columns": ["year", "movie_count"],
+  "rows": [
+    [1990, 120],
+    [1991, 98],
+    [1992, 143],
+    [1993, 87],
+    [1994, 156]
+  ],
+  "elapsedMs": 12,
+  "truncated": false
+}

@@ -1,0 +1,13 @@
+engine:
+  name: postgres
+  type: POSTGRES
+  language: SQL
+  dialect: postgres
+  dataset: movie_dw
+  url: jdbc:postgresql://localhost:5432/movie_dw
+  username: datatrust
+  password: ${POSTGRES_PASSWORD}
+  readOnly: true
+  timeoutMs: 60000
+  maxRows: 10000
+  owner: M2
