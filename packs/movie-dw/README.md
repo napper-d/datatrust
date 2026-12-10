@@ -7,7 +7,7 @@
 
 ```text
 packs/movie-dw/
-├─ suite.yaml              17 条契约 / 35 个引擎实现
+├─ suite.yaml              17 条契约 / 33 个引擎实现
 ├─ rules.yaml              数据质量规则（24 项断言的子集 + 导入说明）
 ├─ gate.yaml               Gate 策略（100% 口径）
 ├─ engines/
@@ -15,7 +15,7 @@ packs/movie-dw/
 │  ├─ hive.yaml            M3
 │  └─ neo4j.yaml           M4
 ├─ queries/
-│  ├─ postgres/            M2：B01–B09、B11–B14
+│  ├─ postgres/            M2：B01、B02、B05–B09、B11–B14
 │  ├─ hive/                M3：B01–B09、B11
 │  └─ neo4j/               M4：B01、B02、B05–B11、S01–S03
 ├─ golden/                 19 个 golden（17 条契约 + B03/B14 变体）
@@ -25,7 +25,7 @@ packs/movie-dw/
 ## 契约与实现
 
 - **17 条契约**：B01–B14（业务）、S01–S03（展示）。
-- **35 个实现**：同一契约在不同引擎上的查询实现；分配见 [`../../docs/roles.md`](../../docs/roles.md) §5。
+- **33 个实现**：同一契约在不同引擎上的查询实现；分配见 [`../../docs/roles.md`](../../docs/roles.md) §5。
 - `suite.yaml` 只引用文件，不内联 SQL/Cypher；查询正文在 `queries/{engine}/`。
 - 参数、输出列、排序与 golden 的对应关系以 `suite.yaml` 为准。
 

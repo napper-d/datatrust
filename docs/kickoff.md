@@ -13,7 +13,7 @@
 | 12 张表实体 + Repository | `backend/src/main/java/.../{catalog,suite,assertion,issue,gate,lineage,observation,report}/` | ✅ |
 | 三个深度块端口 | `compare/ComparisonEngine.java`、`suite/RunOrchestrator.java`、`lineage/LineageService.java` | ✅ 冻结 |
 | 契约 v1.0 | [`contracts.md`](contracts.md) | ✅ 冻结 |
-| 17 条契约 / 35 个实现 | `packs/movie-dw/suite.yaml` | ✅ |
+| 17 条契约 / 33 个实现 | `packs/movie-dw/suite.yaml` | ✅ |
 | 真实 golden（19 个） | `packs/movie-dw/golden/` | ✅ 来自 ETL bench |
 | B01 三引擎回放 | `packs/movie-dw/fixtures/queryresult/` | ✅ |
 | 测试替身 | `backend/src/test/java/.../testsupport/FakeQueryExecutor.java` | ✅ |
@@ -93,7 +93,7 @@ main                     保护分支，始终可构建
 |---|---|---|
 | 每周一、四 21:00 | 站会（15 分钟） | 昨天 / 今天 / 阻塞 |
 | 每周三、六 | 集成 | `main` 可构建，CI 绿 |
-| W2 末 | 全量联调 | 17 条用例、35 个实现可跑 |
+| W2 末 | 全量联调 | 17 条用例、33 个实现可跑 |
 | W3 中 | 彩排 | 6 页无 mock，报告可导出 |
 | 2026-12-30 | 答辩 | 20 分钟英文 + Q&A |
 
@@ -101,7 +101,7 @@ main                     保护分支，始终可构建
 
 | # | 事项 | 当前默认 | 需要谁确认 |
 |---|---|---|---|
-| 1 | 35 个实现（B03/B04 也做 PG） | 35 | 全员 |
+| 1 | 实现数量 | 33（严格按 ETL 契约，B03/B04 只做 Hive） | 已定 |
 | 2 | 问题状态机 6 态 | OPEN/TRIAGED/FIXING/VERIFIED/CLOSED/ACCEPTED | M1 + M2 |
 | 3 | Gate WARN 只用于已接受豁免 | 是 | 全员 |
 | 4 | Hive 只做 fixture 回放，不现场启动 | 是 | M3 |

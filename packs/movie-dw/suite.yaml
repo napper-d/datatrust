@@ -45,26 +45,24 @@ suite:
       title: 月度/季度评论量
       tier: coverage
       severity: MEDIUM
-      owners: [M2, M3]
+      owners: [M3]
       params: { year: 2010, granularity: month }
       output: [period, review_count]
       golden: golden/B03.json
       goldenVariants:
         quarter: golden/B03.quarter.json
       implementations:
-        - { engine: postgres, language: SQL, file: queries/postgres/B03.sql }
         - { engine: hive,     language: SQL, file: queries/hive/B03.sql }
 
     - queryId: B04
       title: 周几评论量
       tier: coverage
       severity: MEDIUM
-      owners: [M2, M3]
+      owners: [M3]
       params: { year_from: 1900, year_to: 2030 }
       output: [weekday, review_count]
       golden: golden/B04.json
       implementations:
-        - { engine: postgres, language: SQL, file: queries/postgres/B04.sql }
         - { engine: hive,     language: SQL, file: queries/hive/B04.sql }
 
     - queryId: B05

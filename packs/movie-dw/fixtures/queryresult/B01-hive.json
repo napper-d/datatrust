@@ -488,5 +488,7 @@
   ],
   "engine": "hive",
   "elapsedMs": 48,
-  "truncated": false
+  "truncated": false,
+  "source": "synthetic-from-golden",
+  "note": "仅用于比较引擎开发；不是真实引擎执行结果。"
 }

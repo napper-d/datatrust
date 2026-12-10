@@ -200,7 +200,7 @@ M1 前置（第 6 节）
 | **12-12** | 目录发布 | 三人拿到任务卡，`mvn test` 绿，能独立提交 PR |
 | W1 末 | 三个深度块有第一版 | 比较引擎单测绿；编排能跑 Fake；血缘能出 B05 图 |
 | W2 中点 | 真实链路打通 | B01 在 PG 上端到端；前端 3 页接真实 API |
-| W2 末 | 全量 | 17 条用例、35 个实现可跑；断言/问题/Gate 可用 |
+| W2 末 | 全量 | 17 条用例、33 个实现可跑；断言/问题/Gate 可用 |
 | W3 末 | 彩排 | 6 页无 mock；报告可导出；PDF/slides 完成 |
 
 ## 6. 发布目录前必须完成（M1 前置，不列入路线图）
@@ -214,7 +214,7 @@ M1 前置（第 6 节）
 | 3 | 12 张表的实体 + Repository | `catalog/`、`suite/` 等 | M3/M4 | ✅ |
 | 4 | 三个端口接口落成 Java 文件 | `ComparisonEngine`、`RunOrchestrator`、`LineageService` | M2/M3/M4 | ✅ |
 | 5 | `contracts.md` v1.0 冻结 | 接口、DTO、golden schema、状态机、血缘 kind | 全员 | ✅ |
-| 6 | `suite.yaml` 填满 35 条 implementations | 配置 | M2/M3/M4 | ✅ |
+| 6 | `suite.yaml` 填满 33 条 implementations | 配置 | M2/M3/M4 | ✅ |
 | 7 | 19 个 golden + B01 三引擎 fixture | 真实 bench 数据 | M2 | ✅ |
 | 8 | `FakeQueryExecutor` | 测试替身 | M3 | ✅ |
 | 9 | 任务卡 `docs/tasks/m2.md`、`m3.md`、`m4.md` | 文档 | 全员 | ✅ |
@@ -228,7 +228,7 @@ M1 前置（第 6 节）
 
 | # | 问题 | 影响 | 当前默认 | 状态 |
 |---|---|---|---|---|
-| 1 | 35 还是 33 个实现 | 查询分配与工作量 | 35（B03/B04 也做 PG） | 已按 35 落档，待组员确认 |
+| 1 | 实现数量 | 查询分配与工作量 | 33（B03/B04 只做 Hive） | ✅ 已定 |
 | 2 | 问题状态机几态 | DB 与前端不一致 | 6 态 + `WONTFIX` 兼容位 | 已按 6 态落 V2，前端待改 |
 | 3 | Gate 的 WARN 语义 | 100% 口径下是否允许 | 只允许“已接受豁免”用 WARN | 已落 `gate.yaml` |
 | 4 | golden 来源 | 是否重新录制 | 从 ETL bench 导入 | ✅ 19 个已导入 |

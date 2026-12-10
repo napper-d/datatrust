@@ -1,6 +1,6 @@
 # queries/postgres — PostgreSQL 查询实现
 
-> Owner：**M2** ｜ 数量：**13 条**
+> Owner：**M2** ｜ 数量：**11 条**
 
 ## 文件
 
@@ -8,8 +8,6 @@
 |---|---|---|
 | `B01.sql` | 年度电影数 | 先做；`entity.year` 非空 |
 | `B02.sql` | 年度评论量与均分 | 过滤 `v8_class='movie'` |
-| `B03.sql` | 月度/季度评论量 | `granularity` 参数；无评论期间补 0 |
-| `B04.sql` | 周几评论量 | 固定 7 行；周一=1 |
 | `B05.sql` | 片名检索与版本数 | 标题大小写不敏感 |
 | `B06.sql` | 导演作品数 | `strict` 口径 |
 | `B07.sql` | 演员参演/主演作品数 | `ordering` 数字判断 |

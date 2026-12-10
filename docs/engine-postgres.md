@@ -9,9 +9,9 @@
 - 驱动：`org.postgresql:postgresql`
 - 连接串示例：`jdbc:postgresql://localhost:5432/movie_dw`
 
-## 查询范围（13 条）
+## 查询范围（11 条）
 
-B01–B09、B11–B14（共 13 条；B03/B04 也做 PG 实现）。
+B01、B02、B05–B09、B11–B14（共 11 条；B03/B04 按 ETL 契约只做 Hive）。
 
 ## 方言与坑
 
@@ -41,7 +41,7 @@ mvn -f backend/pom.xml test -Dtest=PostgresExecutorTest
 
 ## 待办
 
-- [ ] 第一周补全 13 条 SQL 与文件头注释。
+- [ ] 第一周补全 11 条 SQL 与文件头注释。
 - [ ] 记录每条查询的实际耗时与执行计划。
 - [ ] 与 bench 的 Python 结果做 B01/B02/B09 交叉验证。
 - [ ] 补充索引建议（只记录，不改上游 schema）。
