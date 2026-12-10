@@ -9,6 +9,7 @@
 | `postgres` | `postgres:16-alpine` | 5432 | 元数据库 `datatrust` + 目标库 `movie_dw` |
 | `neo4j` | `neo4j:5.26-community` | 7474 / 7687 | 图目标库 |
 | `activemq` | `apache/activemq-classic:6.1.4` | 61616 / 8161 | JMS |
+| `spark` | `apache/spark:3.5.1` | 10000 / 4040 | 目标数仓（Hive 方言），`--profile hive`，默认不启动 |
 | `backend` | 本地构建 | 8080 | 可选，`--profile full` |
 
 ## 常用命令
@@ -31,6 +32,10 @@ docker exec -it datatrust-postgres psql -U datatrust -d movie_dw
 
 # 起全套（含 backend）
 docker compose -f docker/docker-compose.yml --profile full up -d --build
+
+# 起 Hive 目标数仓（单机 Spark，HiveServer2 监听 10000）
+docker compose -f docker/docker-compose.yml --profile hive up -d spark
+docker exec -it datatrust-spark /opt/spark/bin/beeline -u jdbc:hive2://localhost:10000 -e "SELECT 1"
 
 # 停止
 docker compose -f docker/docker-compose.yml down
@@ -67,6 +72,7 @@ mvn -f backend/pom.xml spring-boot:run
 
 ## 说明
 
-- 现场演示只承诺 PostgreSQL + Neo4j；Hive 用 fixture 回放。
+- 现场演示可承诺 PostgreSQL + Neo4j + 单机 Spark（`--profile hive`）；Hive 查询也可用录制的 fixture 回放。
+- Spark 只跑 `local[4]` + 2g driver，用于验证查询语义，不做集群/性能叙事；容器内 `warehouse` 是临时的，重启后由 M3 的装载脚本重建。
 - ActiveMQ 控制台：<http://localhost:8161>（`admin` / `admin`）。
 - 数据卷命名：`datatrust_pgdata`、`datatrust_neo4jdata`、`datatrust_activemqdata`。

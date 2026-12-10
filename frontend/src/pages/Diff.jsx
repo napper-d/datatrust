@@ -181,7 +181,7 @@ export default function Diff({ notify, onNavigate }) {
             </div>
             <div className="table-foot">
               <span>显示 {rows.length} / {diff.summary.total} 行</span>
-              <span className="muted">Hive 结果来自 fixture 回放（6 天前录制）</span>
+              <span className="muted">Hive 结果来自 live 执行（单机 Spark 3.5.1）</span>
             </div>
           </Card>
 

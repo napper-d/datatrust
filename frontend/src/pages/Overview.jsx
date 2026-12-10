@@ -137,7 +137,7 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
           <div className="engine-foot">
             <div>
               <span>Hive 模式</span>
-              <strong>fixture 回放</strong>
+              <strong>单机 Spark 3.5.1</strong>
             </div>
             <div>
               <span>契约版本</span>

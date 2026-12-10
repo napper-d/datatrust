@@ -48,6 +48,37 @@ services:
     volumes:
       - activemqdata:/opt/apache-activemq/data
 
+  # 被测目标：单机 Spark（Hive 方言 + HiveServer2/Thrift）。
+  # 默认不启动，需要跑 Hive 查询时：docker compose --profile hive up -d spark
+  # 只用于验证查询语义，不用于集群性能对比。
+  spark:
+    profiles: ["hive"]
+    image: apache/spark:3.5.1
+    container_name: datatrust-spark
+    command:
+      - /opt/spark/sbin/start-thriftserver.sh
+      - --master
+      - local[4]
+      - --driver-memory
+      - 2g
+      - --conf
+      - spark.sql.warehouse.dir=/tmp/spark-warehouse
+      - --hiveconf
+      - hive.server2.thrift.port=10000
+      - --hiveconf
+      - hive.server2.thrift.bind.host=0.0.0.0
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
+    ports:
+      - "${SPARK_THRIFT_PORT:-10000}:10000"
+      - "${SPARK_UI_PORT:-4040}:4040"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/10000'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+
   backend:
     profiles: ["full"]
     build:

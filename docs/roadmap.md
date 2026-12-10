@@ -215,14 +215,14 @@ M1 前置（第 6 节）
 | 4 | 三个端口接口落成 Java 文件 | `ComparisonEngine`、`RunOrchestrator`、`LineageService` | M2/M3/M4 | ✅ |
 | 5 | `contracts.md` v1.0 冻结 | 接口、DTO、golden schema、状态机、血缘 kind | 全员 | ✅ |
 | 6 | `suite.yaml` 填满 33 条 implementations | 配置 | M2/M3/M4 | ✅ |
-| 7 | 19 个 golden + B01 三引擎 fixture | 真实 bench 数据 | M2 | ✅ |
+| 7 | 19 个 golden | 真实 bench 数据 | M2 | ✅ |
 | 8 | `FakeQueryExecutor` | 测试替身 | M3 | ✅ |
 | 9 | 任务卡 `docs/tasks/m2.md`、`m3.md`、`m4.md` | 文档 | 全员 | ✅ |
 | 10 | CI 绿：`mvn test` + `npm run build` | `.github/workflows/ci.yml` | 全员 | ✅ 本地通过 |
-| 11 | 环境说明 + `movie_dw` 种子数据 | `runbook.md`、`docker/` | 全员 | 🚧 数据源已说明，导入脚本归 M2 |
+| 11 | 环境说明 + `movie_dw` 种子数据 | `runbook.md`、`docker/` | 全员 | 🚧 单机 Spark 已验证；导入脚本归 M2 |
 | 12 | 开工说明：分支、站会、验收命令 | [`kickoff.md`](kickoff.md) | 全员 | ✅ |
 
-> 剩余唯一硬依赖：M2 的 `sample.sqlite → movie_dw` 导入脚本。它不影响 M3/M4 用 fixture 开工。
+> 剩余唯一硬依赖：M2 的 `sample.sqlite → movie_dw` 导入脚本。它不影响 M3/M4 用 `FakeQueryExecutor` 开工；Hive 环境已就绪。
 
 ## 7. 未决问题
 
@@ -232,7 +232,7 @@ M1 前置（第 6 节）
 | 2 | 问题状态机几态 | DB 与前端不一致 | 4 态：OPEN / FIXING / CLOSED / ACCEPTED | ✅ 已定，V3 + 前端已统一 |
 | 3 | Gate 的 WARN 语义 | 100% 口径下是否允许 | 只允许“已接受豁免”用 WARN | 已落 `gate.yaml` |
 | 4 | golden 来源 | 是否重新录制 | 从 ETL bench 导入 | ✅ 19 个已导入 |
-| 5 | Hive 现场还是 fixture | 演示承诺 | 现场只承诺 PG + Neo4j，Hive 用 fixture | 待 M3 确认 |
+| 5 | Hive 现场还是 fixture | 演示承诺 | 单机 Spark 3.5.1 已在本机验证；默认 live，离线回放 recorded | ✅ 已定 |
 | 6 | 组员认领与每周投入 | 能否按期 | 待认领 | 待确认 |
 
 ## 8. 相关

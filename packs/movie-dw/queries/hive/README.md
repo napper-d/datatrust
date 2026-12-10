@@ -22,7 +22,8 @@
 - 命名参数与 PG 保持一致，便于套件复用。
 - Hive 不支持的部分（某些窗口/日期函数）在文件头注明替代方案。
 - 结果列顺序与 `suite.yaml` 的 `output` 一致。
-- 无法 live 运行时，用 [`../../fixtures/queryresult/`](../../fixtures/queryresult/) 回放。
+- 执行环境：单机 Spark 3.5（`docker compose --profile hive up -d spark`），通过 Spark Thrift Server 的 HiveServer2 协议连接 `localhost:10000`。
+- 运行结果可录制到 [`../../fixtures/recorded/`](../../fixtures/README.md)，供离线回放。
 - 性能数字标注来源，不与 PG 直接下结论。
 
 ## 参考

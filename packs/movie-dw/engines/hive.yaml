@@ -5,11 +5,11 @@ engine:
   dialect: hive
   dataset: movie_dw
   url: jdbc:hive2://localhost:10000/movie_dw
-  username: hive
+  username: spark
   password: ${HIVE_PASSWORD:}
   readOnly: true
   timeoutMs: 180000
   maxRows: 10000
   owner: M3
-  # live：能连就现场跑；fixture：回放 bench 结果（演示默认）
-  demoMode: fixture
+  # live：连单机 Spark（默认，docker compose --profile hive）；fixture：离线回放 recorded
+  demoMode: live

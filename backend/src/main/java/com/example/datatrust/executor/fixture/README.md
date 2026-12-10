@@ -12,32 +12,38 @@
 
 ```text
 packs/movie-dw/fixtures/
-├─ hive/B01.json
-├─ hive/B02.json
-└─ ...
+├─ recorded/            # 真实引擎执行后录制，可用于验收
+│  └─ {caseId}-{engine}.json
+└─ dev/                 # 手写/极小样例，禁止进入验收运行
+   └─ {caseId}-{engine}.dev.json
 ```
 
 ```json
 {
   "caseId": "B01",
-  "engine": "HIVE",
-  "recordedAt": "2026-12-08T10:00:00Z",
+  "engine": "hive",
+  "recordedAt": "2026-12-15T10:00:00Z",
+  "engineVersion": "Spark 3.5.1",
+  "queryHash": "sha256:...",
+  "recordedBy": "M3",
   "columns": ["year", "entity_count"],
   "rows": [[1994, 120], [1995, 98]],
-  "elapsedMs": 4210
+  "elapsedMs": 4210,
+  "source": "recorded"
 }
 ```
 
 ## 规则
 
 - 回放结果不参与性能结论，只参与正确性比较。
-- 报告中标注 `fixture`，Gate 默认不把 fixture 当作 live 证据。
+- `recorded/` 写入 `evidence_source=RECORDED`；`dev/` 写入 `SYNTHETIC`，验收运行直接拒绝。
 - 文件缺失时返回 `SKIPPED`，不是 `ERROR`。
+- 不保留从 golden 复制的整份结果文件。
 
 ## 第一周
 
 - D1：定义文件格式与加载器。
-- D2：B01/B02 fixture 回放。
+- D2：B01/B02 真实录制 + 回放。
 - D3–D5：接入 suite 执行链。
 
 ## DoD

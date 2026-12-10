@@ -15,8 +15,8 @@
 | 契约 v1.0 | [`contracts.md`](contracts.md) | ✅ 冻结 |
 | 17 条契约 / 33 个实现 | `packs/movie-dw/suite.yaml` | ✅ |
 | 真实 golden（19 个） | `packs/movie-dw/golden/` | ✅ 来自 ETL bench |
-| B01 三引擎回放 | `packs/movie-dw/fixtures/queryresult/` | ✅ |
 | 测试替身 | `backend/src/test/java/.../testsupport/FakeQueryExecutor.java` | ✅ |
+| Hive/Spark 环境 | `docker/docker-compose.yml`（`--profile hive`） | ✅ 单机 Spark 3.5.1，已冒烟通过 |
 | 任务卡 | [`tasks/m2.md`](tasks/m2.md)、[`tasks/m3.md`](tasks/m3.md)、[`tasks/m4.md`](tasks/m4.md) | ✅ |
 | 运行手册 | [`runbook.md`](runbook.md) | ✅ |
 | CI | `.github/workflows/ci.yml` | ✅ 本地等价命令通过 |
@@ -26,6 +26,9 @@
 ```bash
 git clone <repo> && cd datatrust
 docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq
+
+# 需要跑 Hive 查询时（M3）：单机 Spark + HiveServer2，端口 10000
+docker compose -f docker/docker-compose.yml --profile hive up -d spark
 
 # 后端（默认内嵌 broker，可省略环境变量）
 mvn -f backend/pom.xml spring-boot:run
@@ -64,7 +67,7 @@ main                     保护分支，始终可构建
 
 1. 读 [`tasks/m2.md`](tasks/m2.md) 与 `ComparisonEngine`。
 2. 先写比较引擎单测（NULL、`-0.0`、浮点容差、行序、重复行），再写实现。
-3. 用 `golden/B01.json` + 三个 fixture 跑通“三引擎结果一致”。
+3. 用 `golden/B01.json` + `FakeQueryExecutor` 构造的“三份相同结果”跑通“三引擎一致”路径。
 4. 再做 `movie_dw` 导入脚本与 B01/B02 的 PG 查询。
 
 **第一周交付**：`ComparisonEngine` 实现 + 25 个单测绿 + B01 在 PG 上返回 120 行。
@@ -104,7 +107,7 @@ main                     保护分支，始终可构建
 | 1 | 实现数量 | 33（严格按 ETL 契约，B03/B04 只做 Hive） | 已定 |
 | 2 | 问题状态机 | 4 态：OPEN / FIXING / CLOSED / ACCEPTED（已定） | — |
 | 3 | Gate WARN 只用于已接受豁免 | 是 | 全员 |
-| 4 | Hive 只做 fixture 回放，不现场启动 | 是 | M3 |
+| 4 | Hive 环境 | 单机 Spark 3.5.1（compose `--profile hive`），已验证；M3 维护 SQL/装载 | 已定 |
 | 5 | 每周投入时长 | 待填 | 各自 |
 
 ## 7. 遇到问题时

@@ -31,8 +31,8 @@
         │  issue / lineage / gate      │
         └───┬───────────┬──────────┬───┘
             │           │          │
-      PostgreSQL     Neo4j      Hive / Fixture
-      (M2, live)    (M4, live)   (M3, fixture)
+      PostgreSQL     Neo4j      Hive / Spark
+      (M2, live)    (M4, live)   (M3, live 优先)
             │
       PostgreSQL metadata + ActiveMQ
 ```
@@ -98,7 +98,7 @@ POST /api/runs
 | PostgreSQL `datatrust` | 元数据、运行、结果、问题、血缘 | Flyway 管理 |
 | PostgreSQL `movie_dw` | 查询目标（关系型） | 只读 |
 | Neo4j | 查询目标（图） | 只读 |
-| Hive / fixture | 查询目标（分布式） | 默认 fixture |
+| Hive / Spark（单机） | 查询目标（Hive 方言） | live 优先，`--profile hive` |
 | ActiveMQ | 运行消息 | 本地内嵌或容器 |
 
 表清单见 [`backend/src/main/resources/db/migration/V1__baseline.sql`](../backend/src/main/resources/db/migration/V1__baseline.sql)。

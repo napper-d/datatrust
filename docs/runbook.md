@@ -71,9 +71,9 @@ M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可�
 
 #### 没有目标库数据时
 
-- 单元测试用 `FakeQueryExecutor` 与 `fixtures/queryresult/`，不依赖数据库；
+- 单元测试用 `FakeQueryExecutor`（结果在代码里构造），不依赖数据库，也不读 fixture 文件；
 - 集成测试用 Testcontainers，自带空库，只验证 schema 与 SQL 语法；
-- 比较引擎的单测直接用 `golden/` + fixture，不需要真实引擎；
+- 比较引擎的单测直接用 `golden/` + 代码构造的 `QueryResult`，不需要真实引擎；
 - 真实 golden 必须来自 ETL bench，不能用样例冒充。
 
 ## 3. 地址
@@ -87,6 +87,8 @@ M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可�
 | Neo4j Browser | <http://localhost:7474> | `neo4j` / `datatrust123` |
 | ActiveMQ 控制台 | <http://localhost:8161> | `admin` / `admin` |
 | PostgreSQL | `localhost:5432` | `datatrust` / `datatrust` |
+| Hive / Spark Thrift | `jdbc:hive2://localhost:10000` | 无认证（本地） |
+| Spark UI | <http://localhost:4040> | 仅 `--profile hive` 时 |
 
 ## 4. 环境变量
 

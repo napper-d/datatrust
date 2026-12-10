@@ -59,9 +59,9 @@
 
 ## 4. Fixture 策略
 
-- Hive 不承诺现场运行；CI 与演示默认用 fixture。
-- fixture 来自 bench 的历史结果，文件格式见 `docs/contracts.md`。
-- 报告中标注 `fixture`；Gate 默认把“仅 fixture 覆盖”记为 `WARN`。
+- Hive 默认 live（单机 Spark 3.5.1，`--profile hive`）；CI 与离线演示用 `fixtures/recorded/` 回放。
+- `recorded/` 来自真实执行，带 `recordedAt`、`engineVersion`、`queryHash`；`dev/` 只给开发用，不能进验收运行。
+- 报告中标注 `LIVE` / `RECORDED`；Gate 把“仅 RECORDED 覆盖”记为 `WARN`，`SYNTHETIC` 直接拒绝。
 - 缺 fixture → `SKIPPED`，不是 `ERROR`。
 
 ## 5. 与 bench 交叉验证

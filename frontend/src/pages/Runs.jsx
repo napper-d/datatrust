@@ -38,7 +38,7 @@ function Pipeline({ run }) {
     { label: '创建运行', detail: `test_run ${run.id.slice(-4)}`, time: '13:42:03' },
     { label: 'JMS 入队', detail: 'quality.run.queue', time: '13:42:03' },
     { label: 'PostgreSQL', detail: '11 条查询', time: '13:42:04' },
-    { label: 'Hive fixture', detail: '10 条查询', time: '13:42:05' },
+    { label: 'Hive / Spark', detail: '10 条查询', time: '13:42:05' },
     { label: 'Neo4j', detail: '12 条查询', time: '13:42:06' },
     { label: '归一化比较', detail: '131 行 / 3 引擎', time: '13:42:07' },
     { label: '证据与 Gate', detail: `${run.gate} · 100% 目标`, time: '13:42:08' }

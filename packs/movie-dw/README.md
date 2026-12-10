@@ -19,7 +19,9 @@ packs/movie-dw/
 │  ├─ hive/                M3：B01–B09、B11
 │  └─ neo4j/               M4：B01、B02、B05–B11、S01–S03
 ├─ golden/                 19 个 golden（17 条契约 + B03/B14 变体）
-└─ fixtures/queryresult/   回放数据（当前 B01 三引擎）
+└─ fixtures/                回放数据（当前为空，由 M3 录制后产生）
+   ├─ recorded/             真实执行后录制，可用于验收
+   └─ dev/                  开发样例，禁止进入验收运行
 ```
 
 ## 契约与实现

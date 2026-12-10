@@ -5,7 +5,8 @@
 
 检查项：
   1. golden/*.json 可解析，rowCount 与 rows 长度一致，每行列数与 columns 一致。
-  2. fixtures/queryresult/*.json 可解析，每行列数与 columns 一致。
+  2. fixtures/recorded/*.json 可解析，带录制元数据；fixtures/dev/*.json 可解析。
+     两者每行列数都与 columns 一致。
   3. suite.yaml 用例数 = 17，实现数 = 33。
   4. suite.yaml 引用的 golden / fixture / 查询文件都存在。
   5. 每条用例的 implementations 与 docs/roles.md 的 33 条分配一致（数量层面）。
@@ -39,7 +40,8 @@ def load_json(path):
 
 
 golden_dir = pack / "golden"
-fixture_dir = pack / "fixtures" / "queryresult"
+fixture_recorded_dir = pack / "fixtures" / "recorded"
+fixture_dev_dir = pack / "fixtures" / "dev"
 suite_path = pack / "suite.yaml"
 
 for path in sorted(golden_dir.glob("*.json")):
@@ -55,15 +57,32 @@ for path in sorted(golden_dir.glob("*.json")):
             fail(f"{path.relative_to(root)}: 第 {index} 行 {len(row)} 列，应为 {len(columns)}")
             break
 
-for path in sorted(fixture_dir.glob("*.json")):
-    payload = load_json(path)
-    if payload is None:
-        continue
+def check_rows(path, payload):
     columns = payload.get("columns") or []
     for index, row in enumerate(payload.get("rows") or []):
         if len(row) != len(columns):
             fail(f"{path.relative_to(root)}: 第 {index} 行 {len(row)} 列，应为 {len(columns)}")
             break
+
+
+for path in sorted(fixture_recorded_dir.glob("*.json")):
+    payload = load_json(path)
+    if payload is None:
+        continue
+    check_rows(path, payload)
+    if payload.get("source") != "recorded":
+        fail(f"{path.relative_to(root)}: source 应为 recorded，实际 {payload.get('source')!r}")
+    for key in ("recordedAt", "engineVersion", "queryHash"):
+        if not payload.get(key):
+            fail(f"{path.relative_to(root)}: 录制 fixture 缺少 {key}")
+
+for path in sorted(fixture_dev_dir.glob("*.json")):
+    payload = load_json(path)
+    if payload is None:
+        continue
+    check_rows(path, payload)
+    if payload.get("source") != "dev":
+        fail(f"{path.relative_to(root)}: source 应为 dev，实际 {payload.get('source')!r}")
 
 if not suite_path.exists():
     fail("packs/movie-dw/suite.yaml 不存在")
@@ -103,5 +122,6 @@ print(
     f"OK: {CASE_COUNT} cases, {IMPLEMENTATION_COUNT} implementations "
     f"(postgres 11 / hive 10 / neo4j 12), "
     f"{len(list(golden_dir.glob('*.json')))} golden, "
-    f"{len(list(fixture_dir.glob('*.json')))} fixtures"
+    f"{len(list(fixture_recorded_dir.glob('*.json')))} recorded fixtures, "
+    f"{len(list(fixture_dev_dir.glob('*.json')))} dev fixtures"
 )

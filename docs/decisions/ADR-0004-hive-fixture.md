@@ -1,14 +1,16 @@
-# ADR-0004：Hive 采用 fixture 回放，不承诺现场运行
+# ADR-0004：Hive 采用单机 Spark live + fixture 回放双轨
 
-- 状态：Accepted
+- 状态：Accepted（2026-12-11 修订）
 - 日期：2026-12-09
 - 决策者：全员
-- 相关：`executor/fixture`、`packs/movie-dw/engines/hive.yaml`、`docs/testing.md`
+- 相关：`executor/hive`、`executor/fixture`、`packs/movie-dw/engines/hive.yaml`、`docs/testing.md`
 
 ## 背景
 
 ETL 项目使用 Hive/Spark 作为分布式引擎。Java 平台需要在 3 周内演示三引擎对比。
-Hive 启动慢、环境重、现场网络/资源不可控。
+最初担心 Hive 启动慢、环境重、现场不可控。
+
+**2026-12-11 实测修正**：单机 Spark 3.5.1（`local[4]` + 2g driver）在本机 Docker 中约 1 分钟启动，空闲约 800 MiB 内存，HiveServer2 正常提供 `jdbc:hive2://localhost:10000`。本项目只验证查询语义，不需要集群。
 
 ## 选项
 
@@ -18,12 +20,13 @@ Hive 启动慢、环境重、现场网络/资源不可控。
 
 ## 决策
 
-选 **3**：
+选 **3**，并在 2026-12-11 调整为 **live 优先**：
 
 - 实现 `HiveQueryExecutor`（JDBC，方言、超时、行数上限）。
-- 同时实现 `FixtureQueryExecutor`，回放 bench 已记录结果。
-- 演示默认 fixture；若环境可用，现场切 live。
-- 报告中明确标注 `live` / `fixture`，Gate 对“仅 fixture”记 `WARN`。
+- 同时实现 `FixtureQueryExecutor`，回放真实执行录下的结果。
+- **演示默认 live**：`docker compose --profile hive up -d spark` 起单机 Spark，后端连 `jdbc:hive2://localhost:10000/movie_dw`。
+- 环境不可用时回放 `fixtures/recorded/`。
+- 报告中明确标注 `LIVE` / `RECORDED`；Gate 对“仅 RECORDED”记 `WARN`。
 
 ## 理由
 
@@ -58,6 +61,7 @@ Hive 启动慢、环境重、现场网络/资源不可控。
 - `warnOnFixtureOnly` 只对 `RECORDED` 生效，不对 `SYNTHETIC` 生效——`SYNTHETIC` 应直接被拒绝。
 - **“环境重”需要修正**：本项目只验证查询语义，**单机 Hive 或 Spark local 模式就够**，不需要集群。分片、分桶、广播 join 只影响性能，不影响 33 条查询的结果。
 - 因此本 ADR 的选项 3 仍然成立，但“现场 live”的门槛比最初估计低：`SparkSession.enableHiveSupport()` 的 local 模式即可产生 `LIVE` / `RECORDED` 证据。
+- **2026-12-11 环境已验证**：`docker/docker-compose.yml` 新增 `spark` 服务（`profiles: ["hive"]`，`apache/spark:3.5.1`，`local[4]`，driver 2g）。冒烟 `CREATE/INSERT/SELECT/DROP` 返回 `rows=3, total=6`，宿主机可连 `127.0.0.1:10000`。演示默认改为 live。
 
 ## 未采纳
 

@@ -1,13 +1,17 @@
 # Hive / Spark 引擎说明
 
-> Owner：M3 ｜ 更新：2026-12-09 ｜ 状态：待第一周填写
+> Owner：M3 ｜ 更新：2026-12-11 ｜ 状态：单机 Spark 3.5.1 **已验证可用**（HiveServer2 / Thrift，`localhost:10000`）
 
 ## 连接
 
-- 目标库：`movie_dw`
-- 连接串示例：`jdbc:hive2://localhost:10000/movie_dw`
-- 演示模式：`fixture`（默认）/ `live`
+- 目标库：`movie_dw`（Spark 中为 database，需由 M3 的装载脚本创建）
+- 连接串：`jdbc:hive2://localhost:10000/movie_dw`
+- 启动：`docker compose -f docker/docker-compose.yml --profile hive up -d spark`
+- 形态：单机 `local[4]`，driver 2g，`spark.sql.warehouse.dir=/tmp/spark-warehouse`
+- 演示模式：`live`（默认，容器可用）/ `fixture`（离线回放）
 - 决策背景：[ADR-0004](decisions/ADR-0004-hive-fixture.md)
+
+> 2026-12-11 实测：容器启动约 1 分钟，空闲内存约 800 MiB；`CREATE TABLE` → `INSERT` → `SELECT count(*), sum()` 返回 `3 / 6`；宿主机到 `127.0.0.1:10000` 可连通。
 
 ## 查询范围（10 条）
 
@@ -38,34 +42,43 @@ B01、B02、B03、B04、B05、B06、B07、B08、B09、B11。
 
 ## 演示策略
 
-1. 默认 fixture：回放 `packs/movie-dw/fixtures/queryresult/` 下的 `*-hive.json`。
-2. 若现场 live 可用，切换 `demoMode: live`，报告中标注。
+1. 默认 **live**：`--profile hive` 启动单机 Spark，后端连 `jdbc:hive2://localhost:10000/movie_dw`。
+2. 离线时回放 `packs/movie-dw/fixtures/recorded/` 下由真实执行录制的 `{caseId}-hive.json`。
 3. 不承诺现场性能对比；性能数字标注来源与数据版本。
 
 ## 证据来源
 
 | 情况 | `evidence_source` | 能否作为验收证据 |
 |---|---|---|
-| 现场连 Hive 执行 | `LIVE` | ✅ |
-| 在真实 Hive 上跑过并录下 fixture | `RECORDED` | ✅ |
+| 现场连 Hive/Spark 执行 | `LIVE` | ✅ |
+| 在真实 Hive/Spark 上跑过并录下 fixture | `RECORDED` | ✅ |
 | 从 golden 复制的 fixture | `SYNTHETIC` | ❌ 只能用于开发 |
 
-- 当前仓库里的 `B01-hive.json` 是 `SYNTHETIC`，**不是** Hive 的验收证据。
-- 若第一周内无法获得真实 Hive/Spark 环境，Hive 的 10 条在验收运行中记 `SKIPPED`，并在报告里单列“未验证项”。
+- 仓库里**不再保留**从 golden 复制的整份结果文件；`fixtures/recorded/` 在第一份真实录制产生前为空。
+- 环境已验证可用，Hive 的 10 条按 `LIVE` / `RECORDED` 进入验收运行，不再预设 `SKIPPED`。
 
 ## 验证
 
 ```bash
-# fixture 回放（不需要 Hive）
-mvn -f backend/pom.xml test -Dtest=FixtureExecutorTest
+# 启动单机 Spark + HiveServer2
+docker compose -f docker/docker-compose.yml --profile hive up -d spark
+docker ps --filter name=datatrust-spark
+
+# 冒烟：建表、写入、聚合、删表
+docker exec datatrust-spark /opt/spark/bin/beeline \
+  -u "jdbc:hive2://localhost:10000" --silent=true \
+  -e "CREATE TABLE dt_smoke (a INT); INSERT INTO dt_smoke VALUES (1),(2),(3);
+      SELECT count(*) AS rows, sum(a) AS total FROM dt_smoke; DROP TABLE dt_smoke;"
 ```
+
+预期：`rows=3`、`total=6`。
 
 ## 待办
 
-- [ ] **D3 前给出环境结论**：本机/实验室能否起 Hive 或 Spark；结论写进本文。
+- [x] **环境结论（2026-12-11）**：本机 Docker 可起单机 Spark 3.5.1，HiveServer2 可用，无需集群。
 - [ ] 补全 10 条 SQL 与限制说明。
 - [ ] Hive DDL 与 SQLite → Parquet 装载脚本（可重复执行）。
-- [ ] 环境可用时录制 B01/B02 的 fixture，带 `recordedAt`、`engineVersion`、`queryHash`。
+- [ ] 在 `movie_dw` 上跑 B01/B02，录制 fixture，带 `recordedAt`、`engineVersion`、`queryHash`。
 - [ ] 与 PG 的差异（NULL、日期、精度）逐条记录。
 
 ## 相关

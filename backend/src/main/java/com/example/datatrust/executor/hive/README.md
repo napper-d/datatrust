@@ -7,25 +7,26 @@
 - Hive JDBC 连接、方言、超时、最大行数。
 - 结构自省：库、表、分区、字段。
 - 实现 **10 条查询**：B01、B02、B05–B09、B11、B03–B04。
-- 演示策略：能连 live 就 live；否则用 `FixtureQueryExecutor` 回放。
-- 记录 Hive 限制（启动慢、类型差异、无事务）。
+- 演示策略：**live 优先**（`docker compose --profile hive up -d spark`）；离线时用 `FixtureQueryExecutor` 回放 `recorded/`。
+- 记录 Hive 限制（类型差异、无事务、启动耗时）。
 
 ## 关键点
 
-- 现场只承诺 PG + Neo4j；Hive 不承诺现场跑，必须在答辩口径中说明。
-- fixture 结果来自 bench 的 `bench/results/`，文件名与用例编号对应。
+- 单机 Spark 3.5.1 已验证：`jdbc:hive2://localhost:10000`，`local[4]`，driver 2g，空闲约 800 MiB。
+- 本项目验证查询语义，不需要集群；分片/分桶只影响性能。
+- `fixtures/recorded/` 只存真实执行录下的结果；`fixtures/dev/` 只给开发用，不能进验收运行。
 - 与 PG 的差异（NULL 排序、除法、日期截断）写入 `docs/engine-hive.md`。
 
 ## 第一周
 
-- D1：JDBC spike，判断 live 还是 fixture。
+- D1：JDBC spike，确认连上 `localhost:10000`。
 - D2：fixture executor + B01/B02。
 - D3–D4：B05–B09。
 - D5：Docker Compose 骨架 + CI 骨架。
 
 ## DoD
 
-- 10 条查询在 Hive 或 fixture 上可执行、可比较。
+- 10 条查询在 live Spark 或 `recorded/` 回放上可执行、可比较。
 - fixture 回放可离线运行，CI 不依赖 Hive。
 - 限制与未覆盖项写清楚。
 

@@ -124,9 +124,9 @@ datatrust/
 - [x] 目录骨架、Maven、Spring Boot、Flyway
 - [x] `QueryExecutor` SPI + 三个深度块端口（`ComparisonEngine` / `RunOrchestrator` / `LineageService`）
 - [x] Flyway V1 基线 + V2 验收模型；14 个实体 + Repository
-- [x] Docker Compose（PostgreSQL / Neo4j / ActiveMQ）
+- [x] Docker Compose（PostgreSQL / Neo4j / ActiveMQ；`--profile hive` 追加单机 Spark 3.5.1，已验证）
 - [x] CI 骨架；`mvn test`、`npm run build`、compose config 本地通过
-- [x] 17 条契约 / 33 个实现声明；19 个真实 golden；B01 三引擎 fixture
+- [x] 17 条契约 / 33 个实现声明；19 个真实 golden
 - [x] 分工、契约 v1.0、流程、任务卡、开工说明、AI4SE 文档
 - [ ] `movie_dw` 导入脚本 + PG executor + B01 端到端（M2，W1）
 - [ ] 比较引擎实现 + 25 个单测（M2，W1）
