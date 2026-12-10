@@ -1,0 +1,33 @@
+{
+  "caseId": "B07",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "person_id": null,
+    "person_name": "Charles King",
+    "strict": true
+  },
+  "columns": [
+    "person_id",
+    "name",
+    "acted_count",
+    "lead_count"
+  ],
+  "rowCount": 2,
+  "rows": [
+    [
+      "nm0454559",
+      "Charles King",
+      24,
+      7
+    ],
+    [
+      "nm0454558",
+      "Charles King",
+      3,
+      3
+    ]
+  ]
+}

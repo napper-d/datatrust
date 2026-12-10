@@ -1,0 +1,78 @@
+{
+  "caseId": "B05",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "keyword": "Harry",
+    "limit": 20
+  },
+  "columns": [
+    "entity_id",
+    "display_title",
+    "year",
+    "version_count",
+    "product_count",
+    "review_count"
+  ],
+  "rowCount": 7,
+  "rows": [
+    [
+      "E6300183750",
+      "The Trouble With Harry, Alfred Hitchcock's",
+      1955,
+      4,
+      4,
+      45
+    ],
+    [
+      "E6301511034",
+      "Harry and Tonto",
+      1974,
+      2,
+      2,
+      33
+    ],
+    [
+      "E6302111099",
+      "Strange Affair of Uncle Harry",
+      1945,
+      1,
+      1,
+      1
+    ],
+    [
+      "EB0059GVBIK",
+      "Langdon, Harry Comedy Classics: Boobs In The Woods",
+      1925,
+      1,
+      1,
+      1
+    ],
+    [
+      "EB000ZECQ08",
+      "Harry Potter and the Half-Blood Prince (Single-Disc Full Screen Edition)",
+      2009,
+      9,
+      9,
+      0
+    ],
+    [
+      "EB003VZNAUS",
+      "Who Is Harry Nilsson? (and Why Is Everybody Talking about Him?)",
+      2010,
+      1,
+      1,
+      0
+    ],
+    [
+      "EB004X63S7Y",
+      "Harry In Your Pocket",
+      1973,
+      1,
+      1,
+      0
+    ]
+  ]
+}

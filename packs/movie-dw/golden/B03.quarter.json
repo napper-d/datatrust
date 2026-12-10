@@ -1,0 +1,35 @@
+{
+  "caseId": "B03",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "year": 2010,
+    "granularity": "quarter"
+  },
+  "columns": [
+    "period",
+    "review_count"
+  ],
+  "rowCount": 4,
+  "rows": [
+    [
+      "2010-Q1",
+      1314
+    ],
+    [
+      "2010-Q2",
+      1190
+    ],
+    [
+      "2010-Q3",
+      1296
+    ],
+    [
+      "2010-Q4",
+      1369
+    ]
+  ],
+  "variant": "quarter"
+}

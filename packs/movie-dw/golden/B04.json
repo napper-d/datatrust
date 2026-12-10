@@ -1,0 +1,46 @@
+{
+  "caseId": "B04",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "year_from": 1900,
+    "year_to": 2030
+  },
+  "columns": [
+    "weekday",
+    "review_count"
+  ],
+  "rowCount": 7,
+  "rows": [
+    [
+      1,
+      8726
+    ],
+    [
+      2,
+      8447
+    ],
+    [
+      3,
+      8039
+    ],
+    [
+      4,
+      7923
+    ],
+    [
+      5,
+      7707
+    ],
+    [
+      6,
+      7802
+    ],
+    [
+      7,
+      8201
+    ]
+  ]
+}

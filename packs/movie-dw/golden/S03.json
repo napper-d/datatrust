@@ -1,0 +1,163 @@
+{
+  "caseId": "S03",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "genre_id": null,
+    "year_from": 1900,
+    "year_to": 2030,
+    "top_n": 20
+  },
+  "columns": [
+    "entity_id",
+    "display_title",
+    "review_count",
+    "positive_count",
+    "positive_ratio"
+  ],
+  "rowCount": 20,
+  "rows": [
+    [
+      "EB00004XMV9",
+      "Friendly Persuasion (DVD)",
+      113,
+      113,
+      1.0
+    ],
+    [
+      "E6301976894",
+      "The Russians Are Coming, The Russians Are Coming VHS",
+      85,
+      85,
+      1.0
+    ],
+    [
+      "E6304029284",
+      "The Three Lives of Thomasina",
+      48,
+      48,
+      1.0
+    ],
+    [
+      "EB00067REYM",
+      "Wee Sing Together",
+      42,
+      42,
+      1.0
+    ],
+    [
+      "E6301967682",
+      "Boys Town (DVD)",
+      40,
+      40,
+      1.0
+    ],
+    [
+      "E6304006063",
+      "The Secret of Santa Vittoria [DVD]",
+      36,
+      36,
+      1.0
+    ],
+    [
+      "EB00004CYSL",
+      "It [VHS]",
+      29,
+      29,
+      1.0
+    ],
+    [
+      "E6301978765",
+      "3 Godfathers (DVD) (Commemorative Amaray)",
+      28,
+      28,
+      1.0
+    ],
+    [
+      "E0780620496",
+      "For Roseanna [VHS]",
+      24,
+      24,
+      1.0
+    ],
+    [
+      "E6305131104",
+      "Man With The Movie Camera (Enhanced) (1929)",
+      24,
+      24,
+      1.0
+    ],
+    [
+      "EB00005KHLO",
+      "(Bible) Salesman",
+      24,
+      24,
+      1.0
+    ],
+    [
+      "EB00007CVS4",
+      "Trouble in Paradise (The Criterion Collection) [DVD]",
+      24,
+      24,
+      1.0
+    ],
+    [
+      "EB000FL7CAA",
+      "Veronica Mars - The Complete First Two Seasons",
+      24,
+      24,
+      1.0
+    ],
+    [
+      "EB004D9ADD8",
+      "Bachelor Mother",
+      24,
+      24,
+      1.0
+    ],
+    [
+      "E6304819358",
+      "Hollywood Classics Collectors Edition - College [VHS]",
+      23,
+      23,
+      1.0
+    ],
+    [
+      "EB00005JNGA",
+      "The King of Kings (The Criterion Collection) [DVD]",
+      22,
+      22,
+      1.0
+    ],
+    [
+      "E6302247004",
+      "Man Facing Southeast [VHS]",
+      21,
+      21,
+      1.0
+    ],
+    [
+      "EB00005YRTB",
+      "A Vow To Cherish",
+      20,
+      20,
+      1.0
+    ],
+    [
+      "EB00008Z44E",
+      "The Desperate Hours [DVD]",
+      20,
+      20,
+      1.0
+    ],
+    [
+      "EB000EXDRVM",
+      "Deadwood - The Complete First Two Seasons",
+      19,
+      19,
+      1.0
+    ]
+  ]
+}

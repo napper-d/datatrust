@@ -1,0 +1,163 @@
+{
+  "caseId": "B09",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "min_collaborations": 2,
+    "top_n": 20,
+    "genre_id": null,
+    "strict": true
+  },
+  "columns": [
+    "person1_id",
+    "person1_name",
+    "person2_id",
+    "person2_name",
+    "collaboration_count"
+  ],
+  "rowCount": 20,
+  "rows": [
+    [
+      "nm0001316",
+      "Oliver Hardy",
+      "nm0491048",
+      "Stan Laurel",
+      17
+    ],
+    [
+      "nm0001678",
+      "Roy Rogers",
+      "nm0371025",
+      "George 'Gabby' Hayes",
+      11
+    ],
+    [
+      "nm0001678",
+      "Roy Rogers",
+      "nm1022326",
+      "Trigger",
+      11
+    ],
+    [
+      "nm0000810",
+      "Gene Autry",
+      "nm0122470",
+      "Smiley Burnette",
+      9
+    ],
+    [
+      "nm0007941",
+      "Bud Abbott",
+      "nm0182579",
+      "Lou Costello",
+      8
+    ],
+    [
+      "nm0001316",
+      "Oliver Hardy",
+      "nm0104585",
+      "Chet Brandenburg",
+      7
+    ],
+    [
+      "nm0002935",
+      "Moe Howard",
+      "nm0004310",
+      "Larry Fine",
+      7
+    ],
+    [
+      "nm0101955",
+      "William Boyd",
+      "nm0167395",
+      "Andy Clyde",
+      7
+    ],
+    [
+      "nm0104585",
+      "Chet Brandenburg",
+      "nm0491048",
+      "Stan Laurel",
+      7
+    ],
+    [
+      "nm0728811",
+      "Tex Ritter",
+      "nm1260566",
+      "White Flash",
+      7
+    ],
+    [
+      "nm0001678",
+      "Roy Rogers",
+      "nm0262661",
+      "Dale Evans",
+      6
+    ],
+    [
+      "nm0181003",
+      "Ray Corrigan",
+      "nm0855579",
+      "Max Terhune",
+      6
+    ],
+    [
+      "nm0262661",
+      "Dale Evans",
+      "nm1022326",
+      "Trigger",
+      6
+    ],
+    [
+      "nm0454559",
+      "Charles King",
+      "nm0728811",
+      "Tex Ritter",
+      6
+    ],
+    [
+      "nm0689444",
+      "'Snub' Pollard",
+      "nm0728811",
+      "Tex Ritter",
+      6
+    ],
+    [
+      "nm0000078",
+      "John Wayne",
+      "nm0000955",
+      "Ward Bond",
+      5
+    ],
+    [
+      "nm0000078",
+      "John Wayne",
+      "nm0280707",
+      "Paul Fix",
+      5
+    ],
+    [
+      "nm0000122",
+      "Charles Chaplin",
+      "nm0074788",
+      "Henry Bergman",
+      5
+    ],
+    [
+      "nm0000568",
+      "Frank Oz",
+      "nm0625456",
+      "Jerry Nelson",
+      5
+    ],
+    [
+      "nm0001196",
+      "Douglas Fairbanks",
+      "nm0828314",
+      "Charles Stevens",
+      5
+    ]
+  ]
+}

@@ -85,6 +85,9 @@ suite:
       tier: core
       severity: HIGH
       owners: [M2, M3, M4]
+      params: { year_from: 1900, year_to: 2030 }
+      output: [year, entity_count]
+      golden: golden/B01.json
       implementations:
         - { engine: postgres, language: SQL, file: queries/postgres/B01.sql }
         - { engine: hive, language: SQL, file: queries/hive/B01.sql }
@@ -96,8 +99,11 @@ suite:
 | `tier` | `core` / `coverage` / `showcase` |
 | `severity` | `CRITICAL` / `HIGH` / `MEDIUM` / `LOW` |
 | `tolerance` | 浮点相对/绝对容差，默认 `1e-6` |
+| `params` | 查询参数；必须与 golden 的 `params` 一致 |
+| `output` | 输出列顺序；必须与 golden 的 `columns` 一致 |
 | `file` | 相对 pack 根目录的路径 |
 | `golden` | 相对 pack 根目录的 golden 文件；缺失时运行标记 `SKIPPED` |
+| `goldenVariants` | 同一用例的备选 golden，例如 `B03` 的 `quarter` |
 | `implementations` | 为空表示尚未实现，运行时 `SKIPPED` |
 
 **为什么用文件引用而不是内联正文**：避免 YAML 膨胀、减少合并冲突、让每个引擎 owner 独立改自己的文件。
@@ -335,15 +341,22 @@ public record ImpactResult(
 ```json
 {
   "caseId": "B01",
-  "goldenVersion": "v3",
-  "recordedAt": "2026-12-08T10:00:00Z",
-  "columns": ["year", "movie_count"],
-  "rows": [[1990, 120], [1991, 98]]
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": { "year_from": 1900, "year_to": 2030 },
+  "columns": ["year", "entity_count"],
+  "rowCount": 120,
+  "rows": [[1900, 1], [1903, 1]]
 }
 ```
 
-- `rows` 允许乱序；比较层负责多重集。
-- `goldenVersion` 变化必须在运行记录里留痕。
+- `rows` 是数组，顺序与 `columns` 一致；行序允许乱序，比较层负责多重集。
+- `params` 必须与 `suite.yaml` 同用例的参数一致；改参数必须换 golden。
+- `variant` 只在同一用例有多个 golden 时出现（`B03.quarter`、`B14.series`）。
+- `goldenVersion` 变化必须在运行记录里留痕（`test_result.golden_version`）。
+- 来源固定为 ETL bench，由 `scripts/import_golden.py` 转换；不手改数值。
 
 ### 9.5 Issue 状态机（M2 定义，M1 实现）
 

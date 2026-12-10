@@ -1,0 +1,25 @@
+{
+  "caseId": "B06",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "person_id": null,
+    "person_name": "Alfred Hitchcock",
+    "strict": true
+  },
+  "columns": [
+    "person_id",
+    "name",
+    "directed_count"
+  ],
+  "rowCount": 1,
+  "rows": [
+    [
+      "nm0000033",
+      "Alfred Hitchcock",
+      20
+    ]
+  ]
+}

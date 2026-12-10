@@ -205,36 +205,39 @@ M1 前置（第 6 节）
 
 ## 6. 发布目录前必须完成（M1 前置，不列入路线图）
 
-| # | 事项 | 产出 | 阻塞谁 | 预估 |
-|---|---|---|---|---:|
-| 1 | Git 初始化 + 首提交 + tag `w1-kickoff` | 仓库 | 全员 | 0.5h |
-| 2 | `V2__acceptance_model.sql` | 契约版本/构建号/证据分层/断言表/流转表/报告表 | M2/M3/M4 | 0.5d |
-| 3 | 12 张表的实体 + Repository | `catalog/`、`suite/` | M3/M4 | 1.0d |
-| 4 | 三个端口接口落成 Java 文件 | `compare/ComparisonEngine.java`、`suite/RunOrchestrator.java`、`lineage/LineageService.java` | M2/M3/M4 | 0.5d |
-| 5 | `contracts.md` v1.0 冻结 | 接口、DTO、golden schema、状态机、血缘 kind | 全员 | 0.5d |
-| 6 | `suite.yaml` 填满 35 条 implementations | 配置 | M2/M3/M4 | 0.5d |
-| 7 | `golden/B01.json` + `fixtures/queryresult/*.json` | 样例数据 | M2 | 0.5d |
-| 8 | `FakeQueryExecutor` | 测试替身 | M3 | 0.5d |
-| 9 | 任务卡 `docs/tasks/m2.md`、`m3.md`、`m4.md` | 文档 | 全员 | 0.5d |
-| 10 | CI 绿：`mvn test` + `npm run build` | `.github/workflows/ci.yml` | 全员 | 0.5d |
-| 11 | 环境说明 + `movie_dw` 种子数据 | `runbook.md`、`docker/` | 全员 | 0.5d |
-| 12 | 开工说明：分支、站会、验收命令 | 一条消息 | 全员 | 0.5h |
+> 2026-12-10 更新：1–10、12 已完成；11 的数据源与校验已落文档，PG 导入脚本归 M2。
 
-> 合计约 **5 人日**。建议 12-12 前完成，12-13 正式并行。
+| # | 事项 | 产出 | 阻塞谁 | 状态 |
+|---|---|---|---|---|
+| 1 | Git 初始化 + 首提交 + tag `w1-kickoff` | 仓库 | 全员 | ✅ |
+| 2 | `V2__acceptance_model.sql` | 契约版本/构建号/证据分层/断言表/流转表/报告表 | M2/M3/M4 | ✅ |
+| 3 | 12 张表的实体 + Repository | `catalog/`、`suite/` 等 | M3/M4 | ✅ |
+| 4 | 三个端口接口落成 Java 文件 | `ComparisonEngine`、`RunOrchestrator`、`LineageService` | M2/M3/M4 | ✅ |
+| 5 | `contracts.md` v1.0 冻结 | 接口、DTO、golden schema、状态机、血缘 kind | 全员 | ✅ |
+| 6 | `suite.yaml` 填满 35 条 implementations | 配置 | M2/M3/M4 | ✅ |
+| 7 | 19 个 golden + B01 三引擎 fixture | 真实 bench 数据 | M2 | ✅ |
+| 8 | `FakeQueryExecutor` | 测试替身 | M3 | ✅ |
+| 9 | 任务卡 `docs/tasks/m2.md`、`m3.md`、`m4.md` | 文档 | 全员 | ✅ |
+| 10 | CI 绿：`mvn test` + `npm run build` | `.github/workflows/ci.yml` | 全员 | ✅ 本地通过 |
+| 11 | 环境说明 + `movie_dw` 种子数据 | `runbook.md`、`docker/` | 全员 | 🚧 数据源已说明，导入脚本归 M2 |
+| 12 | 开工说明：分支、站会、验收命令 | [`kickoff.md`](kickoff.md) | 全员 | ✅ |
+
+> 剩余唯一硬依赖：M2 的 `sample.sqlite → movie_dw` 导入脚本。它不影响 M3/M4 用 fixture 开工。
 
 ## 7. 未决问题
 
-| # | 问题 | 影响 | 建议 |
-|---|---|---|---|
-| 1 | 35 还是 33 个实现 | 查询分配与工作量 | 取 35（B03/B04 也做 PG），M2 = 13 条 |
-| 2 | 问题状态机几态 | DB 与前端不一致 | 6 态：OPEN / TRIAGED / FIXING / VERIFIED / CLOSED / ACCEPTED |
-| 3 | Gate 的 WARN 语义 | 100% 口径下是否允许 | 只允许“已接受豁免”用 WARN |
-| 4 | golden 来源 | 是否重新录制 | 从 ETL bench 结果导入，不重录 |
-| 5 | Hive 现场还是 fixture | 演示承诺 | 现场只承诺 PG + Neo4j，Hive 用 fixture |
-| 6 | 组员认领与每周投入 | 能否按期 | 发布目录前必须确认 |
+| # | 问题 | 影响 | 当前默认 | 状态 |
+|---|---|---|---|---|
+| 1 | 35 还是 33 个实现 | 查询分配与工作量 | 35（B03/B04 也做 PG） | 已按 35 落档，待组员确认 |
+| 2 | 问题状态机几态 | DB 与前端不一致 | 6 态 + `WONTFIX` 兼容位 | 已按 6 态落 V2，前端待改 |
+| 3 | Gate 的 WARN 语义 | 100% 口径下是否允许 | 只允许“已接受豁免”用 WARN | 已落 `gate.yaml` |
+| 4 | golden 来源 | 是否重新录制 | 从 ETL bench 导入 | ✅ 19 个已导入 |
+| 5 | Hive 现场还是 fixture | 演示承诺 | 现场只承诺 PG + Neo4j，Hive 用 fixture | 待 M3 确认 |
+| 6 | 组员认领与每周投入 | 能否按期 | 待认领 | 待确认 |
 
 ## 8. 相关
 
+- [kickoff.md](kickoff.md) — 开工说明（发给组员的那一条）
 - [roles.md](roles.md) — 分工权威版
 - [contracts.md](contracts.md) — 接口与 DTO
 - [tasks/](tasks/) — 三份任务卡

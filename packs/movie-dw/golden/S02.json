@@ -1,0 +1,183 @@
+{
+  "caseId": "S02",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "genre_id": "G_DRAMA",
+    "top_n": 20,
+    "strict": true
+  },
+  "columns": [
+    "person1_id",
+    "person1_name",
+    "person2_id",
+    "person2_name",
+    "entity_count",
+    "review_count"
+  ],
+  "rowCount": 20,
+  "rows": [
+    [
+      "nm0000288",
+      "Christian Bale",
+      "nm0000309",
+      "David Bowie",
+      1,
+      497
+    ],
+    [
+      "nm0000288",
+      "Christian Bale",
+      "nm0000323",
+      "Michael Caine",
+      1,
+      497
+    ],
+    [
+      "nm0000288",
+      "Christian Bale",
+      "nm0005305",
+      "Piper Perabo",
+      1,
+      497
+    ],
+    [
+      "nm0000288",
+      "Christian Bale",
+      "nm0204425",
+      "Daniel Davis",
+      1,
+      497
+    ],
+    [
+      "nm0000288",
+      "Christian Bale",
+      "nm0356017",
+      "Rebecca Hall",
+      1,
+      497
+    ],
+    [
+      "nm0000288",
+      "Christian Bale",
+      "nm0413168",
+      "Hugh Jackman",
+      1,
+      497
+    ],
+    [
+      "nm0000288",
+      "Christian Bale",
+      "nm0424060",
+      "Scarlett Johansson",
+      1,
+      497
+    ],
+    [
+      "nm0000288",
+      "Christian Bale",
+      "nm0785227",
+      "Andy Serkis",
+      1,
+      497
+    ],
+    [
+      "nm0000288",
+      "Christian Bale",
+      "nm2195817",
+      "Samantha Mahurin",
+      1,
+      497
+    ],
+    [
+      "nm0000309",
+      "David Bowie",
+      "nm0000323",
+      "Michael Caine",
+      1,
+      497
+    ],
+    [
+      "nm0000309",
+      "David Bowie",
+      "nm0005305",
+      "Piper Perabo",
+      1,
+      497
+    ],
+    [
+      "nm0000309",
+      "David Bowie",
+      "nm0204425",
+      "Daniel Davis",
+      1,
+      497
+    ],
+    [
+      "nm0000309",
+      "David Bowie",
+      "nm0356017",
+      "Rebecca Hall",
+      1,
+      497
+    ],
+    [
+      "nm0000309",
+      "David Bowie",
+      "nm0413168",
+      "Hugh Jackman",
+      1,
+      497
+    ],
+    [
+      "nm0000309",
+      "David Bowie",
+      "nm0424060",
+      "Scarlett Johansson",
+      1,
+      497
+    ],
+    [
+      "nm0000309",
+      "David Bowie",
+      "nm0785227",
+      "Andy Serkis",
+      1,
+      497
+    ],
+    [
+      "nm0000309",
+      "David Bowie",
+      "nm2195817",
+      "Samantha Mahurin",
+      1,
+      497
+    ],
+    [
+      "nm0000323",
+      "Michael Caine",
+      "nm0005305",
+      "Piper Perabo",
+      1,
+      497
+    ],
+    [
+      "nm0000323",
+      "Michael Caine",
+      "nm0204425",
+      "Daniel Davis",
+      1,
+      497
+    ],
+    [
+      "nm0000323",
+      "Michael Caine",
+      "nm0356017",
+      "Rebecca Hall",
+      1,
+      497
+    ]
+  ]
+}

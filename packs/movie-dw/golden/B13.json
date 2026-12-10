@@ -1,0 +1,51 @@
+{
+  "caseId": "B13",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {},
+  "columns": [
+    "v8_class",
+    "product_count",
+    "share"
+  ],
+  "rowCount": 7,
+  "rows": [
+    [
+      "movie",
+      9628,
+      0.9413
+    ],
+    [
+      "collection",
+      100,
+      0.0098
+    ],
+    [
+      "concert_or_other",
+      100,
+      0.0098
+    ],
+    [
+      "non_movie",
+      100,
+      0.0098
+    ],
+    [
+      "not_applicable",
+      100,
+      0.0098
+    ],
+    [
+      "series",
+      100,
+      0.0098
+    ],
+    [
+      "uncertain",
+      100,
+      0.0098
+    ]
+  ]
+}

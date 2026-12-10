@@ -1,0 +1,35 @@
+{
+  "caseId": "B14",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "keyword": "Harry Potter"
+  },
+  "columns": [
+    "entity_count",
+    "product_count",
+    "review_count",
+    "first_entity_id",
+    "first_title",
+    "first_year",
+    "first_version_count",
+    "first_product_count",
+    "first_review_count"
+  ],
+  "rowCount": 1,
+  "rows": [
+    [
+      1,
+      9,
+      0,
+      "EB000ZECQ08",
+      "Harry Potter and the Half-Blood Prince (Single-Disc Full Screen Edition)",
+      2009,
+      9,
+      9,
+      0
+    ]
+  ]
+}

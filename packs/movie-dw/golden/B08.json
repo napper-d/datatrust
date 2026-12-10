@@ -1,0 +1,144 @@
+{
+  "caseId": "B08",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "genre_id": null,
+    "strict": true
+  },
+  "columns": [
+    "genre_id",
+    "name_zh",
+    "entity_count"
+  ],
+  "rowCount": 25,
+  "rows": [
+    [
+      "G_DRAMA",
+      "剧情",
+      2571
+    ],
+    [
+      "G_COMEDY",
+      "喜剧",
+      1374
+    ],
+    [
+      "G_ACTION_ADVENTURE",
+      "动作冒险",
+      1005
+    ],
+    [
+      "G_ROMANCE",
+      "爱情",
+      859
+    ],
+    [
+      "G_CRIME",
+      "犯罪",
+      654
+    ],
+    [
+      "G_HORROR",
+      "恐怖",
+      492
+    ],
+    [
+      "G_THRILLER",
+      "惊悚",
+      431
+    ],
+    [
+      "G_DOCUMENTARY",
+      "纪录片",
+      398
+    ],
+    [
+      "G_WESTERN",
+      "西部",
+      343
+    ],
+    [
+      "G_FAMILY",
+      "家庭",
+      322
+    ],
+    [
+      "G_MYSTERY",
+      "悬疑",
+      264
+    ],
+    [
+      "G_SCI_FI",
+      "科幻",
+      232
+    ],
+    [
+      "G_FANTASY",
+      "奇幻",
+      223
+    ],
+    [
+      "G_SHORT",
+      "短片",
+      222
+    ],
+    [
+      "G_MUSIC",
+      "音乐",
+      215
+    ],
+    [
+      "G_WAR",
+      "战争",
+      186
+    ],
+    [
+      "G_MUSICAL",
+      "歌舞",
+      183
+    ],
+    [
+      "G_BIOGRAPHY",
+      "传记",
+      177
+    ],
+    [
+      "G_HISTORY",
+      "历史",
+      159
+    ],
+    [
+      "G_ANIMATION",
+      "动画",
+      133
+    ],
+    [
+      "G_FILM_NOIR",
+      "黑色电影",
+      95
+    ],
+    [
+      "G_SPORT",
+      "体育",
+      86
+    ],
+    [
+      "G_ADULT",
+      "成人",
+      16
+    ],
+    [
+      "G_NEWS",
+      "新闻",
+      3
+    ],
+    [
+      "G_REALITY_TV",
+      "真人秀",
+      1
+    ]
+  ]
+}

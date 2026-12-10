@@ -1,0 +1,38 @@
+{
+  "caseId": "S01",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "entity_id": "EB000L212HC",
+    "tconst": null
+  },
+  "columns": [
+    "entity_id",
+    "display_title",
+    "year",
+    "runtime_minutes",
+    "imdb_title_type",
+    "genres",
+    "directors",
+    "cast",
+    "review_count",
+    "avg_rating"
+  ],
+  "rowCount": 1,
+  "rows": [
+    [
+      "EB000L212HC",
+      "The Prestige",
+      2006,
+      130.0,
+      "movie",
+      "[\"剧情\",\"悬疑\",\"科幻\"]",
+      "[\"Christopher Nolan\"]",
+      "[\"Christian Bale\",\"Hugh Jackman\",\"Scarlett Johansson\",\"Michael Caine\",\"Piper Perabo\",\"Rebecca Hall\",\"Samantha Mahurin\",\"David Bowie\",\"Andy Serkis\",\"Daniel Davis\"]",
+      497,
+      4.141
+    ]
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "caseId": "B14",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "keyword": "Rocky"
+  },
+  "columns": [
+    "entity_count",
+    "product_count",
+    "review_count",
+    "first_entity_id",
+    "first_title",
+    "first_year",
+    "first_version_count",
+    "first_product_count",
+    "first_review_count"
+  ],
+  "rowCount": 1,
+  "rows": [
+    [
+      3,
+      3,
+      5,
+      "EB00022LJ4M",
+      "Rocky Jones, Space Ranger - Beyond The Moon (Plus Two Bonus Max Fleischer-Animated Superman Episodes)",
+      1954,
+      1,
+      1,
+      2
+    ]
+  ],
+  "variant": "series"
+}

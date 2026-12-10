@@ -1,0 +1,162 @@
+{
+  "caseId": "B10",
+  "goldenVersion": "20261202-sample",
+  "recordedAt": "2026-12-02T00:00:00Z",
+  "source": "etl-bench",
+  "sourceDb": "data/sample.sqlite",
+  "params": {
+    "min_collaborations": 2,
+    "top_n": 20,
+    "strict": true
+  },
+  "columns": [
+    "director_id",
+    "director_name",
+    "actor_id",
+    "actor_name",
+    "collaboration_count"
+  ],
+  "rowCount": 20,
+  "rows": [
+    [
+      "nm0000428",
+      "D.W. Griffith",
+      "nm0001273",
+      "Lillian Gish",
+      8
+    ],
+    [
+      "nm0437356",
+      "Joseph Kane",
+      "nm0001678",
+      "Roy Rogers",
+      7
+    ],
+    [
+      "nm0627864",
+      "Sam Newfield",
+      "nm0011389",
+      "Ted Adams",
+      7
+    ],
+    [
+      "nm0000122",
+      "Charles Chaplin",
+      "nm0074788",
+      "Henry Bergman",
+      6
+    ],
+    [
+      "nm0000428",
+      "D.W. Griffith",
+      "nm0115524",
+      "Kate Bruce",
+      6
+    ],
+    [
+      "nm0437356",
+      "Joseph Kane",
+      "nm0371025",
+      "George 'Gabby' Hayes",
+      6
+    ],
+    [
+      "nm0627864",
+      "Sam Newfield",
+      "nm0454559",
+      "Charles King",
+      6
+    ],
+    [
+      "nm0781292",
+      "Edward Sedgwick",
+      "nm0112395",
+      "Edward Brophy",
+      6
+    ],
+    [
+      "nm0936823",
+      "William Witney",
+      "nm0001678",
+      "Roy Rogers",
+      6
+    ],
+    [
+      "nm0936823",
+      "William Witney",
+      "nm1022326",
+      "Trigger",
+      6
+    ],
+    [
+      "nm0000041",
+      "Akira Kurosawa",
+      "nm0001536",
+      "Toshirō Mifune",
+      5
+    ],
+    [
+      "nm0000041",
+      "Akira Kurosawa",
+      "nm0793766",
+      "Takashi Shimura",
+      5
+    ],
+    [
+      "nm0000406",
+      "John Ford",
+      "nm0000078",
+      "John Wayne",
+      5
+    ],
+    [
+      "nm0000428",
+      "D.W. Griffith",
+      "nm0366008",
+      "Robert Harron",
+      5
+    ],
+    [
+      "nm0102908",
+      "Robert N. Bradbury",
+      "nm0245429",
+      "Earl Dwire",
+      5
+    ],
+    [
+      "nm0102908",
+      "Robert N. Bradbury",
+      "nm0371025",
+      "George 'Gabby' Hayes",
+      5
+    ],
+    [
+      "nm0102908",
+      "Robert N. Bradbury",
+      "nm0824496",
+      "Bob Steele",
+      5
+    ],
+    [
+      "nm0347451",
+      "Fred Guiol",
+      "nm0001316",
+      "Oliver Hardy",
+      5
+    ],
+    [
+      "nm0347451",
+      "Fred Guiol",
+      "nm0491048",
+      "Stan Laurel",
+      5
+    ],
+    [
+      "nm0627864",
+      "Sam Newfield",
+      "nm0003706",
+      "Tim McCoy",
+      5
+    ]
+  ]
+}

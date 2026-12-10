@@ -35,18 +35,45 @@ npm run dev
 
 ### 2.1 目标库数据（movie_dw）
 
-`movie_dw` 的数据**不在本仓库**，由 ETL 项目导入或 M2 提供导出脚本。仓库内只提供：
+`movie_dw` 的数据**不在本仓库**。仓库只保留契约、golden 与回放数据。
 
-- 表/字段说明：`packs/movie-dw/README.md`
-- 查询契约：`packs/movie-dw/suite.yaml`
-- 比较引擎样例：`packs/movie-dw/golden/B01.json`（标注 `source: sample`）
-- 回放数据：`packs/movie-dw/fixtures/queryresult/`
+#### 数据源
 
-没有目标库数据时：
+| 数据 | 大小 | 位置 | 用途 |
+|---|---|---|---|
+| 交付包 `电影数据集.sqlite` | 2.29 GiB | 组员云盘（见 ETL 项目 `data/DOWNLOAD.md`） | 全量基线 |
+| 抽样库 `sample.sqlite` | 104 MiB | ETL 项目 `data/sample.sqlite` | golden 与本地开发 |
 
-- 单元测试用 `FakeQueryExecutor` 与 fixture，不依赖数据库；
+抽样库校验（2026-12-10）：
+
+```text
+sha256=4dcd2c245bab1fa2bfdf2ec40ce48a521dea364d7caa5d19d2f24a5d25c07f19
+bytes=109494272
+entity: 5000        entity_genre: 13825    entity_person: 53970
+entity_product: 9628  genre_dim: 27        metadata: 9
+person: 34817       person_alias: 36809    product: 10228
+product_genre: 25612  review: 63740
+```
+
+> 不要提交 `sample.sqlite`；它已在 `.gitignore` 中按 `*.sqlite` 忽略。
+> 需要重建时用 ETL 项目的 `python scripts/make_sample.py`，不要手改抽样库。
+
+#### 导入 PostgreSQL（M2 负责）
+
+当前 `docker/initdb/01-databases.sql` 只创建空库 `movie_dw`，**没有表和数据**。
+M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可重复的导入脚本，
+把 `sample.sqlite` 的 11 张表装载进 `movie_dw`，并保证：
+
+- 导入后行数与上表一致；
+- 重复执行不产生重复数据（先 `TRUNCATE` 或幂等 upsert）；
+- 导入脚本与查询实现分开，golden 不因导入方式改变。
+
+#### 没有目标库数据时
+
+- 单元测试用 `FakeQueryExecutor` 与 `fixtures/queryresult/`，不依赖数据库；
 - 集成测试用 Testcontainers，自带空库，只验证 schema 与 SQL 语法；
-- 真实 golden 必须从 ETL bench 结果导入，不能用样例冒充。
+- 比较引擎的单测直接用 `golden/` + fixture，不需要真实引擎；
+- 真实 golden 必须来自 ETL bench，不能用样例冒充。
 
 ## 3. 地址
 
