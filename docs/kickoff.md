@@ -102,7 +102,7 @@ main                     保护分支，始终可构建
 | # | 事项 | 当前默认 | 需要谁确认 |
 |---|---|---|---|
 | 1 | 实现数量 | 33（严格按 ETL 契约，B03/B04 只做 Hive） | 已定 |
-| 2 | 问题状态机 6 态 | OPEN/TRIAGED/FIXING/VERIFIED/CLOSED/ACCEPTED | M1 + M2 |
+| 2 | 问题状态机 | 4 态：OPEN / FIXING / CLOSED / ACCEPTED（已定） | — |
 | 3 | Gate WARN 只用于已接受豁免 | 是 | 全员 |
 | 4 | Hive 只做 fixture 回放，不现场启动 | 是 | M3 |
 | 5 | 每周投入时长 | 待填 | 各自 |

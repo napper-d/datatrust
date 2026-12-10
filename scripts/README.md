@@ -5,6 +5,7 @@
 | 脚本 | 用途 | 输入 | 输出 |
 |---|---|---|---|
 | `import_golden.py` | 把 ETL bench golden 转成 DataTrust 契约格式 | `bench/catalog/golden/` | `packs/movie-dw/golden/` |
+| `validate_pack.py` | 校验套件/golden/fixture 结构一致 | `packs/movie-dw/` | 退出码 + 摘要 |
 
 ## import_golden.py
 
@@ -18,6 +19,17 @@ python scripts/import_golden.py \
 - bench 的 `rows` 是对象数组；输出是按 `columns` 顺序的数组。
 - 文件名带变体的（`B03.quarter`、`B14.series`）会写入 `variant` 字段。
 - 覆盖已有文件前请确认 `goldenVersion` 是否变化；变化必须通知全员。
+
+## validate_pack.py
+
+```bash
+python scripts/validate_pack.py
+```
+
+- 检查 golden/fixture 的 JSON 结构与 `rowCount`。
+- 检查 `suite.yaml` 的 17 条用例、33 条实现（postgres 11 / hive 10 / neo4j 12）。
+- 检查 `suite.yaml` 引用的 golden 是否存在。
+- 改了 `suite.yaml`、golden 或 fixture 之后必须跑一次；CI 也会跑。
 
 ## 约定
 

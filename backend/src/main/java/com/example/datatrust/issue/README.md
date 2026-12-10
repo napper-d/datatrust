@@ -1,6 +1,6 @@
 # issue — 问题台账
 
-> Owner：**M2**
+> Owner：**M1**
 
 ## 职责
 
@@ -10,16 +10,20 @@
 - Markdown 导出（`ISS-*.md`），与 ETL `governance/issues/` 格式兼容。
 - 提供 `GET /api/issues`、`PATCH /api/issues/{id}`。
 
-## 状态机
+## 状态机（4 态）
 
 ```text
-OPEN ──▶ TRIAGED ──▶ FIXING ──▶ VERIFYING ──▶ CLOSED
-  │                                  │
-  └──────────▶ WONTFIX ◀─────────────┘
+OPEN ──▶ FIXING ──▶ CLOSED
+  │                    │
+  ├──▶ ACCEPTED        │
+  │                    │
+  └◀──── 回归再次失败 ──┘
 ```
 
+- `FIXING` 合并了“已定性”和“待复测”：定性、提交、复测信息写 `detail` 或 `issue_event.note`。
+- 运行 PASS 时，`OPEN`/`FIXING` 自动转 `CLOSED`，记录 runId。
+- 运行 FAIL 时，只有 `CLOSED` 自动重开为 `OPEN`；`ACCEPTED` 保持豁免。
 - 每次流转记录操作者、时间、理由。
-- `CLOSED` 必须关联一次验证运行。
 - 不删除历史问题，只改状态。
 
 ## 字段

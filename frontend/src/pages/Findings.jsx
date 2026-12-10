@@ -4,9 +4,9 @@ import { Badge, Card, Drawer, Field, PageHead, Segmented, StatusBadge } from '..
 
 const COLUMNS = [
   { status: 'OPEN', label: '待处理', tone: 'red' },
-  { status: 'IN_PROGRESS', label: '处理中', tone: 'blue' },
+  { status: 'FIXING', label: '处理中', tone: 'blue' },
   { status: 'ACCEPTED', label: '已接受', tone: 'gray' },
-  { status: 'RESOLVED', label: '已解决', tone: 'green' }
+  { status: 'CLOSED', label: '已关闭', tone: 'green' }
 ];
 
 const OWNERS = [
@@ -18,8 +18,8 @@ const OWNERS = [
 ];
 
 function nextAction(status) {
-  if (status === 'OPEN') return { label: '开始处理', next: 'IN_PROGRESS', tone: 'primary' };
-  if (status === 'IN_PROGRESS') return { label: '标记已解决', next: 'RESOLVED', tone: 'primary' };
+  if (status === 'OPEN') return { label: '开始处理', next: 'FIXING', tone: 'primary' };
+  if (status === 'FIXING') return { label: '标记已关闭', next: 'CLOSED', tone: 'primary' };
   return { label: '重新打开', next: 'OPEN', tone: '' };
 }
 
@@ -29,12 +29,12 @@ export default function Findings({ items, setItems, notify }) {
   const [query, setQuery] = useState('');
 
   const selected = items.find((item) => item.id === selectedId) ?? null;
-  const openCount = items.filter((item) => ['OPEN', 'IN_PROGRESS'].includes(item.status)).length;
+  const openCount = items.filter((item) => ['OPEN', 'FIXING'].includes(item.status)).length;
   const highCount = items.filter(
-    (item) => item.severity === 'HIGH' && item.status !== 'RESOLVED'
+    (item) => item.severity === 'HIGH' && item.status !== 'CLOSED'
   ).length;
   const acceptedCount = items.filter((item) => item.status === 'ACCEPTED').length;
-  const resolvedCount = items.filter((item) => item.status === 'RESOLVED').length;
+  const closedCount = items.filter((item) => item.status === 'CLOSED').length;
 
   const filtered = useMemo(
     () =>
@@ -60,8 +60,8 @@ export default function Findings({ items, setItems, notify }) {
                 {
                   time: '刚刚',
                   text:
-                    action.next === 'RESOLVED'
-                      ? '标记为已解决。'
+                    action.next === 'CLOSED'
+                      ? '标记为已关闭。'
                       : action.next === 'OPEN'
                         ? '重新打开发现。'
                         : '开始处理。',
@@ -74,7 +74,7 @@ export default function Findings({ items, setItems, notify }) {
     );
     notify(
       `${issue.id} 已更新为 ${
-        action.next === 'RESOLVED' ? '已解决' : action.next === 'OPEN' ? '待处理' : '处理中'
+        action.next === 'CLOSED' ? '已关闭' : action.next === 'OPEN' ? '待处理' : '处理中'
       }`,
       'success'
     );
@@ -125,8 +125,8 @@ export default function Findings({ items, setItems, notify }) {
           <small>记录口径，不修复</small>
         </div>
         <div className="stat-tile">
-          <span>已解决</span>
-          <strong className="tone-green-text">{resolvedCount}</strong>
+          <span>已关闭</span>
+          <strong className="tone-green-text">{closedCount}</strong>
           <small>最近一次复现前关闭</small>
         </div>
       </div>
@@ -213,7 +213,7 @@ export default function Findings({ items, setItems, notify }) {
                 className={`btn ${nextAction(selected.status).tone}`}
                 onClick={() => move(selected)}
               >
-                <Icon name={selected.status === 'RESOLVED' ? 'refresh' : 'check'} size={16} />
+                <Icon name={selected.status === 'CLOSED' ? 'refresh' : 'check'} size={16} />
                 {nextAction(selected.status).label}
               </button>
             </>

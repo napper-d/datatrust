@@ -22,7 +22,7 @@ import {
 export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
   const latest = runs[0];
   const passRate = ((latest.passed / latest.cases) * 100).toFixed(1);
-  const openIssues = issues.filter((item) => ['OPEN', 'IN_PROGRESS'].includes(item.status));
+  const openIssues = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status));
   const highIssues = openIssues.filter((item) => item.severity === 'HIGH');
   const acceptedIssues = issues.filter((item) => item.status === 'ACCEPTED');
   const conformance = assertions.filter((item) => item.layer === 'CONFORMANCE');

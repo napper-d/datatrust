@@ -234,7 +234,7 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
     return list;
   }, [impls, nodes]);
 
-  const openFindings = issues.filter((item) => ['OPEN', 'IN_PROGRESS'].includes(item.status));
+  const openFindings = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status));
   const implementations = caseCatalog.reduce((total, item) => total + item.engines.length, 0);
 
   const selectCase = (caseId) => {

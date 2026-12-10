@@ -315,7 +315,7 @@ export default function App() {
     }, 6000);
   };
 
-  const openFindingCount = issues.filter((item) => ['OPEN', 'IN_PROGRESS'].includes(item.status)).length;
+  const openFindingCount = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status)).length;
 
   return (
     <div className="app-shell">

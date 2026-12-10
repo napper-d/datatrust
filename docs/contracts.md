@@ -361,14 +361,25 @@ public record ImpactResult(
 ### 9.5 Issue 状态机（M2 定义，M1 实现）
 
 ```text
-OPEN → TRIAGED → FIXING → VERIFIED → CLOSED
-  │                                      │
-  ├────────────── ACCEPTED（豁免）        │
-  └────────────── WONTFIX                │
+OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
+  │                        │                   │
+  ├──误报/重复─────────────┼──────────────────>│
+  ├──决定不修──────────────┴──> ACCEPTED       │
+  │                                            │
+  └<──────────── 回归再次失败 ─────────────────┘
 ```
 
+| 状态 | 含义 | 进入条件 |
+|---|---|---|
+| `OPEN` | 新发现，未处理 | 运行出现 FAIL/ERROR，自动建单 |
+| `FIXING` | 已确认，处理中（含定性、修复、等待复测） | 人接手，关联负责人/分支/提交 |
+| `CLOSED` | 已关闭 | 复测通过，或确认误报/重复 |
+| `ACCEPTED` | 已豁免 | 团队正式接受风险，不修 |
+
 - 去重键：`(suiteId, caseId, engine, contractVersion)`。
-- 每次流转写 `issue_event`。
+- 每次流转写 `issue_event`；`FIXING` 期间的定性、提交、复测信息写 `detail` JSON 或 `issue_event.note`。
+- 运行 PASS 时，`OPEN`/`FIXING` 自动转 `CLOSED`，并在 `issue_event` 记录 runId。
+- 运行 FAIL 时，只有 `CLOSED` 自动重开为 `OPEN`；`ACCEPTED` 保持豁免，除非人工重新评估。
 - 非法流转返回 409。
 
 ### 9.6 前端读侧 DTO（M1）
