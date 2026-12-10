@@ -1,6 +1,6 @@
 # 运行手册
 
-> Owner：M3 ｜ 更新：2026-12-09
+> Owner：M3 ｜ 更新：2026-12-10
 
 ## 1. 前置条件
 
@@ -64,6 +64,7 @@ product_genre: 25612  review: 63740
 M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可重复的导入脚本，
 把 `sample.sqlite` 的 11 张表装载进 `movie_dw`，并保证：
 
+- 建表 DDL 以交付包内的 `建表参考.sql` 为准，**不要**从 SQLite 类型直接猜 PG 类型；
 - 导入后行数与上表一致；
 - 重复执行不产生重复数据（先 `TRUNCATE` 或幂等 upsert）；
 - 导入脚本与查询实现分开，golden 不因导入方式改变。

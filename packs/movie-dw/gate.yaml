@@ -1,8 +1,9 @@
-# Gate 策略 v0.1
+# Gate 策略 v1.0（100% 验收口径）
 # 与 backend/gate 的默认策略一致；可在运行请求中覆盖。
-
+# 判定顺序：任一未豁免失败 → BLOCK；全部通过且有 ACCEPTED 豁免 → WARN；全部通过 → PASS。
 gate:
   policy:
+    requireAllPass: true
     blockOnCaseFailure: true
     blockOnCriticalAssertion: true
     blockOnCoreQueryFailure: true

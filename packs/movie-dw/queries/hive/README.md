@@ -1,12 +1,12 @@
 # queries/hive — Hive / Spark 查询实现
 
-> Owner：**M3** ｜ 共 **10 条**
+> Owner：**M3** ｜ 数量：**10 条**
 
 ## 文件
 
 | 文件 | 用例 | 说明 |
 |---|---|---|
-| `B01.sql` | 年度电影数 | 先做通 |
+| `B01.sql` | 年度电影数 | 先做 |
 | `B02.sql` | 年度评论量与均分 | 电影过滤 |
 | `B03.sql` | 月度/季度评论量 | 补 0 逻辑 |
 | `B04.sql` | 周几评论量 | 固定 7 行 |
@@ -20,12 +20,13 @@
 ## 约定
 
 - 命名参数与 PG 保持一致，便于套件复用。
-- Hive 不支持的部分（如某些窗口/日期函数）在文件头注明替代方案。
-- 结果列顺序与 `queries.yaml` 一致。
-- 无法 live 运行时，用 `fixtures/hive/<CASE>.json` 回放。
+- Hive 不支持的部分（某些窗口/日期函数）在文件头注明替代方案。
+- 结果列顺序与 `suite.yaml` 的 `output` 一致。
+- 无法 live 运行时，用 [`../../fixtures/queryresult/`](../../fixtures/queryresult/) 回放。
 - 性能数字标注来源，不与 PG 直接下结论。
 
 ## 参考
 
-- 上游参考 SQL：`bench/catalog/reference/<CASE>.sql`
-- 上游结果：`bench/results/*/`
+- 语义参考 SQL：ETL 项目 `bench/catalog/reference/<CASE>.sql`（只读）
+- golden：[`../../golden/`](../../golden/)
+- 上游结果：ETL 项目 `bench/results/*/`
