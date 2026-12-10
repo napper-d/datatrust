@@ -1,6 +1,6 @@
 # 路线图（以“目录发布”为目标节点）
 
-> Owner：M1 ｜ 更新：2026-12-10 ｜ 状态：待组员认领
+> Owner：M1 ｜ 更新：2026-12-11 ｜ 状态：待组员认领
 > 目标节点：**M1 发布目录 + 任务卡，M2/M3/M4 可以独立开工，不再等 M1。**
 >
 > 本文只列**跨人协作**与**三个深度块**。M1 自己能在 1–2 天内完成、且只是“给别人铺路”的工作，统一放在第 6 节，**不进入路线图**。
@@ -57,7 +57,7 @@ mvn -Dtest='Comparison*Test' test        # 全绿
 - NULL、浮点、`-0.0`、行序、重复行、空结果、列顺序、类型不一致 8 类用例齐全；
 - 差异 JSON 能直接渲染到前端差异页。
 
-**依赖**：无（可用 `fixtures/` 里的样例结果先开发）。
+**依赖**：无（可用 `FakeQueryExecutor` + golden 先开发）。
 **人日**：2.5（不含 PG 适配器）。
 
 ---
@@ -106,8 +106,8 @@ mvn -Dtest='Run*Test' test
 - 取消后 5 秒内状态变 `CANCELLED`；
 - DLQ 有消息时 `test_run.status=FAILED`。
 
-**依赖**：M1 的 V2 迁移 + 实体（`test_run` / `test_result`）、`FakeQueryExecutor`。
-**人日**：2.5（不含 Hive/fixture）。
+**依赖**：M1 的 V1–V4 迁移 + 实体（`test_run` / `test_result`）、`FakeQueryExecutor`。
+**人日**：2.5（不含 Hive/Spark）。
 
 ---
 
@@ -155,7 +155,7 @@ mvn -Dtest='Lineage*Test' test
 - 有环的图不会死循环；
 - Mermaid 文本能被 `mmdc` 渲染。
 
-**依赖**：M1 的 V2 迁移 + `lineage_node/edge` 实体；M1 的导入结果。
+**依赖**：M1 的 V1–V4 迁移 + `lineage_node/edge` 实体；M1 的导入结果。
 **人日**：2.5（不含 Neo4j 适配器）。
 
 ---
@@ -164,8 +164,8 @@ mvn -Dtest='Lineage*Test' test
 
 | 模块 | 内容 | 人日 |
 |---|---|---:|
-| `catalog` / `suite` | V2 迁移、实体、仓储、套件导入、golden 加载 | 2.5 |
-| `assertion` | 4 类规则的通用执行器 + 24 条 YAML | 2.0 |
+| `catalog` / `suite` | V1–V4 迁移、实体、仓储、套件导入、golden 加载 | 2.5 |
+| `assertion` | 4 类规则的通用执行器 + 规则加载（24 条 YAML 由 M2 提供） | 2.0 |
 | `issue` | 去重、状态机、流转记录 | 1.5 |
 | `gate` | 100% 口径求值 + 原因列表 | 0.5 |
 | `report` | 渲染 SPI + Markdown/JSON/JUnit XML | 1.0 |
@@ -191,7 +191,7 @@ M1 前置（第 6 节）
 ```
 
 - 三人之间**没有代码依赖**，只依赖 M1 的契约、迁移、样例数据。
-- 唯一串行点是 M1 的“V2 + 实体 + 端口接口”，必须在发布目录前完成。
+- 唯一串行点是 M1 的“V1–V4 + 实体 + 端口接口”，必须在发布目录前完成。
 
 ## 5. 检查点
 
@@ -205,13 +205,13 @@ M1 前置（第 6 节）
 
 ## 6. 发布目录前必须完成（M1 前置，不列入路线图）
 
-> 2026-12-10 更新：1–10、12 已完成；11 的数据源与校验已落文档，PG 导入脚本归 M2。
+> 2026-12-11 更新：1–10、12 已完成；11 的环境（单机 Spark 3.5.1）已验证，`sample.sqlite → movie_dw` 导入脚本归 M2。
 
 | # | 事项 | 产出 | 阻塞谁 | 状态 |
 |---|---|---|---|---|
 | 1 | Git 初始化 + 首提交 + tag `w1-kickoff` | 仓库 | 全员 | ✅ |
-| 2 | `V2__acceptance_model.sql` | 契约版本/构建号/证据分层/断言表/流转表/报告表 | M2/M3/M4 | ✅ |
-| 3 | 12 张表的实体 + Repository | `catalog/`、`suite/` 等 | M3/M4 | ✅ |
+| 2 | V2–V4 迁移（验收模型 / 4 态问题 / 证据来源） | 契约版本、构建号、证据分层、断言表、流转表、报告表、4 态、`evidence_source` | M2/M3/M4 | ✅ |
+| 3 | 14 张表的实体 + Repository | `catalog/`、`suite/` 等 | M3/M4 | ✅ |
 | 4 | 三个端口接口落成 Java 文件 | `ComparisonEngine`、`RunOrchestrator`、`LineageService` | M2/M3/M4 | ✅ |
 | 5 | `contracts.md` v1.0 冻结 | 接口、DTO、golden schema、状态机、血缘 kind | 全员 | ✅ |
 | 6 | `suite.yaml` 填满 33 条 implementations | 配置 | M2/M3/M4 | ✅ |

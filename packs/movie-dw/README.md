@@ -1,6 +1,6 @@
 # packs/movie-dw — 电影数据集包
 
-> Owner：**M1**（`suite.yaml`、`gate.yaml`、golden 导入）；**M2**（`rules.yaml`、PG 查询）；**M3**（Hive 查询、fixture）；**M4**（Neo4j 查询）。
+> Owner：**M1**（`suite.yaml`、`gate.yaml`、golden 导入）；**M2**（`rules.yaml`、PG 查询）；**M3**（Hive 查询、`recorded/` 回放）；**M4**（Neo4j 查询）。
 > 数据集：`movie_dw`，版本 `20261202`；golden 基于 `20261202-sample` 抽样库。
 
 ## 目录

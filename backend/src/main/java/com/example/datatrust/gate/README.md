@@ -17,7 +17,7 @@
 | 任一契约用例 `FAIL`（未被豁免） | `BLOCK` |
 | 任一 `CRITICAL` 断言失败 | `BLOCK` |
 | 全部用例通过，但存在已接受告警/豁免 | `WARN` |
-| 仅 fixture 覆盖的引擎 | `WARN`（报告标注） |
+| 仅 `RECORDED` 覆盖的引擎 | `WARN`（报告标注） |
 | 性能回归 > 20% | `WARN` |
 | 其余 | `PASS` |
 

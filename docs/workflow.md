@@ -8,7 +8,7 @@
 main                 保护分支，始终可构建、可演示
 ├─ feat/m1-assembly   平台组装、API、前端、文档
 ├─ feat/m2-compare    PostgreSQL、比较引擎
-├─ feat/m3-orchestration  Hive/fixture、JMS 编排、Docker/CI
+├─ feat/m3-orchestration  Hive/Spark、JMS 编排、Docker/CI
 └─ feat/m4-lineage    Neo4j、血缘与影响分析
 ```
 

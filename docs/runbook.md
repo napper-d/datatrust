@@ -1,6 +1,6 @@
 # 运行手册
 
-> Owner：M3 ｜ 更新：2026-12-10
+> Owner：M3 ｜ 更新：2026-12-11
 
 ## 1. 前置条件
 
@@ -31,7 +31,7 @@ npm install
 npm run dev
 ```
 
-首次启动时 Flyway 会自动执行 `V1__baseline.sql` 与 `V2__acceptance_model.sql`。
+首次启动时 Flyway 会自动执行 `V1`–`V4` 四个迁移（基线 / 验收模型 / 4 态问题 / 证据来源）。
 
 ### 2.1 目标库数据（movie_dw）
 
@@ -71,7 +71,7 @@ M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可�
 
 #### 没有目标库数据时
 
-- 单元测试用 `FakeQueryExecutor`（结果在代码里构造），不依赖数据库，也不读 fixture 文件；
+- 单元测试用 `FakeQueryExecutor`（结果在代码里构造），不依赖数据库，也不读 `recorded/` 文件；
 - 集成测试用 Testcontainers，自带空库，只验证 schema 与 SQL 语法；
 - 比较引擎的单测直接用 `golden/` + 代码构造的 `QueryResult`，不需要真实引擎；
 - 真实 golden 必须来自 ETL bench，不能用样例冒充。
@@ -147,12 +147,12 @@ cd frontend && npm run build
 
 ## 7. 演示前清单
 
-- [ ] `docker compose ps` 三个基础设施均为 healthy/running。
+- [ ] `docker compose ps` 中 postgres / neo4j / activemq 均为 healthy/running；需要 Hive 时 `--profile hive` 的 spark 也 healthy。
 - [ ] 后端启动无异常，`/actuator/health` 为 `UP`。
 - [ ] Swagger UI 可打开。
 - [ ] 已导入套件与引擎配置。
-- [ ] B01 在 PG 与 Neo4j 上跑通。
-- [ ] Hive fixture 可回放，报告标注 `fixture`。
+- [ ] B01 在 PG、Neo4j、Spark 上跑通（或使用 `recorded/` 回放）。
+- [ ] Hive 证据来源为 `LIVE` 或 `RECORDED`，报告中标注。
 - [ ] 差异页、发现页、Gate 结论可展示。
-- [ ] 断网时演示路径仍可走（fixture）。
+- [ ] 断网时演示路径仍可走（`fixtures/recorded/`）。
 - [ ] 备份一次成功运行的报告与截图。

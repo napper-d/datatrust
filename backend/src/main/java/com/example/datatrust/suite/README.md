@@ -1,6 +1,6 @@
 # suite — 套件、用例、运行与结果
 
-> Owner：**M1**
+> Owner：**M1**（模型与导入）/ **M3**（运行编排）
 
 ## 职责
 
@@ -26,10 +26,9 @@ PENDING ──▶ CANCELLED
 
 ## 第一周
 
-- D1：实体、Repository、`POST /api/runs` 骨架。
-- D2：suite 导入器 + `GET /api/runs/{id}`。
-- D3–D4：mock executor 跑通 B01 端到端。
-- D5：JMS 投递/消费最小闭环。
+- M1（D1–D2）：实体、Repository、`POST /api/runs` 骨架、suite 导入器、`GET /api/runs/{id}`。
+- M3（D1–D5）：状态机、`ExecutorRegistry`、JMS 投递/消费、幂等、重试/DLQ、取消。
+- 联调：用 `FakeQueryExecutor` 跑通 B01 端到端。
 
 ## DoD
 

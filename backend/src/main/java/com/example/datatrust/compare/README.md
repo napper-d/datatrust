@@ -1,6 +1,6 @@
 # compare — 归一化、比较与差异
 
-> Owner：**M1**
+> Owner：**M2**（一致性比较引擎）
 
 ## 职责
 
@@ -33,9 +33,12 @@ compare counts(expected) vs counts(actual)
 
 ## 第一周
 
-- D3：`Normalizer` + `RowHasher`。
-- D4：`Comparator` + diff DTO。
-- D5：golden 加载与 B01 比较；契约 v1.0 冻结。
+排期以 [`docs/tasks/m2.md`](../../../../../../../../docs/tasks/m2.md) 为准：
+
+- D1：`Normalizer` + `RowHasher` + 单测。
+- D2：`ComparisonEngineImpl` + `Diff` + 单测。
+- D3–D4：PG 执行器 + 11 条查询。
+- D5：跨引擎比较联调 + `docs/compare.md`。
 
 ## DoD
 

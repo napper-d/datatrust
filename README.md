@@ -87,7 +87,7 @@ datatrust/
 |---|---|---|
 | M1 | 平台组装、API、前端、文档 | R1 |
 | M2 | PostgreSQL、一致性比较引擎 | R2 |
-| M3 | Hive/fixture、JMS 编排、Docker/CI | R3 |
+| M3 | Hive/Spark、JMS 编排、Docker/CI | R3 |
 | M4 | Neo4j、血缘与影响分析 | R4 |
 
 - 完整职责与查询分配：[`docs/roles.md`](docs/roles.md)
@@ -123,14 +123,14 @@ datatrust/
 
 - [x] 目录骨架、Maven、Spring Boot、Flyway
 - [x] `QueryExecutor` SPI + 三个深度块端口（`ComparisonEngine` / `RunOrchestrator` / `LineageService`）
-- [x] Flyway V1 基线 + V2 验收模型；14 个实体 + Repository
+- [x] Flyway V1–V4（基线 / 验收模型 / 4 态问题 / 证据来源）；14 个实体 + Repository
 - [x] Docker Compose（PostgreSQL / Neo4j / ActiveMQ；`--profile hive` 追加单机 Spark 3.5.1，已验证）
 - [x] CI 骨架；`mvn test`、`npm run build`、compose config 本地通过
 - [x] 17 条契约 / 33 个实现声明；19 个真实 golden
 - [x] 分工、契约 v1.0、流程、任务卡、开工说明、AI4SE 文档
 - [ ] `movie_dw` 导入脚本 + PG executor + B01 端到端（M2，W1）
 - [ ] 比较引擎实现 + 25 个单测（M2，W1）
-- [ ] JMS 编排 + fixture executor（M3，W1）
+- [ ] JMS 编排 + `recorded/` 回放执行器（M3，W1）
 - [ ] Neo4j 血缘与影响分析（M4，W1）
 - [ ] 24 项断言、问题台账、Gate、报告、UI 接真实 API（W2–W3）
 

@@ -45,11 +45,11 @@ mvn test
 | 包 | Owner | README |
 |---|---|---|
 | `catalog` | M1（模型）/ M2·M3·M4（introspector） | [catalog](src/main/java/com/example/datatrust/catalog/README.md) |
-| `suite` | M1 | [suite](src/main/java/com/example/datatrust/suite/README.md) |
+| `suite` | M1（模型/导入）/ M3（编排） | [suite](src/main/java/com/example/datatrust/suite/README.md) |
 | `executor` | M1（SPI）/ 各引擎 owner | [executor](src/main/java/com/example/datatrust/executor/README.md) |
-| `compare` | M1 | [compare](src/main/java/com/example/datatrust/compare/README.md) |
-| `assertion` | M2 | [assertion](src/main/java/com/example/datatrust/assertion/README.md) |
-| `issue` | M2 | [issue](src/main/java/com/example/datatrust/issue/README.md) |
+| `compare` | M2 | [compare](src/main/java/com/example/datatrust/compare/README.md) |
+| `assertion` | M1（执行器）/ M2（规则） | [assertion](src/main/java/com/example/datatrust/assertion/README.md) |
+| `issue` | M1 | [issue](src/main/java/com/example/datatrust/issue/README.md) |
 | `report` | M1（SPI）/ M2（质量渲染） | [report](src/main/java/com/example/datatrust/report/README.md) |
 | `gate` | M1 | [gate](src/main/java/com/example/datatrust/gate/README.md) |
 | `lineage` | M4 | [lineage](src/main/java/com/example/datatrust/lineage/README.md) |

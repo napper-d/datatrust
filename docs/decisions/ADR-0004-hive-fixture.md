@@ -51,7 +51,7 @@ ETL 项目使用 Hive/Spark 作为分布式引擎。Java 平台需要在 3 周�
 **缓解**
 
 - fixture 文件带 `recordedAt`、数据版本、引擎版本。
-- 报告与 UI 显示 `fixture` 标签。
+- 报告与 UI 显示证据来源标签（`LIVE` / `RECORDED`）。
 - 若现场 live 成功，作为加分项，不写进硬承诺。
 
 **修订（2026-12-11）**

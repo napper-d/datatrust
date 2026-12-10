@@ -72,7 +72,7 @@ mvn -f backend/pom.xml spring-boot:run
 
 ## 说明
 
-- 现场演示可承诺 PostgreSQL + Neo4j + 单机 Spark（`--profile hive`）；Hive 查询也可用录制的 fixture 回放。
+- 现场演示可承诺 PostgreSQL + Neo4j + 单机 Spark（`--profile hive`）；Hive 查询也可用 `fixtures/recorded/` 回放。
 - Spark 只跑 `local[4]` + 2g driver，用于验证查询语义，不做集群/性能叙事；容器内 `warehouse` 是临时的，重启后由 M3 的装载脚本重建。
 - ActiveMQ 控制台：<http://localhost:8161>（`admin` / `admin`）。
 - 数据卷命名：`datatrust_pgdata`、`datatrust_neo4jdata`、`datatrust_activemqdata`。

@@ -1,6 +1,6 @@
 # 分工与所有权
 
-> Owner：M1 ｜ 更新：2026-12-10 ｜ 状态：待组员认领
+> Owner：M1 ｜ 更新：2026-12-11 ｜ 状态：待组员认领
 > 路线图：[roadmap.md](roadmap.md) ｜ 任务卡：[tasks/](tasks/) ｜ 讨论稿：`../../DataTrust-项目结构与分工.md`
 > **本文为仓库内权威版本。**
 
@@ -18,8 +18,8 @@
 | 代号 | 姓名 | 主责 | 深度块 | ETL 对应 |
 |---|---|---|---|---|
 | M1 | 待认领 | 平台组装、API、前端、文档 | 无（薄而宽的组装层） | R1 |
-| M2 | 待认领 | PostgreSQL、一致性比较 | **比较引擎** | R2 |
-| M3 | 待认领 | Hive/fixture、Docker/CI | **异步编排（JMS）** | R3 |
+| M2 | 待认领 | PostgreSQL、一致性比较、24 项规则 | **比较引擎** | R2 |
+| M3 | 待认领 | Hive/Spark、Docker/CI | **异步编排（JMS）** | R3 |
 | M4 | 待认领 | Neo4j、血缘 | **影响分析** | R4 |
 
 > 认领后把姓名填进上表，并在 `docs/ai4se/mN.md` 写下自己的第一条记录。
@@ -30,7 +30,7 @@
 |---|---|---|---|
 | R1 统筹/参考实现/UI/治理 | M1 平台/API/前端 | 契约、集成、验收、UI、AI4SE | 比较→M2；编排→M3；血缘→M4 |
 | R2 PostgreSQL | M2 PostgreSQL | 关系型 schema、SQL、质量 | 增加**比较引擎** |
-| R3 Hive/Spark | M3 Hive/fixture | 分布式 schema、查询、性能 | 增加**JMS 编排**、Docker/CI |
+| R3 Hive/Spark | M3 Hive/Spark | 分布式 schema、查询、性能 | 增加**JMS 编排**、Docker/CI |
 | R4 Neo4j | M4 Neo4j | 图模型、Cypher、特色查询 | 增加**影响分析** |
 
 **与上一版的变化**：前端从 M4 回到 M1。R1 在 ETL 里本来就负责 UI 与治理，这是回归而非新增；同时把“比较”和“编排”从 M1 拆出，避免 M1 既做深度又做组装。
@@ -49,7 +49,8 @@
 | `executor/neo4j` | M4 | M1 | Cypher + 图结果 |
 | `executor/fixture` | M3 | M1 | 回放 |
 | `compare` | **M2** | M1 | 归一化、比较、差异 |
-| `assertion` | M1 | M2 | 24 项断言（配置为主） |
+| `assertion` 执行器 | M1 | M2 | 规则加载、求值、结果落库 |
+| `rules.yaml` 24 项规则 | **M2** | M1 | 字段名与阈值以 ETL `docs/05`、`docs/01` 为准 |
 | `issue` | M1 | M2 | 状态机、导出 |
 | `report` SPI/generic | M1 | 全员 | 报告接口 |
 | `report` quality renderer | M1 | M2 | ETL 兼容格式 |
@@ -100,9 +101,9 @@
 
 **核心交付**
 
-- V2 迁移、12 张表的实体与仓储。
+- V1–V4 迁移、14 张表的实体与仓储。
 - 套件导入（`suite.yaml` + 查询文件 + golden）。
-- 24 条断言配置与通用执行器；问题台账状态机。
+- 断言通用执行器与规则加载（24 条规则由 M2 提供）；问题台账状态机。
 - Gate 100% 口径求值；报告 SPI 与渲染。
 - REST API、DTO、错误模型、OpenAPI。
 - 前端 6 页接线（概览/运行/差异/证据/发现/覆盖）。
@@ -120,7 +121,7 @@
 
 ### M2 — PostgreSQL 与一致性比较
 
-**主责目录**：`compare/`、`executor/postgres/`、`packs/movie-dw/queries/postgres/`、`docs/compare.md`、`docs/engine-postgres.md`。
+**主责目录**：`compare/`、`executor/postgres/`、`packs/movie-dw/queries/postgres/`、`packs/movie-dw/rules.yaml`、`docs/compare.md`、`docs/engine-postgres.md`。
 
 **深度块：比较引擎**
 
@@ -135,6 +136,7 @@
 - PG 执行器：只读、超时、行数上限、方言。
 - PG introspection。
 - 11 条 PG 查询。
+- `rules.yaml` 24 项数据质量规则（字段名以 ETL `docs/05`、`docs/01` 为准）。
 - Testcontainers PG 集成测试。
 
 **DoD**
@@ -145,7 +147,7 @@
 
 ---
 
-### M3 — Hive/fixture 与异步编排
+### M3 — Hive/Spark 与异步编排
 
 **主责目录**：`suite/RunOrchestrator*`、`executor/hive/`、`executor/fixture/`、`observation/`、`docker/`、`.github/workflows/`、`packs/movie-dw/queries/hive/`、`docs/orchestration.md`、`docs/engine-hive.md`。
 
@@ -161,14 +163,14 @@
 **其余交付**
 
 - Hive 执行器 + introspection。
-- `FixtureQueryExecutor`：回放 JSON，CI/演示不依赖 Hive。
-- 10 条 Hive 查询 + fixture 数据。
+- `FixtureQueryExecutor`：回放 `fixtures/recorded/` 的 JSON，CI/演示不依赖 Hive 在线。
+- 10 条 Hive 查询 + `recorded/` 回放数据。
 - 性能导入；Docker Compose；CI（含前端 `npm ci` + build）。
 
 **DoD**
 
 - 5 个编排问题都有测试。
-- 10 条查询在 Hive 或 fixture 上可执行。
+- 10 条查询在 Hive live 或 `recorded/` 回放上可执行。
 - 一条命令起 PG + Neo4j + ActiveMQ；CI 绿。
 
 ---
@@ -227,7 +229,7 @@
 | 周 | M1 | M2 | M3 | M4 |
 |---|---|---|---|---|
 | W1 | 迁移、实体、导入、契约 v1.0、发布目录 | 比较引擎 + 8 类边界单测 | 状态机 + 幂等 + 重试 | 节点/边模型 + BFS |
-| W2 | 断言、问题、Gate、报告、API、前端 3 页 | PG 适配器 + 11 条查询 + 跨引擎联调 | Hive/fixture + 10 条查询 + CI | Neo4j + 图归一化 + 12 条 Cypher |
+| W2 | 断言、问题、Gate、报告、API、前端 3 页 | PG 适配器 + 11 条查询 + 24 项规则 + 跨引擎联调 | Hive/Spark + 10 条查询 + CI | Neo4j + 图归一化 + 12 条 Cypher |
 | W3 | 前端剩余 3 页 + 集成 + AI4SE 汇总 | 差异页联调 + 测试/文档 | Docker/CI 收尾 + 测试/文档 | 覆盖页联调 + 测试/文档 |
 
 > 全员 W3 共同：彩排、报告、slides、提交包。
@@ -246,10 +248,10 @@
 
 | 风险 | 信号 | 对策 |
 |---|---|---|
-| M1 过载 | 前端接线超 2 人日/周 | 断言配置交 M2；报告渲染交 M2；运行页交 M3 |
+| M1 过载 | 前端接线超 2 人日/周 | 报告渲染交 M2；运行页交 M3；断言规则已归 M2 |
 | M2 过载 | 11 条查询 + 比较引擎 | 报告渲染交 M1；S02/S03 可延后（比较引擎仍归 M2） |
 | M3 较轻 | 编排提前完成 | 接前端 CI、Docker 收尾、1 个页面 reviewer |
-| M4 过载 | 12 条 Cypher + 血缘 | S01–S03 降级为 fixture；血缘先出矩阵再出图 |
+| M4 过载 | 12 条 Cypher + 血缘 | S01–S03 降级为 `recorded/` 回放；血缘先出矩阵再出图 |
 | Hive 环境 | 容器启动慢/资源不足 | 单机 Spark 3.5.1 已验证（`--profile hive`）；离线回放 `recorded/`；不搭集群 |
 | 比较规则争议 | 三引擎结果对不上 | M2 定规则；每周评审；差异写进报告 |
 | 集成延迟 | 各自分支跑不通 | `FakeQueryExecutor` + 每日合并；W1 必须 B01 E2E |
@@ -262,7 +264,7 @@
 |---|---|---|---|---|---|
 | M1 | 组装闭环、API、前端 | 分层、契约、组装 | **API 文档** | 汇总与决策记录 | 架构与演示主线 |
 | M2 | PG、比较引擎 | 归一化与比较 | **全面测试** | 比较规则记录 | 一致性与差异演示 |
-| M3 | Hive/fixture、编排 | 异步与可复现 | **JMS** | 编排阶段记录 | 异步与运维演示 |
+| M3 | Hive/Spark、编排 | 异步与可复现 | **JMS** | 编排阶段记录 | 异步与运维演示 |
 | M4 | Neo4j、血缘 | 图模型、影响分析 | 图查询与可视化 | 图/血缘阶段记录 | 影响分析演示 |
 
 > 3 个主亮点：**JMS（M3）**、**全面测试（M2）**、**API 文档（M1）**；Docker/CI 是 L5 支撑。
@@ -276,9 +278,9 @@
 - 问题状态机：**4 态**（OPEN / FIXING / CLOSED / ACCEPTED）；`FIXING` 合并定性、修复、待复测。
 - golden 来源：从 ETL bench 导入，不重新录制。
 - 前端主责：M1；比较引擎：M2；异步编排：M3；血缘：M4。
+- Hive 环境：单机 Spark 3.5.1（`--profile hive`），默认 live；离线回放 `fixtures/recorded/`，证据来源标 `RECORDED`。
 
 **待确认**
 
 1. 角色认领：谁做 M1/M2/M3/M4？
-2. Hive：接受 fixture 作为演示口径，还是有可用环境录一次真实结果？
-3. 节奏：每日站会 + 每周 2 次集成 + 1 次彩排是否可行？
+2. 节奏：每日站会 + 每周 2 次集成 + 1 次彩排是否可行？

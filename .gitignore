@@ -28,11 +28,11 @@ yarn-error.log*
 Thumbs.db
 desktop.ini
 
-# Runtime
+# Runtime（仅仓库根目录；不要误伤 frontend/src/data/）
 *.log
-logs/
-data/
-tmp/
+/logs/
+/data/
+/tmp/
 .env
 .env.local
 docker/.env

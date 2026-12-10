@@ -1,6 +1,6 @@
 # 开工说明（W1 目录发布）
 
-> 发布：2026-12-10 ｜ tag：`w1-kickoff` ｜ 负责人：M1
+> 发布：2026-12-11 ｜ tag：`w1-kickoff` ｜ 负责人：M1
 > 收件人：M2、M3、M4
 > 目的：让三个人**不看历史聊天记录**也能独立开工。
 
@@ -9,8 +9,8 @@
 | 产出 | 位置 | 状态 |
 |---|---|---|
 | 仓库 + 首提交 + tag | `datatrust/`，`git tag w1-kickoff` | ✅ |
-| 元数据迁移 V1 + V2 | `backend/src/main/resources/db/migration/` | ✅ |
-| 12 张表实体 + Repository | `backend/src/main/java/.../{catalog,suite,assertion,issue,gate,lineage,observation,report}/` | ✅ |
+| 元数据迁移 V1–V4 | `backend/src/main/resources/db/migration/` | ✅ |
+| 14 张表实体 + Repository | `backend/src/main/java/.../{catalog,suite,assertion,issue,gate,lineage,observation,report}/` | ✅ |
 | 三个深度块端口 | `compare/ComparisonEngine.java`、`suite/RunOrchestrator.java`、`lineage/LineageService.java` | ✅ 冻结 |
 | 契约 v1.0 | [`contracts.md`](contracts.md) | ✅ 冻结 |
 | 17 条契约 / 33 个实现 | `packs/movie-dw/suite.yaml` | ✅ |
@@ -46,14 +46,14 @@ curl http://localhost:8080/actuator/health
 ```
 
 目标库 `movie_dw` 当前是**空库**，数据导入归 M2（见 [`runbook.md`](runbook.md) §2.1）。
-没有数据也能开发：比较引擎用 golden + fixture，编排用 `FakeQueryExecutor`。
+没有数据也能开发：比较引擎和编排都可以先用 golden + `FakeQueryExecutor` 跑通，不需要先导入数据。
 
 ## 3. 分支与提交
 
 ```text
 main                     保护分支，始终可构建
 ├─ feat/m2-compare       PostgreSQL、比较引擎
-├─ feat/m3-orchestration Hive/fixture、JMS 编排、Docker/CI
+├─ feat/m3-orchestration Hive/Spark、JMS 编排、Docker/CI
 └─ feat/m4-lineage       Neo4j、血缘与影响分析
 ```
 
@@ -77,7 +77,7 @@ main                     保护分支，始终可构建
 1. 读 [`tasks/m3.md`](tasks/m3.md) 与 `RunOrchestrator`。
 2. 先用 `FakeQueryExecutor` 把状态机跑通：`PENDING → RUNNING → SUCCESS/FAILED/CANCELLED`。
 3. 补幂等、部分失败、取消、死信、进度五个场景的测试。
-4. 再做 `FixtureQueryExecutor` 与 Hive 查询文件。
+4. 再做 `recorded/` 回放执行器与 Hive 查询文件。
 
 **第一周交付**：编排能在 Fake 上跑完一次 17 条用例的运行，进度单调递增，取消 5 秒内生效。
 

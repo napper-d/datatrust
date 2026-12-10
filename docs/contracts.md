@@ -129,7 +129,7 @@ Neo4j 用 `uri: bolt://localhost:7687`，无 `dialect`。
 
 - 密码只允许环境变量占位，不写明文。
 - `readOnly` 必须为 `true`，否则拒绝注册。
-- Hive 额外有 `demoMode: live | fixture`。
+- Hive 额外有 `demoMode: live | fixture`；`fixture` 表示回放 `fixtures/recorded/`，证据来源记为 `RECORDED`。
 
 ## 5. rules.yaml
 

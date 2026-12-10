@@ -1,6 +1,6 @@
 # assertion — 24 项数据断言
 
-> Owner：**M2**
+> Owner：**M1**（执行器）/ **M2**（`rules.yaml` 的 24 项规则）
 
 ## 职责
 
