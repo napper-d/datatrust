@@ -16,7 +16,7 @@
 | `engine.yaml` | M1 | YAML schema | D3 |
 | `rules.yaml` | M2 | YAML schema | D5 |
 | `gate.yaml` | M1 | YAML schema | D5 |
-| fixture JSON | M3 | JSON schema | D3 |
+| fixture JSON（`recorded/`、`dev/`） | M3 | JSON schema | D3 |
 | REST API / `ApiError` | M1 | HTTP + JSON | D5 |
 | `Issue` 状态机 | M1 | 状态枚举（4 态） | D5 |
 | `Lineage` schema | M4 | 节点/边 | D7 |
@@ -172,6 +172,7 @@ gate:
 ```
 
 > `WARN` 不能掩盖失败，只记录已接受（`ACCEPTED`）的告警或显式豁免。
+> `gate_result` 另存 `score`（0–100 质量分）与 `label`（展示文案），只用于 UI/报告展示，不参与 `PASS/WARN/BLOCK` 判定。
 
 `warnOnFixtureOnly` 的判定依据是 `test_result.evidence_source`：
 
