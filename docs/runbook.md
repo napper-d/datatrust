@@ -108,11 +108,17 @@ curl -s -i -X POST "http://localhost:8080/api/runs" \
 # 4) 查运行：期望 progress.state=FAILED，counts 全 0
 curl -s "http://localhost:8080/api/runs/1" | jq .
 
-# 5) 错误模型：期望 404 + {code, message, details, traceId}
+# 5) Gate 评估：期望 decision=BLOCK，reasons 含 CASE_NOT_EXECUTED
+curl -s -X POST "http://localhost:8080/api/gates/evaluate" \
+  -H "Content-Type: application/json" -d '{"runId":1}' | jq .
+
+# 6) 错误模型：期望 404 + {code, message, details, traceId}
 curl -s "http://localhost:8080/api/runs/999999" | jq .
 ```
 
-> **`status=FAILED` 是预期行为**，不是 bug：M3 的 `RunOrchestrator` 还没交付，兜底编排器不会执行任何查询，并把原因写进 `test_run.summary`。M3 一接入真实实现，这个兜底会自动失效（`OrchestratorAutoConfiguration`）。
+> **`status=FAILED` 与 `decision=BLOCK` 都是预期行为**，不是 bug：M3 的 `RunOrchestrator` 还没交付，兜底编排器不会执行任何查询，并把原因写进 `test_run.summary`。没有结果就没有证据，Gate 必须阻断。M3 一接入真实实现，这个兜底会自动失效（`OrchestratorAutoConfiguration`）。
+>
+> Gate 评估会顺带同步问题台账：失败结果自动建单，通过后自动关闭，回归后自动重开。想验证这条链路，可以按 `docs/contracts.md` §9.5 的规则手工插入一条 `test_result` 再评估。
 >
 > 不想装 `jq` 就去 Swagger UI：<http://localhost:8080/swagger-ui.html>。
 

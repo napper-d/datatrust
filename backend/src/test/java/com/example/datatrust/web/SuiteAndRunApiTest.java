@@ -1,6 +1,7 @@
 package com.example.datatrust.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -137,5 +138,55 @@ class SuiteAndRunApiTest {
         mvc.perform(get("/api/issues"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$").isArray());
+    }
+
+    @Test
+    void gateBlocksARunThatProducedNoResults() throws Exception {
+        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
+
+        MvcResult created = mvc.perform(post("/api/runs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        long runId = json.readTree(created.getResponse().getContentAsString()).path("id").asLong();
+
+        mvc.perform(post("/api/gates/evaluate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"runId\":" + runId + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.runId").value(runId))
+                .andExpect(jsonPath("$.decision").value("BLOCK"))
+                .andExpect(jsonPath("$.reasons[*].code", hasItem("CASE_NOT_EXECUTED")))
+                .andExpect(jsonPath("$.counts.BLOCKER").isNumber());
+
+        mvc.perform(get("/api/gates/" + runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.decision").value("BLOCK"));
+    }
+
+    @Test
+    void gateOnAnUnknownRunReturns404() throws Exception {
+        mvc.perform(post("/api/gates/evaluate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"runId\":999999}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    @Test
+    void latestGateIs404BeforeAnyEvaluation() throws Exception {
+        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
+
+        MvcResult created = mvc.perform(post("/api/runs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        long runId = json.readTree(created.getResponse().getContentAsString()).path("id").asLong();
+
+        mvc.perform(get("/api/gates/" + runId))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
     }
 }

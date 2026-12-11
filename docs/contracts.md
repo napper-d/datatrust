@@ -203,11 +203,12 @@ gate:
 | GET | `/api/issues/{id}` | 问题详情 |
 | PATCH | `/api/issues/{id}` | 状态流转 |
 | GET | `/api/lineage/{nodeId}/impact` | 影响分析 |
-| POST | `/api/gates/evaluate` | Gate 评估 |
+| POST | `/api/gates/evaluate` | Gate 评估（同时同步问题台账） |
+| GET | `/api/gates/{runId}` | 读取最近一次 Gate 结论 |
 | POST | `/api/observations/import` | 导入性能数据 |
 | GET | `/api/compare` | 质量/性能对比 |
 
-> 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues` 三组。其余端点等对应模块交付。
+> 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组。其余端点等对应模块交付。
 
 ### 错误模型
 
@@ -396,6 +397,8 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
 - 运行 PASS 时，`OPEN`/`FIXING` 自动转 `CLOSED`，并在 `issue_event` 记录 runId。
 - 运行 FAIL 时，只有 `CLOSED` 自动重开为 `OPEN`；`ACCEPTED` 保持豁免，除非人工重新评估。
 - 非法流转返回 409。
+
+自动建单 / 自动关闭已由 `IssueReconciler` 实现，入口是 `AcceptanceService.onRunFinished(runId)`（先同步问题台账，再判定 Gate）。M3 在编排收尾时调用这一个方法即可；`POST /api/gates/evaluate` 也走同一入口。当前只处理 `CONFORMANCE` 层结果，断言层待 `assertion_result` 落地后复用同一套规则。
 
 ### 9.6 前端读侧 DTO（M1）
 
