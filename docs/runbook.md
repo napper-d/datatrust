@@ -90,6 +90,32 @@ M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可�
 | Hive / Spark Thrift | `jdbc:hive2://localhost:10000` | 无认证（本地） |
 | Spark UI | <http://localhost:4040> | 仅 `--profile hive` 时 |
 
+### 3.1 接口自检（第一组已实现）
+
+后端起来后，按顺序跑一遍，确认组装层是通的：
+
+```bash
+# 1) 导入套件：期望 cases=17, implementations=33
+curl -s -X POST "http://localhost:8080/api/suites/import" | jq .
+
+# 2) 套件列表：期望 1 条
+curl -s "http://localhost:8080/api/suites" | jq .
+
+# 3) 触发运行：期望 202，返回体里 status=FAILED
+curl -s -i -X POST "http://localhost:8080/api/runs" \
+  -H "Content-Type: application/json" -d '{}'
+
+# 4) 查运行：期望 progress.state=FAILED，counts 全 0
+curl -s "http://localhost:8080/api/runs/1" | jq .
+
+# 5) 错误模型：期望 404 + {code, message, details, traceId}
+curl -s "http://localhost:8080/api/runs/999999" | jq .
+```
+
+> **`status=FAILED` 是预期行为**，不是 bug：M3 的 `RunOrchestrator` 还没交付，兜底编排器不会执行任何查询，并把原因写进 `test_run.summary`。M3 一接入真实实现，这个兜底会自动失效（`OrchestratorAutoConfiguration`）。
+>
+> 不想装 `jq` 就去 Swagger UI：<http://localhost:8080/swagger-ui.html>。
+
 ## 4. 环境变量
 
 | 变量 | 默认值 | 说明 |

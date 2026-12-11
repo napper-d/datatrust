@@ -8,6 +8,8 @@ public interface IssueRepository extends JpaRepository<Issue, Long> {
 
     Optional<Issue> findByDedupKey(String dedupKey);
 
+    List<Issue> findAllByOrderByUpdatedAtDesc();
+
     List<Issue> findByStatusInOrderByUpdatedAtDesc(List<String> statuses);
 
     List<Issue> findByCaseIdAndEngine(String caseId, String engine);

@@ -190,19 +190,24 @@ gate:
 | POST | `/api/engines/{id}/test` | 测试连接 |
 | POST | `/api/datasets/import` | 导入数据集 |
 | GET | `/api/datasets/{id}/schema` | 表/字段 |
-| POST | `/api/suites/import` | 导入套件 |
+| POST | `/api/suites/import?packId=movie-dw` | 导入套件（幂等；`packId` 缺省 `movie-dw`） |
 | GET | `/api/suites` | 套件列表 |
 | POST | `/api/runs` | 触发运行（202） |
-| GET | `/api/runs/{id}` | 运行状态 |
+| GET | `/api/runs` | 最近运行 |
+| GET | `/api/runs/{id}` | 运行状态（摘要 + 进度 + 结果计数） |
 | GET | `/api/runs/{id}/results` | 结果 |
 | GET | `/api/runs/{id}/diff` | 差异 |
+| POST | `/api/runs/{id}/cancel` | 取消运行 |
 | GET | `/api/reports/{runId}` | 导出报告 |
 | GET | `/api/issues` | 问题列表 |
+| GET | `/api/issues/{id}` | 问题详情 |
 | PATCH | `/api/issues/{id}` | 状态流转 |
 | GET | `/api/lineage/{nodeId}/impact` | 影响分析 |
 | POST | `/api/gates/evaluate` | Gate 评估 |
 | POST | `/api/observations/import` | 导入性能数据 |
 | GET | `/api/compare` | 质量/性能对比 |
+
+> 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues` 三组。其余端点等对应模块交付。
 
 ### 错误模型
 
@@ -311,6 +316,7 @@ public enum RunState { PENDING, RUNNING, SUCCESS, FAILED, CANCELLED }
 - 重试 2 次后进 DLQ，`state=FAILED`。
 - `cancel` 后 5 秒内 `state=CANCELLED`。
 - 进度 `completed/total` 单调递增。
+- M3 交付前，组装层注册一个兜底实现（`OrchestratorAutoConfiguration`）：不执行查询，直接把运行置为 `FAILED` 并写 `summary.reason=ORCHESTRATOR_NOT_IMPLEMENTED`。不伪造成功，避免产生虚假证据。
 
 ### 9.3 LineageService（M4）
 

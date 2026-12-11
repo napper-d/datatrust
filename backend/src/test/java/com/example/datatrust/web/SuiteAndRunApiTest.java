@@ -1,0 +1,141 @@
+package com.example.datatrust.web;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
+/**
+ * 组装层端到端：导入套件 → 触发运行 → 查询状态。
+ *
+ * <p>当前没有 {@code RunOrchestrator} 实现，兜底编排器会把运行标记为 {@code FAILED}。
+ * 这个测试同时锁定了该行为，M3 接入真实编排后应改为断言 {@code SUCCESS}。
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@Testcontainers(disabledWithoutDocker = true)
+class SuiteAndRunApiTest {
+
+    @Container
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+    }
+
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    ObjectMapper json;
+
+    @Test
+    void importsPackThenCreatesAndReadsARun() throws Exception {
+        mvc.perform(post("/api/suites/import"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("movie-dw"))
+                .andExpect(jsonPath("$.cases").value(17))
+                .andExpect(jsonPath("$.implementations").value(33));
+
+        mvc.perform(get("/api/suites"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].name").value("movie-dw"))
+                .andExpect(jsonPath("$[0].cases").value(17));
+
+        MvcResult created = mvc.perform(post("/api/runs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("FAILED"))
+                .andExpect(jsonPath("$.totalCases").value(17))
+                .andReturn();
+
+        JsonNode body = json.readTree(created.getResponse().getContentAsString());
+        long runId = body.path("id").asLong();
+        assertThat(runId).isPositive();
+
+        mvc.perform(get("/api/runs/" + runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.run.status").value("FAILED"))
+                .andExpect(jsonPath("$.progress.state").value("FAILED"))
+                .andExpect(jsonPath("$.counts.PASS").value(0));
+
+        mvc.perform(get("/api/runs/" + runId + "/results"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isEmpty());
+
+        mvc.perform(get("/api/runs/" + runId + "/diff"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isEmpty());
+    }
+
+    @Test
+    void reimportingTheSameVersionIsIdempotent() throws Exception {
+        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
+        mvc.perform(post("/api/suites/import"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.created").value(false))
+                .andExpect(jsonPath("$.cases").value(17));
+
+        mvc.perform(get("/api/suites"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+    }
+
+    @Test
+    void unknownRunReturns404WithErrorModel() throws Exception {
+        mvc.perform(get("/api/runs/999999"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"))
+                .andExpect(jsonPath("$.traceId").exists());
+    }
+
+    @Test
+    void unknownPackReturns404() throws Exception {
+        mvc.perform(post("/api/suites/import").param("packId", "no-such-pack"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("PACK_NOT_FOUND"));
+    }
+
+    @Test
+    void pathTraversalPackIdIsRejected() throws Exception {
+        mvc.perform(post("/api/suites/import").param("packId", "../.."))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    }
+
+    @Test
+    void runOnUnknownSuiteReturns404() throws Exception {
+        mvc.perform(post("/api/runs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"suiteId\":999999}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    @Test
+    void issuesAreEmptyBeforeAnyFindingIsRaised() throws Exception {
+        mvc.perform(get("/api/issues"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isArray());
+    }
+}

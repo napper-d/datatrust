@@ -7,5 +7,7 @@ public interface TestResultRepository extends JpaRepository<TestResult, Long> {
 
     List<TestResult> findByRunId(Long runId);
 
+    List<TestResult> findByRunIdOrderByIdAsc(Long runId);
+
     long countByRunIdAndStatus(Long runId, String status);
 }
