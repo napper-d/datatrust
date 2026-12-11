@@ -5,6 +5,7 @@ import com.example.datatrust.catalog.DatasetRepository;
 import com.example.datatrust.config.PackLocator;
 import com.example.datatrust.web.ApiException;
 import com.example.datatrust.web.ErrorCode;
+import com.example.datatrust.web.dto.QueryCaseView;
 import com.example.datatrust.web.dto.SuiteImportResult;
 import com.example.datatrust.web.dto.SuiteSummary;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -12,6 +13,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -110,6 +112,36 @@ public class SuiteImportService {
     public TestSuite require(long suiteId) {
         return suites.findById(suiteId).orElseThrow(() ->
                 new ApiException(ErrorCode.NOT_FOUND, "套件不存在：" + suiteId, Map.of("suiteId", suiteId)));
+    }
+
+    @Transactional(readOnly = true)
+    public List<QueryCaseView> cases(long suiteId) {
+        require(suiteId);
+        return cases.findBySuiteIdOrderByQueryIdAsc(suiteId).stream()
+                .map(this::toCaseView)
+                .toList();
+    }
+
+    private QueryCaseView toCaseView(QueryCase entity) {
+        JsonNode definition = readJson(entity.getDefinition());
+        List<String> engines = new ArrayList<>();
+        definition.path("implementations").forEach(node -> engines.add(node.path("engine").asText()));
+        List<String> owners = new ArrayList<>();
+        definition.path("owners").forEach(node -> owners.add(node.asText()));
+        List<String> output = new ArrayList<>();
+        definition.path("output").forEach(node -> output.add(node.asText()));
+        return new QueryCaseView(
+                entity.getId(),
+                entity.getQueryId(),
+                entity.getTitle(),
+                entity.getTier(),
+                entity.getSeverity(),
+                engines,
+                owners,
+                output,
+                definition.path("golden").asText(null),
+                engines.size(),
+                definition.path("params"));
     }
 
     private SuiteSummary toSummary(TestSuite suite) {

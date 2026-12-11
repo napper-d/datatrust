@@ -4,6 +4,7 @@ import {
   Badge,
   Card,
   Drawer,
+  Empty,
   Field,
   PageHead,
   Progress,
@@ -11,7 +12,6 @@ import {
   Segmented,
   StatusBadge
 } from '../components/ui.jsx';
-import { assertions, gate } from '../data/mock.js';
 
 const LAYER_LABEL = {
   CONFORMANCE: '一致性证据',
@@ -25,11 +25,19 @@ const TYPE_LABEL = {
   DATA_ASSERTION: '数据可靠性'
 };
 
-function countBy(result) {
-  return assertions.filter((item) => item.result === result).length;
+function countBy(items, result) {
+  return items.filter((item) => item.result === result).length;
 }
 
-export default function Evidence({ notify, onNavigate }) {
+export default function Evidence({
+  run,
+  assertions,
+  gate,
+  evaluating,
+  onEvaluate,
+  notify,
+  onNavigate
+}) {
   const [layer, setLayer] = useState('ALL');
   const [result, setResult] = useState('ALL');
   const [selectedId, setSelectedId] = useState(null);
@@ -41,24 +49,27 @@ export default function Evidence({ notify, onNavigate }) {
   });
 
   const selected = assertions.find((item) => item.id === selectedId) ?? null;
-  const pass = countBy('PASS');
-  const warn = countBy('WARN');
-  const fail = countBy('FAIL');
+  const pass = countBy(assertions, 'PASS');
+  const warn = countBy(assertions, 'WARN');
+  const fail = countBy(assertions, 'FAIL');
   const conformance = assertions.filter((item) => item.layer === 'CONFORMANCE');
   const reliability = assertions.filter((item) => item.layer === 'RELIABILITY');
+  const conformanceRate = gate.conformance.total
+    ? (gate.conformance.passed / gate.conformance.total) * 100
+    : 0;
 
   return (
     <div className="page">
       <PageHead
         eyebrow="测试 · 符合性证据"
         title="符合性证据与验收 Gate"
-        sub="24 条证据项：15 条一致性/契约/性能 + 9 条数据可靠性前置检查；Gate 依据严重级别给出验收结论。"
+        sub={`${assertions.length} 条证据项：${conformance.length} 条一致性 + ${reliability.length} 条数据可靠性；Gate 按 100% 验收口径判定。`}
         actions={
           <>
             <button
               type="button"
               className="btn"
-              onClick={() => notify('证据包已生成（演示）', 'success')}
+              onClick={() => notify('证据包导出尚未实现，等待 M3 编排接入', 'info')}
             >
               <Icon name="download" size={16} />
               导出证据包
@@ -66,10 +77,11 @@ export default function Evidence({ notify, onNavigate }) {
             <button
               type="button"
               className="btn primary"
-              onClick={() => notify('已重新评估 Gate：WARN（演示）', 'info')}
+              disabled={!run || evaluating}
+              onClick={onEvaluate}
             >
               <Icon name="refresh" size={16} />
-              重新评估
+              {evaluating ? '评估中…' : '重新评估'}
             </button>
           </>
         }
@@ -90,7 +102,13 @@ export default function Evidence({ notify, onNavigate }) {
           <div className="gate-head">
             <h2>验收 Gate：{gate.label}</h2>
             <Badge tone={gate.status === 'BLOCK' ? 'red' : gate.status === 'WARN' ? 'amber' : 'green'}>
-              {gate.status === 'BLOCK' ? '需修复后重跑' : gate.status === 'WARN' ? '不阻断验收' : '验收通过'}
+              {gate.status === 'BLOCK'
+                ? '需修复后重跑'
+                : gate.status === 'WARN'
+                  ? '不阻断验收'
+                  : gate.status === 'PASS'
+                    ? '验收通过'
+                    : '尚未评估'}
             </Badge>
           </div>
           <p>{gate.policy}</p>
@@ -100,12 +118,12 @@ export default function Evidence({ notify, onNavigate }) {
               <strong>
                 {gate.conformance.passed}/{gate.conformance.total}
               </strong>
-              <Progress value={(gate.conformance.passed / gate.conformance.total) * 100} tone="green" />
+              <Progress value={conformanceRate} tone="green" />
             </div>
             <div>
               <span>高优失败</span>
               <strong>{gate.high} 项</strong>
-              <Progress value={100 - gate.high * 10} tone="amber" />
+              <Progress value={Math.max(0, 100 - gate.high * 10)} tone="amber" />
             </div>
             <div>
               <span>阻塞项</span>
@@ -155,61 +173,69 @@ export default function Evidence({ notify, onNavigate }) {
       </div>
 
       <Card bodyClass="flush">
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>证据项</th>
-                <th>层级</th>
-                <th>类型</th>
-                <th>目标</th>
-                <th>严重级别</th>
-                <th>结果</th>
-                <th>观测值</th>
-                <th>阈值</th>
-                <th>负责人</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((item) => (
-                <tr key={item.id} className="clickable" onClick={() => setSelectedId(item.id)}>
-                  <td>
-                    <div className="cell-main">
-                      <span className="mono">{item.id}</span>
-                      <strong>{item.name}</strong>
-                    </div>
-                  </td>
-                  <td>
-                    <Badge tone={item.layer === 'CONFORMANCE' ? 'violet' : 'gray'}>
-                      {LAYER_LABEL[item.layer]}
-                    </Badge>
-                  </td>
-                  <td className="muted">{TYPE_LABEL[item.type]}</td>
-                  <td className="mono muted">{item.target}</td>
-                  <td>
-                    <StatusBadge status={item.severity} dot={false} />
-                  </td>
-                  <td>
-                    <StatusBadge status={item.result} dot={false} />
-                  </td>
-                  <td className="mono">{item.observed}</td>
-                  <td className="mono muted">{item.threshold}</td>
-                  <td className="muted">{item.owner}</td>
-                  <td className="chevron-cell">
-                    <Icon name="chevronRight" size={16} />
-                  </td>
+        {assertions.length === 0 ? (
+          <Empty
+            icon="shield"
+            title="还没有证据项"
+            sub="运行结束后，一致性结果与可靠性断言会写入证据层。"
+          />
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>证据项</th>
+                  <th>层级</th>
+                  <th>类型</th>
+                  <th>目标</th>
+                  <th>严重级别</th>
+                  <th>结果</th>
+                  <th>观测值</th>
+                  <th>阈值</th>
+                  <th>负责人</th>
+                  <th />
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {filtered.map((item) => (
+                  <tr key={item.id} className="clickable" onClick={() => setSelectedId(item.id)}>
+                    <td>
+                      <div className="cell-main">
+                        <span className="mono">{item.id}</span>
+                        <strong>{item.name}</strong>
+                      </div>
+                    </td>
+                    <td>
+                      <Badge tone={item.layer === 'CONFORMANCE' ? 'violet' : 'gray'}>
+                        {LAYER_LABEL[item.layer]}
+                      </Badge>
+                    </td>
+                    <td className="muted">{TYPE_LABEL[item.type] ?? item.type}</td>
+                    <td className="mono muted">{item.target}</td>
+                    <td>
+                      <StatusBadge status={item.severity} dot={false} />
+                    </td>
+                    <td>
+                      <StatusBadge status={item.result} dot={false} />
+                    </td>
+                    <td className="mono">{item.observed}</td>
+                    <td className="mono muted">{item.threshold}</td>
+                    <td className="muted">{item.owner}</td>
+                    <td className="chevron-cell">
+                      <Icon name="chevronRight" size={16} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
 
       <Drawer
         open={Boolean(selected)}
         title={selected ? `${selected.id} · ${selected.name}` : ''}
-        sub={selected ? `${LAYER_LABEL[selected.layer]} · ${TYPE_LABEL[selected.type]}` : ''}
+        sub={selected ? `${LAYER_LABEL[selected.layer]} · ${TYPE_LABEL[selected.type] ?? selected.type}` : ''}
         onClose={() => setSelectedId(null)}
         footer={
           selected && (
@@ -227,7 +253,7 @@ export default function Evidence({ notify, onNavigate }) {
               <button
                 type="button"
                 className="btn primary"
-                onClick={() => notify('发现草稿已创建（演示）', 'success')}
+                onClick={() => notify('问题由运行结果自动登记，不需要手工建单', 'info')}
               >
                 <Icon name="plus" size={16} />
                 登记发现
@@ -272,15 +298,13 @@ export default function Evidence({ notify, onNavigate }) {
 
             <div className="meta-grid">
               <Field label="证据 ID">{selected.id}</Field>
-              <Field label="类型">{TYPE_LABEL[selected.type]}</Field>
+              <Field label="类型">{TYPE_LABEL[selected.type] ?? selected.type}</Field>
               <Field label="目标">{selected.target}</Field>
               <Field label="严重级别">
                 <StatusBadge status={selected.severity} dot={false} />
               </Field>
-              <Field label="关联发现">
-                {selected.issue ?? <span className="muted">无</span>}
-              </Field>
-              <Field label="契约版本">movie-dw@1.0</Field>
+              <Field label="关联发现">{selected.issue ?? <span className="muted">无</span>}</Field>
+              <Field label="契约版本">{run?.contractVersion ?? '—'}</Field>
             </div>
           </>
         )}

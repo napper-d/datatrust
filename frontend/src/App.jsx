@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Icon from './components/Icon.jsx';
-import { Badge, Modal, StatusBadge, Toast } from './components/ui.jsx';
-import { getApiInfo, getHealth } from './api/client.js';
-import { dataset, engines, initialRuns, issues as seedIssues } from './data/mock.js';
+import { Modal, Toast } from './components/ui.jsx';
+import { usePlatform } from './data/usePlatform.js';
 import Overview from './pages/Overview.jsx';
 import Runs from './pages/Runs.jsx';
 import Diff from './pages/Diff.jsx';
@@ -43,48 +42,33 @@ const PAGE_LABEL = {
 
 const PAGE_KEYS = Object.keys(PAGE_LABEL);
 
-function initialPage() {
-  const key = window.location.hash.replace('#', '');
-  return PAGE_KEYS.includes(key) ? key : 'overview';
-}
-
-const SUITES = [
-  { value: 'movie-dw / acceptance', label: 'movie-dw / acceptance', hint: '全部 17 条用例' },
-  { value: 'movie-dw / smoke', label: 'movie-dw / smoke', hint: '核心 8 条用例' },
-  { value: 'movie-dw / contract-regression', label: 'movie-dw / contract-regression', hint: '契约回归' }
-];
-
-const CONTRACTS = ['movie-dw@1.0', 'movie-dw@0.9'];
-const BUILDS = ['etl-2026.12.10', 'etl-2026.12.10-rc1'];
 const TRIGGERS = [
   { value: 'manual', label: '人工验收' },
   { value: 'ci', label: 'CI 触发' },
   { value: 'contract_change', label: '契约变更' }
 ];
 
-function NewRunModal({ open, onClose, onCreate }) {
-  const [suite, setSuite] = useState(SUITES[0].value);
+function initialPage() {
+  const key = window.location.hash.replace('#', '');
+  return PAGE_KEYS.includes(key) ? key : 'overview';
+}
+
+function NewRunModal({ open, onClose, onCreate, suites, latestRun, busy }) {
+  const [suiteId, setSuiteId] = useState('');
   const [trigger, setTrigger] = useState('manual');
-  const [contractVersion, setContractVersion] = useState(CONTRACTS[0]);
-  const [sutBuild, setSutBuild] = useState(BUILDS[0]);
-  const [selected, setSelected] = useState({ postgres: true, hive: true, neo4j: true });
-  const [scope, setScope] = useState('all');
+  const [sutBuild, setSutBuild] = useState('');
+  const [sutCommit, setSutCommit] = useState('');
 
   useEffect(() => {
-    if (open) {
-      setSuite(SUITES[0].value);
-      setTrigger('manual');
-      setContractVersion(CONTRACTS[0]);
-      setSutBuild(BUILDS[0]);
-      setSelected({ postgres: true, hive: true, neo4j: true });
-      setScope('all');
-    }
-  }, [open]);
+    if (!open) return;
+    setSuiteId(String(suites[0]?.id ?? ''));
+    setTrigger('manual');
+    setSutBuild(latestRun?.sutBuild ?? 'etl-local');
+    setSutCommit(latestRun?.sutCommit ?? 'working');
+  }, [open, suites, latestRun]);
 
-  const toggle = (id) => setSelected((previous) => ({ ...previous, [id]: !previous[id] }));
-  const chosen = Object.entries(selected)
-    .filter(([, value]) => value)
-    .map(([id]) => id);
+  const suite = suites.find((item) => String(item.id) === suiteId) ?? suites[0] ?? null;
+  const contractVersion = suite ? `${suite.name}@${suite.version}` : '—';
 
   return (
     <Modal
@@ -100,21 +84,24 @@ function NewRunModal({ open, onClose, onCreate }) {
           <button
             type="button"
             className="btn primary"
-            disabled={chosen.length === 0}
-            onClick={() => onCreate({ suite, trigger, contractVersion, sutBuild, engines: chosen, scope })}
+            disabled={!suite || busy}
+            onClick={() =>
+              onCreate({ suiteId: suite?.id, trigger, contractVersion, sutBuild, sutCommit })
+            }
           >
             <Icon name="zap" size={16} />
-            启动验收
+            {busy ? '提交中…' : '启动验收'}
           </button>
         </>
       }
     >
       <label className="form-field">
         <span>测试套件</span>
-        <select value={suite} onChange={(event) => setSuite(event.target.value)}>
-          {SUITES.map((item) => (
-            <option value={item.value} key={item.value}>
-              {item.label}（{item.hint}）
+        <select value={suiteId} onChange={(event) => setSuiteId(event.target.value)}>
+          {suites.length === 0 && <option value="">尚未导入套件</option>}
+          {suites.map((item) => (
+            <option value={String(item.id)} key={item.id}>
+              {item.name}（{item.cases} 用例 / {item.implementations} 实现）
             </option>
           ))}
         </select>
@@ -123,25 +110,26 @@ function NewRunModal({ open, onClose, onCreate }) {
       <div className="form-row">
         <label className="form-field">
           <span>契约版本</span>
-          <select value={contractVersion} onChange={(event) => setContractVersion(event.target.value)}>
-            {CONTRACTS.map((item) => (
-              <option value={item} key={item}>
-                {item}
-              </option>
-            ))}
-          </select>
+          <input value={contractVersion} readOnly />
         </label>
         <label className="form-field">
           <span>被测构建</span>
-          <select value={sutBuild} onChange={(event) => setSutBuild(event.target.value)}>
-            {BUILDS.map((item) => (
-              <option value={item} key={item}>
-                {item}
-              </option>
-            ))}
-          </select>
+          <input
+            value={sutBuild}
+            onChange={(event) => setSutBuild(event.target.value)}
+            placeholder="etl-2026.12.10"
+          />
         </label>
       </div>
+
+      <label className="form-field">
+        <span>被测提交</span>
+        <input
+          value={sutCommit}
+          onChange={(event) => setSutCommit(event.target.value)}
+          placeholder="a1b2c3d"
+        />
+      </label>
 
       <div className="form-field">
         <span>触发方式</span>
@@ -161,53 +149,6 @@ function NewRunModal({ open, onClose, onCreate }) {
         </div>
       </div>
 
-      <div className="form-field">
-        <span>目标引擎</span>
-        <div className="engine-picker">
-          {engines.map((engine) => (
-            <label className={`engine-option ${selected[engine.id] ? 'active' : ''}`} key={engine.id}>
-              <input
-                type="checkbox"
-                checked={selected[engine.id]}
-                onChange={() => toggle(engine.id)}
-              />
-              <span className="engine-dot" style={{ background: engine.color }} />
-              <span className="engine-option-main">
-                <strong>{engine.name}</strong>
-                <small>{engine.mode === 'FIXTURE' ? 'fixture 回放' : 'live 连接'}</small>
-              </span>
-              <StatusBadge status={engine.mode} dot={false} />
-            </label>
-          ))}
-        </div>
-      </div>
-
-      <div className="form-field">
-        <span>用例范围</span>
-        <div className="radio-row">
-          <label className={scope === 'all' ? 'active' : ''}>
-            <input
-              type="radio"
-              name="scope"
-              value="all"
-              checked={scope === 'all'}
-              onChange={() => setScope('all')}
-            />
-            全部 17 条
-          </label>
-          <label className={scope === 'core' ? 'active' : ''}>
-            <input
-              type="radio"
-              name="scope"
-              value="core"
-              checked={scope === 'core'}
-              onChange={() => setScope('core')}
-            />
-            仅核心 8 条
-          </label>
-        </div>
-      </div>
-
       <div className="callout">
         <Icon name="zap" size={16} />
         <span>
@@ -218,16 +159,64 @@ function NewRunModal({ open, onClose, onCreate }) {
   );
 }
 
+function Loading() {
+  return (
+    <div className="page">
+      <div className="empty-state">
+        <Icon name="refresh" size={22} />
+        <strong>正在加载平台数据</strong>
+        <span>读取套件、运行与问题台账…</span>
+      </div>
+    </div>
+  );
+}
+
+function ErrorState({ message, onRetry }) {
+  return (
+    <div className="page">
+      <div className="empty-state">
+        <Icon name="alert" size={22} />
+        <strong>无法连接后端 API</strong>
+        <span className="mono">{message}</span>
+        <button type="button" className="btn primary" onClick={onRetry}>
+          <Icon name="refresh" size={16} />
+          重试
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
+  const platform = usePlatform();
+  const {
+    loading,
+    error,
+    suites,
+    runs,
+    issues,
+    dataset,
+    trend,
+    engines,
+    selectedRun,
+    setSelectedRunId,
+    runRows,
+    diffs,
+    assertions,
+    gate,
+    refresh,
+    reload,
+    createRun,
+    patchIssue,
+    evaluateGate
+  } = platform;
+
   const [active, setActive] = useState(initialPage);
-  const [runs, setRuns] = useState(initialRuns);
-  const [issues, setIssues] = useState(seedIssues);
-  const [selectedRunId, setSelectedRunId] = useState(null);
   const [runModal, setRunModal] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [evaluating, setEvaluating] = useState(false);
   const [toast, setToast] = useState(null);
-  const [health, setHealth] = useState('连接中');
-  const [apiInfo, setApiInfo] = useState(null);
-  const seqRef = useRef(43);
 
   const navigate = useCallback((key) => {
     setActive(key);
@@ -255,67 +244,151 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const checkHealth = useCallback(async () => {
-    const [healthResult, infoResult] = await Promise.allSettled([getHealth(), getApiInfo()]);
-    if (healthResult.status === 'fulfilled') {
-      setHealth(healthResult.value.status ?? 'UP');
-    } else {
-      setHealth('OFFLINE');
-    }
-    if (infoResult.status === 'fulfilled') {
-      setApiInfo(infoResult.value);
-    }
-  }, []);
-
-  useEffect(() => {
-    checkHealth();
-  }, [checkHealth]);
-
   const openRun = (id) => {
-    setSelectedRunId(id);
+    const run = runs.find((item) => item.id === id || item.runId === id);
+    setSelectedRunId(run?.runId ?? id);
+    setDrawerOpen(true);
     navigate('runs');
   };
 
-  const createRun = ({ suite, trigger, contractVersion, sutBuild, engines: selectedEngines, scope }) => {
-    const seq = String(seqRef.current++).padStart(4, '0');
-    const id = `RUN-20261210-${seq}`;
-    const cases = scope === 'core' ? 8 : 17;
-    const startedAt = new Date().toLocaleString('sv-SE').slice(0, 16);
-    const run = {
-      id,
-      suite,
-      trigger,
-      status: 'RUNNING',
-      gate: 'PENDING',
-      cases,
-      passed: 0,
-      failed: 0,
-      duration: '—',
-      startedAt,
-      contractVersion,
-      sutBuild,
-      sutCommit: 'working',
-      engines: selectedEngines
-    };
-
-    setRuns((previous) => [run, ...previous]);
-    setRunModal(false);
-    navigate('runs');
-    notify(`已创建 ${id}，消息已投递到 quality.run.queue`, 'info');
-
-    window.setTimeout(() => {
-      setRuns((previous) =>
-        previous.map((item) =>
-          item.id === id
-            ? { ...item, status: 'PASS', gate: 'PASS', passed: cases, failed: 0, duration: '2m 41s' }
-            : item
-        )
-      );
-      notify(`${id} 执行完成：${cases}/${cases} 通过`, 'success');
-    }, 6000);
+  const handleCreateRun = async (payload) => {
+    setCreating(true);
+    try {
+      const created = await createRun(payload);
+      setRunModal(false);
+      setDrawerOpen(true);
+      navigate('runs');
+      notify(`已创建 ${created.id}，等待执行`, 'info');
+    } catch (err) {
+      notify(`创建失败：${err.message}`, 'error');
+    } finally {
+      setCreating(false);
+    }
   };
+
+  const handleEvaluate = async () => {
+    if (!selectedRun) return;
+    setEvaluating(true);
+    try {
+      const result = await evaluateGate(selectedRun.runId);
+      notify(`Gate 已重新评估：${result.decision}`, 'success');
+    } catch (err) {
+      notify(`评估失败：${err.message}`, 'error');
+    } finally {
+      setEvaluating(false);
+    }
+  };
+
+  const handlePatchIssue = async (issue, status) => {
+    try {
+      await patchIssue(issue.issueId, status);
+      notify(`${issue.id} 已更新为 ${status}`, 'success');
+    } catch (err) {
+      notify(`更新失败：${err.message}`, 'error');
+    }
+  };
+
+  const lineageDetails = useMemo(() => {
+    const out = {};
+    for (const item of platform.cases) {
+      const findings = issues.filter((issue) => issue.caseId === item.id).map((issue) => issue.id);
+      if (findings.length) out[item.id] = { diff: null, findings, gate: 'BLOCK' };
+    }
+    return out;
+  }, [platform.cases, issues]);
 
   const openFindingCount = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status)).length;
+
+  const content = () => {
+    if (loading) return <Loading />;
+    if (error) return <ErrorState message={error} onRetry={reload} />;
+    if (active === 'overview') {
+      return (
+        <Overview
+          runs={runs}
+          issues={issues}
+          dataset={dataset}
+          gate={gate}
+          engines={engines}
+          assertions={assertions}
+          trend={trend}
+          datasetStats={[]}
+          onOpenRun={openRun}
+          onNavigate={navigate}
+        />
+      );
+    }
+    if (active === 'runs') {
+      return (
+        <Runs
+          runs={runs}
+          caseCatalog={platform.cases}
+          engines={engines}
+          runRows={runRows}
+          selectedRun={selectedRun}
+          drawerOpen={drawerOpen}
+          onSelectRun={(id) => {
+            setSelectedRunId(id);
+            setDrawerOpen(true);
+          }}
+          onCloseRun={() => setDrawerOpen(false)}
+          onRefresh={async () => {
+            await refresh();
+            notify('运行列表已刷新', 'info');
+          }}
+          notify={notify}
+          onNavigate={navigate}
+        />
+      );
+    }
+    if (active === 'diff') {
+      return (
+        <Diff
+          run={selectedRun}
+          runs={runs}
+          diffs={diffs}
+          engines={engines}
+          onSelectRun={setSelectedRunId}
+          notify={notify}
+          onNavigate={navigate}
+        />
+      );
+    }
+    if (active === 'evidence') {
+      return (
+        <Evidence
+          run={selectedRun}
+          assertions={assertions}
+          gate={gate}
+          evaluating={evaluating}
+          onEvaluate={handleEvaluate}
+          notify={notify}
+          onNavigate={navigate}
+        />
+      );
+    }
+    if (active === 'findings') {
+      return <Findings items={issues} onPatch={handlePatchIssue} notify={notify} />;
+    }
+    if (active === 'lineage') {
+      return (
+        <Lineage
+          caseCatalog={platform.cases}
+          dataset={dataset}
+          engines={engines}
+          initialRuns={runs}
+          issues={issues}
+          lineageDetails={lineageDetails}
+          runCaseResults={runRows}
+          gate={gate}
+          notify={notify}
+          onNavigate={navigate}
+          onOpenRun={openRun}
+        />
+      );
+    }
+    return null;
+  };
 
   return (
     <div className="app-shell">
@@ -330,7 +403,12 @@ export default function App() {
           </div>
         </div>
 
-        <button type="button" className="workspace" onClick={() => notify('数据集切换（演示）', 'info')}>
+        <button
+          type="button"
+          className="workspace"
+          aria-label={`${dataset.name}：${dataset.cases} cases · ${dataset.implementations} impls`}
+          onClick={() => notify(`当前数据集：${dataset.name}`, 'info')}
+        >
           <span className="workspace-icon">
             <Icon name="database" size={16} />
           </span>
@@ -352,6 +430,8 @@ export default function App() {
                   type="button"
                   key={item.key}
                   className={`nav-item ${active === item.key ? 'active' : ''}`}
+                  aria-label={item.label}
+                  title={item.label}
                   onClick={() => navigate(item.key)}
                 >
                   <Icon name={item.icon} size={17} />
@@ -370,7 +450,8 @@ export default function App() {
             <div className="env-head">
               <span>契约 {dataset.contractVersion}</span>
               <span className="env-state">
-                <i className="dot ok" /> 3 / 3
+                <i className="dot ok" /> {engines.filter((engine) => engine.status === 'UP').length} /{' '}
+                {engines.length}
               </span>
             </div>
             {engines.map((engine) => (
@@ -382,9 +463,9 @@ export default function App() {
             ))}
           </div>
           <div className="api-foot">
-            <span className={`dot ${health === 'UP' ? 'ok' : 'bad'}`} />
-            <span>API {health}</span>
-            <span className="api-ver">{apiInfo?.version ?? 'v0.1.0'} · local</span>
+            <span className={`dot ${error ? 'bad' : 'ok'}`} />
+            <span>API {error ? 'OFFLINE' : 'UP'}</span>
+            <span className="api-ver">v0.1.0 · local</span>
           </div>
         </div>
       </aside>
@@ -400,25 +481,21 @@ export default function App() {
             <span className="crumb-current">{PAGE_LABEL[active]}</span>
           </div>
           <div className="topbar-right">
-            <span className={`health-pill ${health === 'UP' ? 'ok' : 'bad'}`}>
-              <i className={`dot ${health === 'UP' ? 'ok' : 'bad'}`} />
-              API {health}
+            <span className={`health-pill ${error ? 'bad' : 'ok'}`}>
+              <i className={`dot ${error ? 'bad' : 'ok'}`} />
+              API {error ? 'OFFLINE' : 'UP'}
             </span>
             <button
               type="button"
               className="icon-btn"
-              aria-label="刷新状态"
-              title="刷新状态"
+              aria-label="刷新数据"
+              title="刷新数据"
               onClick={async () => {
-                await checkHealth();
-                notify('环境状态已刷新', 'info');
+                await refresh();
+                notify('数据已刷新', 'info');
               }}
             >
               <Icon name="refresh" size={17} />
-            </button>
-            <button type="button" className="icon-btn" aria-label="通知" title="通知">
-              <Icon name="bell" size={17} />
-              <span className="icon-badge" />
             </button>
             <button type="button" className="btn primary" onClick={() => setRunModal(true)}>
               <Icon name="plus" size={16} />
@@ -427,32 +504,17 @@ export default function App() {
           </div>
         </header>
 
-        <main className="content">
-          {active === 'overview' && (
-            <Overview runs={runs} issues={issues} onOpenRun={openRun} onNavigate={navigate} />
-          )}
-          {active === 'runs' && (
-            <Runs
-              runs={runs}
-              selectedRunId={selectedRunId}
-              onSelectRun={setSelectedRunId}
-              onCloseRun={() => setSelectedRunId(null)}
-              notify={notify}
-              onNavigate={navigate}
-            />
-          )}
-          {active === 'diff' && <Diff notify={notify} onNavigate={navigate} />}
-          {active === 'evidence' && <Evidence notify={notify} onNavigate={navigate} />}
-          {active === 'findings' && (
-            <Findings items={issues} setItems={setIssues} notify={notify} />
-          )}
-          {active === 'lineage' && (
-            <Lineage notify={notify} onNavigate={navigate} onOpenRun={openRun} />
-          )}
-        </main>
+        <main className="content">{content()}</main>
       </div>
 
-      <NewRunModal open={runModal} onClose={() => setRunModal(false)} onCreate={createRun} />
+      <NewRunModal
+        open={runModal}
+        onClose={() => setRunModal(false)}
+        onCreate={handleCreateRun}
+        suites={suites}
+        latestRun={runs[0]}
+        busy={creating}
+      />
       <Toast toast={toast} />
     </div>
   );

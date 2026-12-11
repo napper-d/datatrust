@@ -1,17 +1,7 @@
 import { useMemo, useState } from 'react';
 import Icon from '../components/Icon.jsx';
-import { Badge, Card, Field, PageHead, StatusBadge } from '../components/ui.jsx';
-import {
-  caseCatalog,
-  dataset,
-  engines,
-  gate,
-  initialRuns,
-  issues,
-  lineageDetails,
-  runCaseResults,
-  triggerLabels
-} from '../data/mock.js';
+import { Badge, Card, Empty, Field, PageHead, StatusBadge } from '../components/ui.jsx';
+import { triggerLabel } from '../data/uiConfig.js';
 
 const NODE_W = 150;
 const NODE_H = 56;
@@ -32,10 +22,12 @@ function implY(index, total) {
   return 40 + index * 108;
 }
 
-function overallResult(caseId) {
+function overallResult(caseId, caseCatalog, runCaseResults) {
   const entry = caseCatalog.find((item) => item.id === caseId);
   const row = runCaseResults.find((item) => item.id === caseId);
+  if (!entry) return 'SKIPPED';
   const statuses = entry.engines.map((engine) => row?.[engine]);
+  if (statuses.some((status) => status === 'ERROR')) return 'ERROR';
   if (statuses.some((status) => status === 'FAIL')) return 'FAIL';
   if (statuses.some((status) => status === 'WARN')) return 'WARN';
   if (statuses.every((status) => status === 'PASS')) return 'PASS';
@@ -87,19 +79,50 @@ function busPaths(source, targets) {
   ];
 }
 
-export default function Lineage({ notify, onNavigate, onOpenRun }) {
+export default function Lineage(props) {
+  if (!props.caseCatalog.length || !props.initialRuns.length) {
+    return (
+      <div className="page">
+        <PageHead eyebrow="治理 · 覆盖与影响" title="覆盖" sub="先导入套件并创建运行。" />
+        <Card>
+          <Empty
+            icon="branch"
+            title="还没有可展示的契约"
+            sub="导入 suite.yaml 后，这里会按契约 → 实现 → 运行 → 差异 → 发现 → Gate 展开证据链。"
+          />
+        </Card>
+      </div>
+    );
+  }
+  return <LineageView {...props} />;
+}
+
+function LineageView({
+  caseCatalog,
+  dataset,
+  engines,
+  gate,
+  initialRuns,
+  issues,
+  lineageDetails,
+  runCaseResults,
+  notify,
+  onNavigate,
+  onOpenRun
+}) {
   const [selectedCaseId, setSelectedCaseId] = useState('B05');
   const [selectedNodeId, setSelectedNodeId] = useState('contract:B05');
 
   const contract = caseCatalog.find((item) => item.id === selectedCaseId) ?? caseCatalog[0];
   const result = runCaseResults.find((item) => item.id === selectedCaseId);
-  const detail = lineageDetails[selectedCaseId] ?? { diff: null, findings: [], gate: 'PASS' };
+  const detail = lineageDetails[selectedCaseId] ?? { diff: null, findings: [] };
   const latestRun = initialRuns[0];
   const findings = detail.findings
     .map((id) => issues.find((item) => item.id === id))
     .filter(Boolean);
-  const overall = overallResult(selectedCaseId);
-  const caseGate = detail.gate ?? (overall === 'PASS' ? 'PASS' : 'WARN');
+  const overall = overallResult(selectedCaseId, caseCatalog, runCaseResults);
+  // Gate 是运行级结论，不能按单条契约猜；没有 Gate 时显示未评估。
+  const caseGate = gate?.status ?? 'PENDING';
 
   const impls = useMemo(
     () =>
@@ -147,7 +170,7 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
       h: 64,
       accent: '#475569',
       title: latestRun.id,
-      sub: `${triggerLabels[latestRun.trigger] ?? latestRun.trigger} · ${latestRun.gate}`
+      sub: `${triggerLabel(latestRun.trigger)} · ${latestRun.gate}`
     };
     const diffNode = detail.diff
       ? {
@@ -191,12 +214,16 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
       y: 168,
       w: NODE_W,
       h: 64,
-      accent: caseGate === 'PASS' ? '#059669' : caseGate === 'WARN' ? '#d97706' : '#dc2626',
+      accent: caseGate === 'PASS' ? '#059669' : caseGate === 'WARN' ? '#d97706' : caseGate === 'BLOCK' ? '#dc2626' : '#475569',
       title: `Gate ${caseGate}`,
       sub:
         caseGate === 'PASS'
-          ? '本契约无阻塞'
-          : `${findings.length} 个发现待关闭`
+          ? '全部证据通过'
+          : caseGate === 'WARN'
+            ? '通过，存在已接受豁免'
+            : caseGate === 'BLOCK'
+              ? `${findings.length} 个发现待关闭`
+              : '尚未评估'
     };
     return [contractNode, ...impls, runNode, diffNode, ...findingNodes, gateNode];
   }, [caseGate, contract, detail.diff, findings, impls, latestRun, overall]);
@@ -262,7 +289,9 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
                 ? 'fixture 回放'
                 : '实时连接'}
             </Field>
-            <Field label="读取表">{contract.tables.join('、')}</Field>
+            <Field label="读取表">
+              {contract.tables.length ? contract.tables.join('、') : '契约未声明'}
+            </Field>
             <Field label="关联发现">{related ? related.id : '无'}</Field>
           </div>
           {related && (
@@ -345,7 +374,7 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
       return (
         <Card
           title={latestRun.id}
-          sub={`${triggerLabels[latestRun.trigger] ?? latestRun.trigger} · ${latestRun.contractVersion}`}
+          sub={`${triggerLabel(latestRun.trigger)} · ${latestRun.contractVersion}`}
           actions={<StatusBadge status={latestRun.gate} dot={false} />}
         >
           <div className="meta-grid">
@@ -435,7 +464,11 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
             <p>
               {caseGate === 'PASS'
                 ? '该契约的全部实现通过，未产生差异或发现。'
-                : '该契约存在差异或发现，需关闭后重新验收；整体运行 Gate 仍由全部证据汇总。'}
+                : caseGate === 'WARN'
+                  ? '验收通过，但存在已接受的豁免项；豁免记录在问题台账里。'
+                  : caseGate === 'BLOCK'
+                    ? '运行 Gate 阻断：存在失败证据或未执行的实现，需修复后重新验收。'
+                    : '本轮尚未评估 Gate；运行结束后由 GateEvaluator 自动判定。'}
             </p>
           </div>
           <div className="meta-grid">
@@ -482,7 +515,8 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
         actions={<StatusBadge status={overall} dot={false} />}
       >
         <p className="detail-text">
-          覆盖 {contract.engines.length} 个引擎实现，读取 {contract.tables.join('、')}；当前关联{' '}
+          覆盖 {contract.engines.length} 个引擎实现，读取{' '}
+          {contract.tables.length ? contract.tables.join('、') : '契约未声明'}；当前关联{' '}
           {findings.length} 个发现。
         </p>
 
@@ -779,7 +813,7 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
                       </td>
                     ))}
                     <td>
-                      <StatusBadge status={overallResult(item.id)} dot={false} />
+                      <StatusBadge status={overallResult(item.id, caseCatalog, runCaseResults)} dot={false} />
                     </td>
                     <td>
                       {caseFindings.length > 0 ? (

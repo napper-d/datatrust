@@ -2,6 +2,7 @@ package com.example.datatrust.web;
 
 import com.example.datatrust.suite.RunService;
 import com.example.datatrust.suite.TestRun;
+import com.example.datatrust.web.dto.AssertionResultView;
 import com.example.datatrust.web.dto.CreateRunRequest;
 import com.example.datatrust.web.dto.ResultDiff;
 import com.example.datatrust.web.dto.RunDetail;
@@ -66,6 +67,12 @@ public class RunController {
     @GetMapping("/{id}/diff")
     public List<ResultDiff> diff(@PathVariable long id) {
         return runs.diffs(id);
+    }
+
+    @Operation(summary = "运行的数据可靠性断言结果")
+    @GetMapping("/{id}/assertions")
+    public List<AssertionResultView> assertions(@PathVariable long id) {
+        return runs.assertions(id);
     }
 
     @Operation(summary = "取消运行")

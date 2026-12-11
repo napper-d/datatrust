@@ -2,6 +2,7 @@ package com.example.datatrust.issue;
 
 import com.example.datatrust.web.ApiException;
 import com.example.datatrust.web.ErrorCode;
+import com.example.datatrust.web.dto.IssueEventView;
 import com.example.datatrust.web.dto.IssueView;
 import com.example.datatrust.web.dto.PatchIssueRequest;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -43,6 +44,20 @@ public class IssueService {
     @Transactional(readOnly = true)
     public IssueView get(long id) {
         return toView(require(id));
+    }
+
+    @Transactional(readOnly = true)
+    public List<IssueEventView> events(long id) {
+        require(id);
+        return events.findByIssueIdOrderByCreatedAtAsc(id).stream()
+                .map(event -> new IssueEventView(
+                        event.getId(),
+                        event.getFromStatus(),
+                        event.getToStatus(),
+                        event.getActor(),
+                        event.getNote(),
+                        event.getCreatedAt()))
+                .toList();
     }
 
     /**

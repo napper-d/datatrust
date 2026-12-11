@@ -2,6 +2,7 @@ import Icon from '../components/Icon.jsx';
 import {
   Badge,
   Card,
+  Empty,
   Kpi,
   PageHead,
   Progress,
@@ -9,24 +10,50 @@ import {
   TrendChart,
   statusMeta
 } from '../components/ui.jsx';
-import {
-  assertions,
-  dataset,
-  datasetStats,
-  engines,
-  gate,
-  trend,
-  triggerLabels
-} from '../data/mock.js';
+import { triggerLabel } from '../data/uiConfig.js';
 
-export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
+export default function Overview({
+  runs,
+  issues,
+  dataset,
+  gate,
+  engines,
+  assertions,
+  trend,
+  datasetStats,
+  onOpenRun,
+  onNavigate
+}) {
+  if (!runs.length) {
+    return (
+      <div className="page">
+        <PageHead
+          eyebrow="工作台"
+          title="验收概览"
+          sub={`${dataset.label} · 契约 ${dataset.contractVersion}`}
+        />
+        <Card>
+          <Empty
+            icon="play"
+            title="还没有验收运行"
+            sub="导入套件后点击右上角“新建运行”创建第一次验收。"
+          />
+        </Card>
+      </div>
+    );
+  }
+
   const latest = runs[0];
-  const passRate = ((latest.passed / latest.cases) * 100).toFixed(1);
+  const passRate = latest.cases ? ((latest.passed / latest.cases) * 100).toFixed(1) : '0.0';
   const openIssues = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status));
   const highIssues = openIssues.filter((item) => item.severity === 'HIGH');
   const acceptedIssues = issues.filter((item) => item.status === 'ACCEPTED');
   const conformance = assertions.filter((item) => item.layer === 'CONFORMANCE');
   const conformanceFailed = conformance.filter((item) => item.result === 'FAIL').length;
+  const conformanceTotal = conformance.length || gate.conformance.total;
+  const conformancePassed = conformance.length
+    ? conformance.filter((item) => item.result === 'PASS').length
+    : gate.conformance.passed;
 
   return (
     <div className="page">
@@ -73,7 +100,7 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
         <Kpi
           label="本次验收"
           value={latest.status === 'RUNNING' ? '执行中' : `${latest.passed}/${latest.cases}`}
-          sub={`${latest.id} · ${triggerLabels[latest.trigger] ?? latest.trigger}`}
+          sub={`${latest.id} · ${triggerLabel(latest.trigger)}`}
           icon="play"
           tone="indigo"
         />
@@ -86,7 +113,7 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
         />
         <Kpi
           label="一致性证据"
-          value={`${gate.conformance.passed}/${gate.conformance.total}`}
+          value={`${conformancePassed}/${conformanceTotal}`}
           sub={`${conformanceFailed} 失败 · 契约 ${dataset.contractVersion}`}
           icon="shield"
           tone={conformanceFailed > 0 ? 'violet' : 'green'}
@@ -118,7 +145,7 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
           </div>
         </Card>
 
-        <Card title="引擎状态" sub="本次验收使用 3 个目标引擎">
+        <Card title="引擎状态" sub={`本次验收使用 ${engines.length} 个目标引擎`}>
           <div className="engine-list">
             {engines.map((engine) => (
               <div className="engine-row" key={engine.id}>
@@ -141,17 +168,19 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
             </div>
             <div>
               <span>契约版本</span>
-              <strong>v1.0</strong>
+              <strong>{dataset.contractVersion}</strong>
             </div>
           </div>
-          <div className="dataset-stats">
-            {datasetStats.map((item) => (
-              <div key={item.label}>
-                <strong>{item.value}</strong>
-                <span>{item.label}</span>
-              </div>
-            ))}
-          </div>
+          {datasetStats.length > 0 && (
+            <div className="dataset-stats">
+              {datasetStats.map((item) => (
+                <div key={item.label}>
+                  <strong>{item.value}</strong>
+                  <span>{item.label}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </Card>
       </div>
 
@@ -189,7 +218,7 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
                       </div>
                     </td>
                     <td>
-                      <div className="cell-main">{triggerLabels[run.trigger] ?? run.trigger}</div>
+                      <div className="cell-main">{triggerLabel(run.trigger)}</div>
                       <span className="cell-sub">{run.suite.split(' / ')[1]}</span>
                     </td>
                     <td>
@@ -197,7 +226,10 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
                         <span>
                           {run.passed}/{run.cases}
                         </span>
-                        <Progress value={(run.passed / run.cases) * 100} tone={run.failed ? 'amber' : 'green'} />
+                        <Progress
+                          value={run.cases ? (run.passed / run.cases) * 100 : 0}
+                          tone={run.failed ? 'amber' : 'green'}
+                        />
                       </div>
                     </td>
                     <td className="mono">{run.duration}</td>
@@ -224,6 +256,9 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
           bodyClass="flush"
         >
           <div className="issue-mini-list">
+            {openIssues.length === 0 && (
+              <div className="kanban-empty">当前没有未关闭的发现</div>
+            )}
             {openIssues
               .slice()
               .sort((a, b) => (a.severity === 'HIGH' ? -1 : 1))

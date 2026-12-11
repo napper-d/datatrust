@@ -2482,7 +2482,8 @@ code {
   gap: 12px;
 }
 
-.form-field select {
+.form-field select,
+.form-field input {
   height: 34px;
   padding: 0 10px;
   border: 1px solid var(--border);
@@ -2492,9 +2493,20 @@ code {
   outline: none;
 }
 
-.form-field select:focus {
+.form-field select:focus,
+.form-field input:focus {
   border-color: #a5b4fc;
   box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
+}
+
+.select-inline {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 12px;
+  outline: none;
 }
 
 .engine-picker {

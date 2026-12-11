@@ -2,6 +2,7 @@ package com.example.datatrust.web;
 
 import com.example.datatrust.issue.IssueService;
 import com.example.datatrust.issue.IssueStatus;
+import com.example.datatrust.web.dto.IssueEventView;
 import com.example.datatrust.web.dto.IssueView;
 import com.example.datatrust.web.dto.PatchIssueRequest;
 import io.swagger.v3.oas.annotations.Operation;
@@ -42,6 +43,12 @@ public class IssueController {
     @GetMapping("/{id}")
     public IssueView get(@PathVariable long id) {
         return issues.get(id);
+    }
+
+    @Operation(summary = "问题状态流转记录")
+    @GetMapping("/{id}/events")
+    public List<IssueEventView> events(@PathVariable long id) {
+        return issues.events(id);
     }
 
     @Operation(summary = "状态流转：OPEN / FIXING / CLOSED / ACCEPTED")

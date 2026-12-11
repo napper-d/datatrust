@@ -1,0 +1,259 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as api from '../api/client.js';
+import { ENGINES, engineMeta } from './uiConfig.js';
+import {
+  toAssertions,
+  toCaseCatalog,
+  toDataset,
+  toDiffs,
+  toEngineStatus,
+  toGate,
+  toIssue,
+  toRun,
+  toRunRows,
+  toTrend
+} from './adapters.js';
+
+const DEFAULT_PACK = 'movie-dw';
+const POLL_MS = 4000;
+
+/**
+ * 平台数据入口：负责加载套件、运行、问题，以及当前选中运行的证据。
+ * 页面只拿映射后的视图对象，不直接接触后端字段。
+ */
+export function usePlatform() {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [suites, setSuites] = useState([]);
+  const [cases, setCases] = useState([]);
+  const [runs, setRuns] = useState([]);
+  const [issues, setIssues] = useState([]);
+  const [selectedRunId, setSelectedRunId] = useState(null);
+  const [details, setDetails] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailNonce, setDetailNonce] = useState(0);
+  const suiteIdRef = useRef(null);
+  const selectedRef = useRef(null);
+  selectedRef.current = selectedRunId;
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
+
+  const loadSuite = useCallback(async () => {
+    let list = await api.listSuites();
+    if (!list.length) {
+      await api.importSuite(DEFAULT_PACK);
+      list = await api.listSuites();
+    }
+    setSuites(list);
+    const suite = list[0] ?? null;
+    suiteIdRef.current = suite?.id ?? null;
+    setCases(suite ? await api.listSuiteCases(suite.id) : []);
+    return suite;
+  }, []);
+
+  const loadRuns = useCallback(async () => {
+    const list = await api.listRuns(20);
+    const mapped = list.map(toRun);
+    setRuns(mapped);
+    return mapped;
+  }, []);
+
+  const loadIssues = useCallback(async () => {
+    const list = await api.listIssues();
+    const mapped = await Promise.all(
+      list.map(async (item) => {
+        try {
+          return toIssue(item, await api.getIssueEvents(item.id));
+        } catch {
+          return toIssue(item);
+        }
+      })
+    );
+    setIssues(mapped);
+    return mapped;
+  }, []);
+
+  const refresh = useCallback(
+    async (autoSelect = false) => {
+      try {
+        const [runList] = await Promise.all([loadRuns(), loadIssues()]);
+        setSelectedRunId((current) => {
+          if (autoSelect && current == null) return runList[0]?.runId ?? null;
+          if (current != null && runList.some((run) => run.runId === current)) return current;
+          if (current == null) return null;
+          return runList[0]?.runId ?? null;
+        });
+        setError(null);
+      } catch (err) {
+        setError(err.message ?? String(err));
+      }
+    },
+    [loadRuns, loadIssues]
+  );
+
+  const bootstrap = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      await loadSuite();
+      await refresh(true);
+    } catch (err) {
+      setError(err.message ?? String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [loadSuite, refresh]);
+
+  useEffect(() => {
+    bootstrap();
+  }, [bootstrap]);
+
+  // 选中运行后加载它的结果、差异、断言与 Gate。
+  useEffect(() => {
+    if (selectedRunId == null) {
+      setDetails(null);
+      return undefined;
+    }
+    let cancelled = false;
+    setDetailLoading(true);
+    (async () => {
+      try {
+        const hasGate = runsRef.current.some(
+          (run) => run.runId === selectedRunId && run.gate && run.gate !== 'PENDING'
+        );
+        const [results, diffs, assertions, gate] = await Promise.all([
+          api.getRunResults(selectedRunId),
+          api.getRunDiff(selectedRunId).catch(() => []),
+          api.getRunAssertions(selectedRunId).catch(() => []),
+          // 没有 Gate 结论时不发请求，避免控制台出现无意义的 404。
+          hasGate ? api.getGate(selectedRunId).catch(() => null) : Promise.resolve(null)
+        ]);
+        if (cancelled) return;
+        setDetails({ runId: selectedRunId, results, diffs, assertions, gate });
+      } catch (err) {
+        if (!cancelled) setError(err.message ?? String(err));
+      } finally {
+        if (!cancelled) setDetailLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedRunId, detailNonce]);
+
+  // 有运行处于 PENDING / RUNNING 时轮询，结束后自动停止。
+  useEffect(() => {
+    const active = runs.some((run) => run.status === 'RUNNING' || run.status === 'PENDING');
+    if (!active) return undefined;
+    const timer = window.setInterval(() => {
+      refresh();
+      setDetailNonce((value) => value + 1);
+    }, POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [runs, refresh]);
+
+  const createRun = useCallback(
+    async (payload) => {
+      const created = await api.createRun({
+        suiteId: payload.suiteId ?? suiteIdRef.current,
+        trigger: String(payload.trigger ?? 'manual').toUpperCase(),
+        contractVersion: payload.contractVersion,
+        sutBuild: payload.sutBuild,
+        sutCommit: payload.sutCommit
+      });
+      await refresh();
+      setSelectedRunId(created.id);
+      return toRun(created);
+    },
+    [refresh]
+  );
+
+  const patchIssue = useCallback(
+    async (issueId, status) => {
+      await api.patchIssue(issueId, { status, actor: 'M1', note: `UI 流转到 ${status}` });
+      await loadIssues();
+      if (selectedRef.current != null) {
+        setDetailNonce((value) => value + 1);
+      }
+    },
+    [loadIssues]
+  );
+
+  const evaluateGate = useCallback(async (runId) => {
+    const gate = await api.evaluateGate(runId);
+    await Promise.all([loadIssues(), loadRuns()]);
+    setDetails((current) => (current && current.runId === runId ? { ...current, gate } : current));
+    return gate;
+  }, [loadIssues, loadRuns]);
+
+  const selectedRun = useMemo(
+    () => runs.find((run) => run.runId === selectedRunId) ?? runs[0] ?? null,
+    [runs, selectedRunId]
+  );
+  const caseCatalog = useMemo(() => toCaseCatalog(cases), [cases]);
+  const suite = suites[0] ?? null;
+  const dataset = useMemo(() => toDataset(suite, caseCatalog, runs[0]), [suite, caseCatalog, runs]);
+  const trend = useMemo(() => toTrend(runs), [runs]);
+
+  const selectedResults = details?.runId === selectedRunId ? details.results : [];
+  const selectedDiffs = useMemo(
+    () => toDiffs(details?.runId === selectedRunId ? details.diffs : [], selectedRun, caseCatalog),
+    [details, selectedRunId, selectedRun, caseCatalog]
+  );
+  const selectedAssertions = useMemo(
+    () =>
+      toAssertions(
+        selectedResults,
+        details?.runId === selectedRunId ? details.assertions : [],
+        caseCatalog,
+        issues
+      ),
+    [selectedResults, details, selectedRunId, caseCatalog, issues]
+  );
+  const selectedGate = useMemo(
+    () => toGate(details?.runId === selectedRunId ? details.gate : null, selectedRun),
+    [details, selectedRunId, selectedRun]
+  );
+  const runRows = useMemo(() => toRunRows(selectedResults), [selectedResults]);
+
+  const engines = useMemo(() => {
+    const status = new Map(toEngineStatus(selectedResults).map((item) => [item.id, item]));
+    return ENGINES.map((engine) => {
+      const live = status.get(engine.id);
+      const meta = engineMeta(engine.id);
+      return {
+        ...meta,
+        mode: live?.mode ?? 'LIVE',
+        status: live?.status ?? 'DOWN',
+        latency: live?.latency ?? '—'
+      };
+    });
+  }, [selectedResults]);
+
+  return {
+    loading,
+    detailLoading,
+    error,
+    suites,
+    suite,
+    cases: caseCatalog,
+    runs,
+    issues,
+    dataset,
+    trend,
+    engines,
+    selectedRun,
+    selectedRunId,
+    setSelectedRunId,
+    selectedResults,
+    runRows,
+    diffs: selectedDiffs,
+    assertions: selectedAssertions,
+    gate: selectedGate,
+    refresh,
+    reload: bootstrap,
+    createRun,
+    patchIssue,
+    evaluateGate
+  };
+}

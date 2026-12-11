@@ -192,15 +192,18 @@ gate:
 | GET | `/api/datasets/{id}/schema` | 表/字段 |
 | POST | `/api/suites/import?packId=movie-dw` | 导入套件（幂等；`packId` 缺省 `movie-dw`） |
 | GET | `/api/suites` | 套件列表 |
+| GET | `/api/suites/{id}/cases` | 套件里的查询契约目录（含 engines / owners / golden） |
 | POST | `/api/runs` | 触发运行（202） |
 | GET | `/api/runs` | 最近运行 |
 | GET | `/api/runs/{id}` | 运行状态（摘要 + 进度 + 结果计数） |
 | GET | `/api/runs/{id}/results` | 结果 |
 | GET | `/api/runs/{id}/diff` | 差异 |
+| GET | `/api/runs/{id}/assertions` | 数据可靠性断言结果 |
 | POST | `/api/runs/{id}/cancel` | 取消运行 |
 | GET | `/api/reports/{runId}` | 导出报告 |
 | GET | `/api/issues` | 问题列表 |
 | GET | `/api/issues/{id}` | 问题详情 |
+| GET | `/api/issues/{id}/events` | 问题状态流转记录（按时间正序） |
 | PATCH | `/api/issues/{id}` | 状态流转 |
 | GET | `/api/lineage/{nodeId}/impact` | 影响分析 |
 | POST | `/api/gates/evaluate` | Gate 评估（同时同步问题台账） |
@@ -208,7 +211,7 @@ gate:
 | POST | `/api/observations/import` | 导入性能数据 |
 | GET | `/api/compare` | 质量/性能对比 |
 
-> 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组。其余端点等对应模块交付。
+> 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组，含前端读侧需要的 `cases`、`assertions`、`events` 三个子资源。其余端点等对应模块交付。
 
 ### 错误模型
 
@@ -289,6 +292,31 @@ public record Diff(
 - `-0.0` 与 `0.0` 相等；`NaN` 只与 `NaN` 相等。
 - 差异保留原始值，便于前端定位。
 - 纯函数，无数据库依赖，可单测。
+
+持久化到 `test_result.diff` 的 JSON 形状（前端读侧）：
+
+```json
+{
+  "summary": { "matched": 118, "missing": 4, "extra": 2, "mismatch": 7, "total": 131 },
+  "rows": [
+    {
+      "key": "EB000L213HD",
+      "title": "Harry Potter and the Chamber of Secrets",
+      "year": 2002,
+      "status": "MISMATCH",
+      "golden": { "versions": 10, "products": 41, "reviews": 15208 },
+      "postgres": { "versions": 10, "products": 41, "reviews": 15208 },
+      "hive": { "versions": 9, "products": 41, "reviews": 15208 },
+      "neo4j": { "versions": 10, "products": 41, "reviews": 15208 },
+      "note": "Hive 的 version_count 少 1。",
+      "owner": "M3",
+      "issue": "ISS-013"
+    }
+  ]
+}
+```
+
+`status` 取值 `MATCH / MISSING / EXTRA / MISMATCH`；某个引擎没有该行时对应字段为 `null`。`summary.total` 是归一化后的总行数，`rows` 只保留差异行（最多 10 行，其余由 `total` 表达）。前端 `frontend/src/data/adapters.js` 按这个形状渲染；字段缺失时降级为空态，不伪造差异。
 
 ### 9.2 RunOrchestrator（M3）
 
@@ -402,5 +430,18 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
 
 ### 9.6 前端读侧 DTO（M1）
 
-前端只读，不写业务规则。6 个页面需要的字段在 `frontend/src/data/mock.js` 里已有形状，接 API 时以本文 DTO 为准；改字段必须同步改 `mock.js` 并通知全员。
+前端只读，不写业务规则。6 个页面已改为直接调用本节的 REST API，映射集中在 `frontend/src/data/adapters.js`，数据加载集中在 `frontend/src/data/usePlatform.js`；页面不再引用 `mock.js`。
+
+| 页面 | 数据来源 |
+|---|---|
+| 概览 | `GET /api/runs`、`GET /api/issues`、`GET /api/gates/{runId}` |
+| 运行 | `GET /api/runs`、`GET /api/runs/{id}/results` |
+| 差异 | `GET /api/runs/{id}/diff` |
+| 证据 | `GET /api/runs/{id}/results`、`/assertions`、`GET /api/gates/{runId}` |
+| 发现 | `GET /api/issues`、`GET /api/issues/{id}/events`、`PATCH /api/issues/{id}` |
+| 覆盖 | `GET /api/suites/{id}/cases`、`/runs`、`/results`、`/issues`、`/gates/{runId}` |
+
+`RunSummary` 在基础字段外补充 `suiteName`、`gate`、`passed`、`failed`、`error`、`engines`，运行列表不需要再逐条查详情。`GET /api/runs/{id}/diff` 返回 `{resultId, caseId, engine, diff}`，其中 `diff` 的比较结果契约见 §9.1；比较层尚未写入时返回空数组，前端显示空态。
+
+后端尚未提供的字段一律降级显示（`—` 或空态），不在前端伪造数据。
 

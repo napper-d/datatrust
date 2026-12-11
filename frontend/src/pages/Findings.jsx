@@ -23,7 +23,7 @@ function nextAction(status) {
   return { label: '重新打开', next: 'OPEN', tone: '' };
 }
 
-export default function Findings({ items, setItems, notify }) {
+export default function Findings({ items, onPatch, notify }) {
   const [owner, setOwner] = useState('ALL');
   const [selectedId, setSelectedId] = useState(null);
   const [query, setQuery] = useState('');
@@ -48,36 +48,7 @@ export default function Findings({ items, setItems, notify }) {
 
   const move = (issue) => {
     const action = nextAction(issue.status);
-    setItems((previous) =>
-      previous.map((item) =>
-        item.id === issue.id
-          ? {
-              ...item,
-              status: action.next,
-              lastSeenAt: '刚刚',
-              timeline: [
-                ...item.timeline,
-                {
-                  time: '刚刚',
-                  text:
-                    action.next === 'CLOSED'
-                      ? '标记为已关闭。'
-                      : action.next === 'OPEN'
-                        ? '重新打开发现。'
-                        : '开始处理。',
-                  actor: item.owner
-                }
-              ]
-            }
-          : item
-      )
-    );
-    notify(
-      `${issue.id} 已更新为 ${
-        action.next === 'CLOSED' ? '已关闭' : action.next === 'OPEN' ? '待处理' : '处理中'
-      }`,
-      'success'
-    );
+    onPatch(issue, action.next);
   };
 
   return (
@@ -180,7 +151,7 @@ export default function Findings({ items, setItems, notify }) {
                     <div className="issue-card-foot">
                       <span>{issue.owner}</span>
                       <span className="muted mono">
-                        v{issue.contractVersion.split('@')[1]} · {issue.lastSeenRun.slice(-4)}
+                        v{issue.contractVersion.split('@').pop()} · {issue.lastSeenRun.slice(-4)}
                       </span>
                     </div>
                   </button>

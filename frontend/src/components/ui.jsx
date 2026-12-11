@@ -5,6 +5,7 @@ const STATUS = {
   PASS: { label: '通过', tone: 'green' },
   WARN: { label: '告警', tone: 'amber' },
   FAIL: { label: '失败', tone: 'red' },
+  ERROR: { label: '错误', tone: 'red' },
   BLOCK: { label: '阻断', tone: 'red' },
   RUNNING: { label: '运行中', tone: 'blue' },
   PENDING: { label: '待执行', tone: 'gray' },
@@ -22,6 +23,7 @@ const STATUS = {
   EXTRA: { label: '多出', tone: 'violet' },
   MISMATCH: { label: '不一致', tone: 'amber' },
   HIGH: { label: '高', tone: 'red' },
+  CRITICAL: { label: '严重', tone: 'red' },
   MEDIUM: { label: '中', tone: 'amber' },
   LOW: { label: '低', tone: 'gray' }
 };

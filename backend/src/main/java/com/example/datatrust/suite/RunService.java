@@ -2,8 +2,13 @@ package com.example.datatrust.suite;
 
 import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
+import com.example.datatrust.assertion.AssertionResult;
+import com.example.datatrust.assertion.AssertionResultRepository;
+import com.example.datatrust.gate.GateResult;
+import com.example.datatrust.gate.GateResultRepository;
 import com.example.datatrust.web.ApiException;
 import com.example.datatrust.web.ErrorCode;
+import com.example.datatrust.web.dto.AssertionResultView;
 import com.example.datatrust.web.dto.CreateRunRequest;
 import com.example.datatrust.web.dto.ProgressView;
 import com.example.datatrust.web.dto.ResultDiff;
@@ -15,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -43,6 +49,8 @@ public class RunService {
     private final QueryCaseRepository cases;
     private final TestResultRepository results;
     private final EngineProfileRepository engines;
+    private final AssertionResultRepository assertionResults;
+    private final GateResultRepository gates;
     private final RunOrchestrator orchestrator;
     private final ObjectMapper json;
 
@@ -52,6 +60,8 @@ public class RunService {
             QueryCaseRepository cases,
             TestResultRepository results,
             EngineProfileRepository engines,
+            AssertionResultRepository assertionResults,
+            GateResultRepository gates,
             RunOrchestrator orchestrator,
             ObjectMapper json) {
         this.runs = runs;
@@ -59,6 +69,8 @@ public class RunService {
         this.cases = cases;
         this.results = results;
         this.engines = engines;
+        this.assertionResults = assertionResults;
+        this.gates = gates;
         this.orchestrator = orchestrator;
         this.json = json;
     }
@@ -166,6 +178,14 @@ public class RunService {
                 .toList();
     }
 
+    @Transactional(readOnly = true)
+    public List<AssertionResultView> assertions(long runId) {
+        requireRun(runId);
+        return assertionResults.findByRunId(runId).stream()
+                .map(this::toAssertionView)
+                .toList();
+    }
+
     // ------------------------------------------------------------------
     // 内部
     // ------------------------------------------------------------------
@@ -217,9 +237,32 @@ public class RunService {
     }
 
     private RunSummary toSummary(TestRun run) {
+        String suiteName = suites.findById(run.getSuiteId())
+                .map(TestSuite::getName)
+                .orElse("unknown");
+        String gate = gates.findTopByRunIdOrderByCreatedAtDesc(run.getId())
+                .map(GateResult::getDecision)
+                .orElse(null);
+
+        Map<Long, String> engineNames = engineNames();
+        int passed = 0;
+        int failed = 0;
+        int error = 0;
+        Set<String> usedEngines = new LinkedHashSet<>();
+        for (TestResult row : results.findByRunIdOrderByIdAsc(run.getId())) {
+            switch (row.getStatus()) {
+                case "PASS" -> passed++;
+                case "FAIL" -> failed++;
+                case "ERROR" -> error++;
+                default -> { }
+            }
+            usedEngines.add(engineNames.getOrDefault(row.getEngineProfileId(), "?"));
+        }
+
         return new RunSummary(
                 run.getId(),
                 run.getSuiteId(),
+                suiteName,
                 run.getStatus(),
                 run.getTriggeredBy(),
                 run.getContractVersion(),
@@ -227,9 +270,27 @@ public class RunService {
                 run.getSutCommit(),
                 run.getTotalCases(),
                 run.getCompletedCases(),
+                gate,
+                passed,
+                failed,
+                error,
+                List.copyOf(usedEngines),
                 run.getCreatedAt(),
                 run.getStartedAt(),
                 run.getFinishedAt());
+    }
+
+    private AssertionResultView toAssertionView(AssertionResult assertion) {
+        return new AssertionResultView(
+                assertion.getId(),
+                assertion.getRuleId(),
+                assertion.getRuleType(),
+                assertion.getTarget(),
+                assertion.getSeverity(),
+                assertion.getStatus(),
+                readJson(assertion.getActualValue()),
+                readJson(assertion.getEvidence()),
+                assertion.getCreatedAt());
     }
 
     private Map<Long, String> caseIds(Long suiteId) {

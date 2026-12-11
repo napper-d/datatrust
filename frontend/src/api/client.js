@@ -1,17 +1,38 @@
 const JSON_HEADERS = { Accept: 'application/json' };
 
-async function request(path, options = {}) {
-  const response = await fetch(path, {
-    headers: JSON_HEADERS,
-    ...options
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`${response.status} ${response.statusText}: ${text}`);
+function parseBody(text) {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
   }
-  return response.json();
 }
 
+async function request(path, options = {}) {
+  const hasBody = options.body != null;
+  const response = await fetch(path, {
+    ...options,
+    headers: {
+      ...JSON_HEADERS,
+      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.headers ?? {})
+    }
+  });
+  const data = parseBody(await response.text());
+  if (!response.ok) {
+    const error = new Error(
+      (data && data.message) || `${response.status} ${response.statusText}`
+    );
+    error.status = response.status;
+    error.code = data?.code;
+    error.details = data?.details;
+    throw error;
+  }
+  return data;
+}
+
+// ---- 平台自身 ----
 export function getHealth() {
   return request('/actuator/health');
 }
@@ -20,18 +41,70 @@ export function getApiInfo() {
   return request('/api');
 }
 
-export function listRuns() {
-  return request('/api/runs');
+// ---- 套件 ----
+export function listSuites() {
+  return request('/api/suites');
+}
+
+export function importSuite(packId = 'movie-dw') {
+  return request(`/api/suites/import?packId=${encodeURIComponent(packId)}`, { method: 'POST' });
+}
+
+export function listSuiteCases(suiteId) {
+  return request(`/api/suites/${suiteId}/cases`);
+}
+
+// ---- 运行 ----
+export function listRuns(limit = 20) {
+  return request(`/api/runs?limit=${limit}`);
+}
+
+export function createRun(body) {
+  return request('/api/runs', { method: 'POST', body: JSON.stringify(body ?? {}) });
 }
 
 export function getRun(runId) {
   return request(`/api/runs/${runId}`);
 }
 
+export function getRunResults(runId) {
+  return request(`/api/runs/${runId}/results`);
+}
+
 export function getRunDiff(runId) {
   return request(`/api/runs/${runId}/diff`);
 }
 
+export function getRunAssertions(runId) {
+  return request(`/api/runs/${runId}/assertions`);
+}
+
+export function cancelRun(runId) {
+  return request(`/api/runs/${runId}/cancel`, { method: 'POST' });
+}
+
+// ---- 问题 ----
 export function listIssues() {
   return request('/api/issues');
+}
+
+export function getIssue(issueId) {
+  return request(`/api/issues/${issueId}`);
+}
+
+export function getIssueEvents(issueId) {
+  return request(`/api/issues/${issueId}/events`);
+}
+
+export function patchIssue(issueId, body) {
+  return request(`/api/issues/${issueId}`, { method: 'PATCH', body: JSON.stringify(body) });
+}
+
+// ---- Gate ----
+export function getGate(runId) {
+  return request(`/api/gates/${runId}`);
+}
+
+export function evaluateGate(runId) {
+  return request('/api/gates/evaluate', { method: 'POST', body: JSON.stringify({ runId }) });
 }

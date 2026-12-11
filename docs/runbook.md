@@ -122,6 +122,25 @@ curl -s "http://localhost:8080/api/runs/999999" | jq .
 >
 > 不想装 `jq` 就去 Swagger UI：<http://localhost:8080/swagger-ui.html>。
 
+### 3.2 前端自检（第三组已实现）
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+打开 <http://localhost:5173>，预期：
+
+- 首次打开若库里没有套件，会自动调用 `POST /api/suites/import`；侧边栏显示 `17 cases · 33 impls`。
+- 概览页显示最近运行；没有运行时显示空态，不报错。
+- 新建运行后跳到运行页；M3 编排器未接入时状态为 `FAIL`，Gate 为 `PENDING`。
+- 证据页点“重新评估”后 Gate 变为 `BLOCK`，发现页出现自动建单的问题。
+- 差异页在没有比较结果时显示空态，不伪造差异行。
+- 覆盖页按契约 → 实现 → 运行 → 发现 → Gate 展示证据链；没有运行时显示空态。
+
+前端只读真实 API，映射集中在 `frontend/src/data/adapters.js`，数据加载在 `frontend/src/data/usePlatform.js`；页面不再引用 `mock.js`（该文件已删除）。
+
 ## 4. 环境变量
 
 | 变量 | 默认值 | 说明 |

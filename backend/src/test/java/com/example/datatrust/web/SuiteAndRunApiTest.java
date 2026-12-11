@@ -87,6 +87,26 @@ class SuiteAndRunApiTest {
         mvc.perform(get("/api/runs/" + runId + "/diff"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$").isEmpty());
+
+        mvc.perform(get("/api/runs/" + runId + "/assertions"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isEmpty());
+    }
+
+    @Test
+    void suiteCasesExposeEnginesAndImplementationCounts() throws Exception {
+        MvcResult imported = mvc.perform(post("/api/suites/import"))
+                .andExpect(status().isOk())
+                .andReturn();
+        long suiteId = json.readTree(imported.getResponse().getContentAsString())
+                .path("suiteId").asLong();
+
+        mvc.perform(get("/api/suites/" + suiteId + "/cases"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(17))
+                .andExpect(jsonPath("$[0].queryId").value("B01"))
+                .andExpect(jsonPath("$[0].engines", hasItem("postgres")))
+                .andExpect(jsonPath("$[0].implementations").value(3));
     }
 
     @Test
