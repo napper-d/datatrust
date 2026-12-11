@@ -113,6 +113,9 @@ export function toRunRows(results) {
 export function toIssue(api, events = []) {
   const detail = api.detail ?? {};
   const owner = detail.owner ?? OWNER_BY_ENGINE[api.engine] ?? '—';
+  const manual = detail.source === 'manual';
+  const contract = api.contractVersion ?? null;
+  const lastRun = api.lastSeenRun == null ? null : runLabel(api.lastSeenRun);
   return {
     id: issueLabel(api.id),
     issueId: api.id,
@@ -122,16 +125,23 @@ export function toIssue(api, events = []) {
     owner,
     engine: api.engine,
     caseId: api.caseId,
-    contractVersion: api.contractVersion ?? '—',
+    source: manual ? 'manual' : 'auto',
+    contractVersion: contract ?? '—',
     firstSeenRun: runLabel(api.firstSeenRun),
-    lastSeenRun: runLabel(api.lastSeenRun),
+    lastSeenRun: lastRun ?? '—',
+    meta:
+      [contract ? `v${contract.split('@').pop()}` : null, lastRun ? lastRun.slice(-4) : null]
+        .filter(Boolean)
+        .join(' · ') || '人工登记',
     firstSeenAt: formatDateTime(api.createdAt),
     lastSeenAt: formatDateTime(api.updatedAt),
     description:
       detail.description ??
-      `运行 ${runLabel(api.lastSeenRun)} 中 ${api.caseId} 在 ${api.engine} 上的结果与 golden 不一致。`,
+      (manual
+        ? '人工登记的测试发现，未绑定运行结果。'
+        : `运行 ${runLabel(api.lastSeenRun)} 中 ${api.caseId} 在 ${api.engine} 上的结果与 golden 不一致。`),
     impact: detail.impact ?? `${api.caseId} 的跨引擎一致性证据不完整。`,
-    evidence: detail.evidence ?? `result#${detail.resultId ?? '—'}`,
+    evidence: detail.evidence ?? (manual ? '人工登记' : `result#${detail.resultId ?? '—'}`),
     timeline: events.length
       ? events.map((event) => ({
           time: formatDateTime(event.createdAt),
@@ -141,8 +151,8 @@ export function toIssue(api, events = []) {
       : [
           {
             time: formatDateTime(api.updatedAt ?? api.createdAt),
-            text: `由 ${runLabel(api.firstSeenRun)} 自动登记。`,
-            actor: 'system'
+            text: manual ? '人工登记。' : `由 ${runLabel(api.firstSeenRun)} 自动登记。`,
+            actor: manual ? 'manual' : 'system'
           }
         ]
   };

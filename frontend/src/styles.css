@@ -2483,8 +2483,8 @@ code {
 }
 
 .form-field select,
-.form-field input {
-  height: 34px;
+.form-field input,
+.form-field textarea {
   padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -2493,8 +2493,21 @@ code {
   outline: none;
 }
 
+.form-field select,
+.form-field input {
+  height: 34px;
+}
+
+.form-field textarea {
+  padding: 8px 10px;
+  resize: vertical;
+  line-height: 1.5;
+  font-family: inherit;
+}
+
 .form-field select:focus,
-.form-field input:focus {
+.form-field input:focus,
+.form-field textarea:focus {
   border-color: #a5b4fc;
   box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
 }

@@ -1,0 +1,144 @@
+# 共享说明 · 仓库现状与接入点
+
+> Owner：M1 ｜ 最后更新：2026-12-11 ｜ 对应 `main` @ `599792a`
+> 这篇只回答一件事：**现在仓库里什么已经能用、怎么接、什么还是空的**。
+> 任务分配看 [tasks/](tasks/)，接口定义看 [contracts.md](contracts.md)，跑起来看 [runbook.md](runbook.md)。
+
+## 1. 一句话现状
+
+套件导入、运行创建、问题台账、Gate 判定、前端 6 页已经打通并接真实 API。
+三个执行器、比较层、编排、血缘仍是空实现，所以现在创建运行会立刻变成 `FAILED`
+（兜底编排器，`summary.reason=ORCHESTRATOR_NOT_IMPLEMENTED`）。这是故意的：
+没有结果的成功运行会变成虚假验收证据，宁可失败。
+
+## 2. 已经能用的 API
+
+| 方法 | 路径 | 行为 |
+|---|---|---|
+| POST | `/api/suites/import?packId=movie-dw` | 解析 `packs/movie-dw/suite.yaml`，幂等导入；当前 17 用例 / 33 实现 |
+| GET | `/api/suites` | 套件列表 |
+| GET | `/api/suites/{id}/cases` | 契约目录（engines / owners / golden / 实现数） |
+| POST | `/api/runs` | 创建运行，返回 202；缺省用最近导入的套件 |
+| GET | `/api/runs` | 最近运行（含 `gate / passed / failed / error / engines` 汇总） |
+| GET | `/api/runs/{id}` | 摘要 + 进度 + 各状态计数 |
+| GET | `/api/runs/{id}/results` | 逐条结果 |
+| GET | `/api/runs/{id}/diff` | 有 `test_result.diff` 的结果，比较层未写入时为空数组 |
+| GET | `/api/runs/{id}/assertions` | 可靠性断言结果 |
+| POST | `/api/runs/{id}/cancel` | 取消运行 |
+| GET | `/api/issues` | 问题列表，可按 status / caseId / engine 过滤 |
+| POST | `/api/issues` | 人工登记问题（201）；不写 `dedup_key`，不会被自动关闭 |
+| GET | `/api/issues/{id}` | 问题详情 |
+| GET | `/api/issues/{id}/events` | 流转记录（时间正序） |
+| PATCH | `/api/issues/{id}` | 状态流转；非法流转 409 |
+| POST | `/api/gates/evaluate` | 同步问题台账 + 判定 Gate，返回 `PASS / WARN / BLOCK` |
+| GET | `/api/gates/{runId}` | 最近一次 Gate 结论；没有时 404 |
+
+错误体统一为 `{code, message, details, traceId}`，映射见 `docs/contracts.md` §7。
+
+## 3. 三个深度块怎么接
+
+### 3.1 执行器（`executor/spi/QueryExecutor`）
+
+```java
+EngineType engineType();
+QueryResult execute(QueryRequest request);
+```
+
+实现成 Spring Bean 即可被发现，`engineType()` 决定它服务哪个引擎。
+约束：只读、有超时与行数上限、异常统一包成 `QueryExecutionException`。
+执行器只返回结果；写 `test_result` 是编排层的事。
+
+### 3.2 比较层（`compare/ComparisonEngine`）
+
+```java
+ComparisonOutcome compare(ComparisonInput input);
+```
+
+纯函数，不碰数据库。`ComparisonOutcome.diff` 由编排层序列化进 `test_result.diff`，
+前端差异页直接读，不认别的来源。JSON 形状见 `docs/contracts.md` §9.1：
+
+```json
+{ "summary": {}, "rows": [], "rules": [], "impls": {}, "keyword": "", "goldenVersion": "" }
+```
+
+缺字段时前端降级显示（`—` 或空态），不会崩，也不会补假数据。
+
+### 3.3 编排（`suite/RunOrchestrator`）
+
+```java
+void submit(long runId);
+void cancel(long runId);
+RunProgress progress(long runId);
+```
+
+注册一个 Bean，`FallbackRunOrchestrator` 会自动失效（`@ConditionalOnMissingBean`），
+不需要改任何调用方。约束：`submit` 幂等；单条用例 `ERROR` 不改变整体 `SUCCESS`；
+`cancel` 后 5 秒内变 `CANCELLED`。
+
+收尾只调一个方法：
+
+```java
+acceptanceService.onRunFinished(runId);
+```
+
+顺序固定为「先同步问题台账，再判 Gate」，这样 Gate 能看到本次失败刚建的 `OPEN` 问题。
+`POST /api/gates/evaluate` 走的是同一个入口。
+
+### 3.4 血缘（`lineage/LineageService`）
+
+```java
+CoverageMatrix coverage(long suiteId);
+ImpactResult impact(String nodeKey, int maxDepth);
+String toMermaid(long suiteId);
+```
+
+`nodeKey` 形如 `contract:B05`、`table:product`；影响分析只向下游走，默认深度 6。
+覆盖页目前由「套件 + 运行 + 问题」推导，不依赖该接口；接口就绪后可直接替换数据源。
+
+### 3.5 断言（M2 的 24 项规则）
+
+`assertion_result` 表、`GET /api/runs/{id}/assertions`、证据页都已就绪，只差写入方。
+断言层与问题台账、Gate 的联动尚未实现；`AssertionResult` 目前没有 `layer` 字段，
+前端把断言一律当 `RELIABILITY` 显示。
+
+## 4. 数据库现状
+
+- Flyway V1–V4 已应用，14 张表。
+- `engine_profile` 只有一行 `postgres`（id=1）。`test_result.engine_profile_id` 有外键，
+  Hive / Neo4j 的结果要先插入对应行（`name` 唯一）。
+- `movie_dw` 是空库，等 PG 导入脚本。
+- `test_suite=1`、`query_case=17`；运行 / 结果 / 问题 / Gate 表为空。
+- 表之间没有级联删除。手工清理顺序：
+  `issue_event → issue → gate_result → assertion_result → test_result → test_run`。
+
+## 5. 验证过什么（可复现）
+
+| 命令 | 结果 |
+|---|---|
+| `mvn -o -B -f backend/pom.xml test` | 42 tests, 0 failures |
+| `cd frontend && npm run build` | 43 modules，built |
+| `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12） |
+
+浏览器冒烟（临时种子数据，验证后已从库里删除）：运行列表与抽屉、差异页、证据页、
+发现页、覆盖页都能渲染真实数据；`PATCH /api/issues/{id}` 把 `OPEN` 推到 `FIXING`
+并写 `issue_event`；`POST /api/gates/evaluate` 返回 `BLOCK`，自动建单，理由包含
+「B02 on postgres 结果与 golden 不一致」「还有 30 项实现没有执行结果」。
+
+**未验证**：真实三引擎执行、比较层输出、24 项断言、血缘图、报告 / 证据包导出。
+
+## 6. 已知坑
+
+- PowerShell 控制台中文乱码，文件本身是 UTF-8，正常。
+- `docker exec -i ... psql` 用管道喂 SQL 会报语法错；先 `docker cp` 再 `psql -f`。
+- git 全局代理指向 `127.0.0.1:7890`（没运行）；可用 `127.0.0.1:7897`。
+- `GET /api/runs?limit=50` 实际最多 20 条，仓储层先 `findTop20` 再截断。
+- 重复导入 `suite.yaml` 不会删除已移除的用例（有历史结果时外键会挡住）。
+- `mvn test` 需要 Docker（Testcontainers），首次拉镜像较慢。
+- 没有 Gate 结论时前端不请求 `/api/gates/{runId}`，避免控制台 404。
+
+## 7. 约定
+
+- 分支、提交、PR、DoD 见 [workflow.md](workflow.md) 与各任务卡。
+- 新增端点必须同步 `docs/contracts.md` §7；新增错误码同步 `ErrorCode` 与 §7。
+- 文档过期直接改，不保留「历史版本」段落（Git 有历史）。
+- 前端不伪造数据：后端没给的字段一律显示 `—` 或空态。

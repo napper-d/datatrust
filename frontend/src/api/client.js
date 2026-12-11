@@ -88,6 +88,10 @@ export function listIssues() {
   return request('/api/issues');
 }
 
+export function createIssue(body) {
+  return request('/api/issues', { method: 'POST', body: JSON.stringify(body) });
+}
+
 export function getIssue(issueId) {
   return request(`/api/issues/${issueId}`);
 }

@@ -9,7 +9,7 @@
 | 运行 | `#runs` | M1 | M3 | `/api/runs`、`/api/runs/{id}/results` |
 | 差异 | `#diff` | M1 | M2 | `/api/runs/{id}/diff` |
 | 证据 | `#evidence` | M1 | M1 | `/api/runs/{id}/results`、`/assertions`、`/api/gates/{runId}` |
-| 发现 | `#findings` | M1 | M1 | `/api/issues`、`/api/issues/{id}/events`、`PATCH /api/issues/{id}` |
+| 发现 | `#findings` | M1 | M1 | `/api/issues`、`POST /api/issues`、`/api/issues/{id}/events`、`PATCH /api/issues/{id}` |
 | 覆盖 | `#lineage` | M1 | M4 | `/api/suites/{id}/cases`、`/runs`、`/results`、`/issues`、`/gates/{runId}` |
 
 ## 约定

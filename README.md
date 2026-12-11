@@ -106,6 +106,7 @@ datatrust/
 | [`docs/roles.md`](docs/roles.md) | 4 人分工、所有权矩阵、查询分配、检查点 |
 | [`docs/contracts.md`](docs/contracts.md) | SPI、`suite.yaml`、`rules.yaml`、`engine.yaml`、错误模型 |
 | [`docs/workflow.md`](docs/workflow.md) | 分支、PR、会议、DoD、提交规范 |
+| [`docs/share.md`](docs/share.md) | 仓库现状、已就绪接口、接入点、已知坑 |
 | [`docs/testing.md`](docs/testing.md) | 测试金字塔、Testcontainers、交叉验证、CI 门禁 |
 | [`docs/runbook.md`](docs/runbook.md) | 环境、命令、端口、常见故障 |
 | [`docs/decisions/`](docs/decisions/) | ADR：JMS 而非 JTA、按引擎分工、元数据存储 |

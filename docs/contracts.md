@@ -202,6 +202,7 @@ gate:
 | POST | `/api/runs/{id}/cancel` | 取消运行 |
 | GET | `/api/reports/{runId}` | 导出报告 |
 | GET | `/api/issues` | 问题列表 |
+| POST | `/api/issues` | 人工登记问题（201） |
 | GET | `/api/issues/{id}` | 问题详情 |
 | GET | `/api/issues/{id}/events` | 问题状态流转记录（按时间正序） |
 | PATCH | `/api/issues/{id}` | 状态流转 |
@@ -426,6 +427,8 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
 - 运行 FAIL 时，只有 `CLOSED` 自动重开为 `OPEN`；`ACCEPTED` 保持豁免，除非人工重新评估。
 - 非法流转返回 409。
 
+人工登记（`POST /api/issues`）：`title` 必填（≤200 字符），`severity` 缺省 `MEDIUM`，`caseId` 必须是已导入套件里的 `queryId`（否则 400），`engine` 限 `postgres / hive / neo4j`，`runId` 可选（提供时校验存在并写入首次/最近运行与契约版本）。人工单**不写 `dedup_key`**，因此 `IssueReconciler` 不会自动关闭它；登记同时写一条 `issue_event`（`fromStatus=null → OPEN`，`note=人工登记`）。
+
 自动建单 / 自动关闭已由 `IssueReconciler` 实现，入口是 `AcceptanceService.onRunFinished(runId)`（先同步问题台账，再判定 Gate）。M3 在编排收尾时调用这一个方法即可；`POST /api/gates/evaluate` 也走同一入口。当前只处理 `CONFORMANCE` 层结果，断言层待 `assertion_result` 落地后复用同一套规则。
 
 ### 9.6 前端读侧 DTO（M1）
@@ -438,7 +441,7 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
 | 运行 | `GET /api/runs`、`GET /api/runs/{id}/results` |
 | 差异 | `GET /api/runs/{id}/diff` |
 | 证据 | `GET /api/runs/{id}/results`、`/assertions`、`GET /api/gates/{runId}` |
-| 发现 | `GET /api/issues`、`GET /api/issues/{id}/events`、`PATCH /api/issues/{id}` |
+| 发现 | `GET /api/issues`、`POST /api/issues`、`GET /api/issues/{id}/events`、`PATCH /api/issues/{id}` |
 | 覆盖 | `GET /api/suites/{id}/cases`、`/runs`、`/results`、`/issues`、`/gates/{runId}` |
 
 `RunSummary` 在基础字段外补充 `suiteName`、`gate`、`passed`、`failed`、`error`、`engines`，运行列表不需要再逐条查详情。`GET /api/runs/{id}/diff` 返回 `{resultId, caseId, engine, diff}`，其中 `diff` 的比较结果契约见 §9.1；比较层尚未写入时返回空数组，前端显示空态。

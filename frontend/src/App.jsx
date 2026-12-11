@@ -208,6 +208,7 @@ export default function App() {
     reload,
     createRun,
     patchIssue,
+    createIssue,
     evaluateGate
   } = platform;
 
@@ -286,6 +287,12 @@ export default function App() {
     } catch (err) {
       notify(`更新失败：${err.message}`, 'error');
     }
+  };
+
+  const handleCreateIssue = async (payload) => {
+    const created = await createIssue(payload);
+    notify(`已登记问题 #${created.id}`, 'success');
+    return created;
   };
 
   const lineageDetails = useMemo(() => {
@@ -368,7 +375,16 @@ export default function App() {
       );
     }
     if (active === 'findings') {
-      return <Findings items={issues} onPatch={handlePatchIssue} notify={notify} />;
+      return (
+        <Findings
+          items={issues}
+          cases={platform.cases}
+          run={selectedRun}
+          onPatch={handlePatchIssue}
+          onCreate={handleCreateIssue}
+          notify={notify}
+        />
+      );
     }
     if (active === 'lineage') {
       return (

@@ -1,6 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Icon from '../components/Icon.jsx';
-import { Badge, Card, Drawer, Field, PageHead, Segmented, StatusBadge } from '../components/ui.jsx';
+import {
+  Badge,
+  Drawer,
+  Field,
+  Modal,
+  PageHead,
+  Segmented,
+  StatusBadge
+} from '../components/ui.jsx';
 
 const COLUMNS = [
   { status: 'OPEN', label: '待处理', tone: 'red' },
@@ -23,10 +31,19 @@ function nextAction(status) {
   return { label: '重新打开', next: 'OPEN', tone: '' };
 }
 
-export default function Findings({ items, onPatch, notify }) {
+export default function Findings({ items, cases = [], run, onPatch, onCreate, notify }) {
   const [owner, setOwner] = useState('ALL');
   const [selectedId, setSelectedId] = useState(null);
   const [query, setQuery] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState({
+    title: '',
+    severity: 'MEDIUM',
+    caseId: '',
+    engine: '',
+    description: ''
+  });
 
   const selected = items.find((item) => item.id === selectedId) ?? null;
   const openCount = items.filter((item) => ['OPEN', 'FIXING'].includes(item.status)).length;
@@ -51,6 +68,29 @@ export default function Findings({ items, onPatch, notify }) {
     onPatch(issue, action.next);
   };
 
+  useEffect(() => {
+    if (!creating) return;
+    setForm({ title: '', severity: 'MEDIUM', caseId: '', engine: '', description: '' });
+  }, [creating]);
+
+  const submit = async () => {
+    if (!form.title.trim() || busy) return;
+    setBusy(true);
+    try {
+      await onCreate({
+        ...form,
+        title: form.title.trim(),
+        description: form.description.trim(),
+        runId: run?.runId ?? null
+      });
+      setCreating(false);
+    } catch (err) {
+      notify(`登记失败：${err.message}`, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="page">
       <PageHead
@@ -70,7 +110,7 @@ export default function Findings({ items, onPatch, notify }) {
             <button
               type="button"
               className="btn primary"
-              onClick={() => notify('新建发现表单（演示）', 'info')}
+              onClick={() => setCreating(true)}
             >
               <Icon name="plus" size={16} />
               新建发现
@@ -127,9 +167,6 @@ export default function Findings({ items, onPatch, notify }) {
                   {column.label}
                   <span className="kanban-count">{columnItems.length}</span>
                 </span>
-                <button type="button" className="icon-btn" aria-label={`在${column.label}中新建`}>
-                  <Icon name="plus" size={15} />
-                </button>
               </div>
               <div className="kanban-list">
                 {columnItems.map((issue) => (
@@ -145,14 +182,13 @@ export default function Findings({ items, onPatch, notify }) {
                     </div>
                     <strong className="issue-card-title">{issue.title}</strong>
                     <div className="issue-card-tags">
-                      <Badge tone="gray">{issue.caseId}</Badge>
-                      <Badge tone="gray">{issue.engine}</Badge>
+                      {issue.caseId && <Badge tone="gray">{issue.caseId}</Badge>}
+                      {issue.engine && <Badge tone="gray">{issue.engine}</Badge>}
+                      {issue.source === 'manual' && <Badge tone="blue">人工</Badge>}
                     </div>
                     <div className="issue-card-foot">
                       <span>{issue.owner}</span>
-                      <span className="muted mono">
-                        v{issue.contractVersion.split('@').pop()} · {issue.lastSeenRun.slice(-4)}
-                      </span>
+                      <span className="muted mono">{issue.meta}</span>
                     </div>
                   </button>
                 ))}
@@ -238,6 +274,95 @@ export default function Findings({ items, onPatch, notify }) {
           </>
         )}
       </Drawer>
+
+      <Modal
+        open={creating}
+        title="人工登记发现"
+        sub="自动建单来自失败的差异；这里记录人工发现，登记后进入“待处理”。"
+        onClose={() => setCreating(false)}
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setCreating(false)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={!form.title.trim() || busy}
+              onClick={submit}
+            >
+              <Icon name="check" size={16} />
+              {busy ? '提交中…' : '登记发现'}
+            </button>
+          </>
+        }
+      >
+        <label className="form-field">
+          <span>标题</span>
+          <input
+            value={form.title}
+            onChange={(event) => setForm({ ...form, title: event.target.value })}
+            placeholder="例如：B01 在 PostgreSQL 上缺 2019 年"
+          />
+        </label>
+
+        <div className="form-row">
+          <label className="form-field">
+            <span>关联用例</span>
+            <select
+              value={form.caseId}
+              onChange={(event) => setForm({ ...form, caseId: event.target.value })}
+            >
+              <option value="">不绑定用例</option>
+              {cases.map((item) => (
+                <option value={item.id} key={item.id}>
+                  {item.id} · {item.title}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="form-field">
+            <span>引擎</span>
+            <select
+              value={form.engine}
+              onChange={(event) => setForm({ ...form, engine: event.target.value })}
+            >
+              <option value="">不指定引擎</option>
+              <option value="postgres">PostgreSQL</option>
+              <option value="hive">Hive / Spark</option>
+              <option value="neo4j">Neo4j</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="form-row">
+          <label className="form-field">
+            <span>严重级别</span>
+            <select
+              value={form.severity}
+              onChange={(event) => setForm({ ...form, severity: event.target.value })}
+            >
+              <option value="HIGH">高</option>
+              <option value="MEDIUM">中</option>
+              <option value="LOW">低</option>
+            </select>
+          </label>
+          <label className="form-field">
+            <span>绑定运行</span>
+            <input value={run ? `${run.id} · ${run.contractVersion}` : '不绑定运行'} readOnly />
+          </label>
+        </div>
+
+        <label className="form-field">
+          <span>描述</span>
+          <textarea
+            rows={3}
+            value={form.description}
+            onChange={(event) => setForm({ ...form, description: event.target.value })}
+            placeholder="复现步骤、期望结果、影响范围"
+          />
+        </label>
+      </Modal>
     </div>
   );
 }

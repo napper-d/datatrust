@@ -154,7 +154,7 @@ class SuiteAndRunApiTest {
     }
 
     @Test
-    void issuesAreEmptyBeforeAnyFindingIsRaised() throws Exception {
+    void issuesEndpointReturnsAnArray() throws Exception {
         mvc.perform(get("/api/issues"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$").isArray());
@@ -206,6 +206,80 @@ class SuiteAndRunApiTest {
         long runId = json.readTree(created.getResponse().getContentAsString()).path("id").asLong();
 
         mvc.perform(get("/api/gates/" + runId))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    @Test
+    void manualIssueIsCreatedAsOpenWithAnEvent() throws Exception {
+        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
+
+        MvcResult created = mvc.perform(post("/api/issues")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "title": "人工复核发现 B01 缺 2019 年",
+                                  "severity": "high",
+                                  "caseId": "b01",
+                                  "engine": "POSTGRES",
+                                  "description": "评审时人工发现",
+                                  "actor": "M1"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("OPEN"))
+                .andExpect(jsonPath("$.severity").value("HIGH"))
+                .andExpect(jsonPath("$.caseId").value("B01"))
+                .andExpect(jsonPath("$.engine").value("postgres"))
+                .andExpect(jsonPath("$.title").value("人工复核发现 B01 缺 2019 年"))
+                .andExpect(jsonPath("$.detail.source").value("manual"))
+                .andExpect(jsonPath("$.detail.description").value("评审时人工发现"))
+                .andReturn();
+        long issueId = json.readTree(created.getResponse().getContentAsString()).path("id").asLong();
+
+        mvc.perform(get("/api/issues/" + issueId + "/events"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].toStatus").value("OPEN"))
+                .andExpect(jsonPath("$[0].actor").value("M1"))
+                .andExpect(jsonPath("$[0].note").value("人工登记"));
+
+        mvc.perform(get("/api/issues"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", hasItem((int) issueId)));
+    }
+
+    @Test
+    void manualIssueValidatesInput() throws Exception {
+        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
+
+        mvc.perform(post("/api/issues")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"severity\":\"HIGH\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+
+        mvc.perform(post("/api/issues")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"x\",\"severity\":\"URGENT\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+
+        mvc.perform(post("/api/issues")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"x\",\"engine\":\"mysql\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+
+        mvc.perform(post("/api/issues")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"x\",\"caseId\":\"Z99\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+
+        mvc.perform(post("/api/issues")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"x\",\"runId\":999999}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("NOT_FOUND"));
     }

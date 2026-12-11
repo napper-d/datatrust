@@ -179,6 +179,23 @@ export function usePlatform() {
     [loadIssues]
   );
 
+  const createIssue = useCallback(
+    async (payload) => {
+      const created = await api.createIssue({
+        title: payload.title,
+        severity: payload.severity,
+        caseId: payload.caseId || null,
+        engine: payload.engine || null,
+        description: payload.description,
+        runId: payload.runId ?? null,
+        actor: 'M1'
+      });
+      await loadIssues();
+      return created;
+    },
+    [loadIssues]
+  );
+
   const evaluateGate = useCallback(async (runId) => {
     const gate = await api.evaluateGate(runId);
     await Promise.all([loadIssues(), loadRuns()]);
@@ -254,6 +271,7 @@ export function usePlatform() {
     reload: bootstrap,
     createRun,
     patchIssue,
+    createIssue,
     evaluateGate
   };
 }

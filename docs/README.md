@@ -8,6 +8,7 @@
 | 你是 | 先读 | 再读 |
 |---|---|---|
 | 新加入的组员 | [roles.md](roles.md) 第 2、6 节 | [roadmap.md](roadmap.md)、[architecture.md](architecture.md) |
+| 要接自己的模块 | [share.md](share.md) | [contracts.md](contracts.md)、[tasks/](tasks/) |
 | 要写代码 | [contracts.md](contracts.md) | 对应模块 README、[tasks/](tasks/) |
 | 要跑起来 | [runbook.md](runbook.md) | [docker/README.md](../docker/README.md) |
 | 要提 PR | [workflow.md](workflow.md) | [testing.md](testing.md) |
@@ -21,6 +22,7 @@
 | [roles.md](roles.md) | 分工、所有权、查询分配、排期、检查点 | M1 |
 | [roadmap.md](roadmap.md) | 三个深度块、目录发布前置清单、未决问题 | M1 |
 | [kickoff.md](kickoff.md) | 开工说明：现状、首次运行、分支、各自第一件事、节奏 | M1 |
+| [share.md](share.md) | 仓库现状、已就绪接口、三个深度块的接入点、已知坑 | M1 |
 | [tasks/](tasks/) | M2/M3/M4 任务卡（目标、接口、验收、DoD） | 全员 |
 | [contracts.md](contracts.md) | SPI、YAML schema、API、错误模型、冻结流程 | M1 |
 | [workflow.md](workflow.md) | 分支、PR、会议、DoD、提交规范 | M1 |
