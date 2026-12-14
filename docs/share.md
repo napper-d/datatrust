@@ -18,6 +18,7 @@
 | POST | `/api/suites/import?packId=movie-dw` | 解析 `packs/movie-dw/suite.yaml`，幂等导入；当前 17 用例 / 33 实现 |
 | GET | `/api/suites` | 套件列表 |
 | GET | `/api/suites/{id}/cases` | 契约目录（engines / owners / golden / 实现数） |
+| GET | `/api/engines` | 已注册引擎（启动时从 `packs/*/engines/*.yaml` 自动导入） |
 | POST | `/api/runs` | 创建运行，返回 202；缺省用最近导入的套件 |
 | GET | `/api/runs` | 最近运行（含 `gate / passed / failed / error / engines` 汇总） |
 | GET | `/api/runs/{id}` | 摘要 + 进度 + 各状态计数 |
@@ -47,6 +48,10 @@ QueryResult execute(QueryRequest request);
 实现成 Spring Bean 即可被发现，`engineType()` 决定它服务哪个引擎。
 约束：只读、有超时与行数上限、异常统一包成 `QueryExecutionException`。
 执行器只返回结果；写 `test_result` 是编排层的事。
+
+`QueryResult` 第五个字段 `evidenceSource`（v1.1 新增，默认 `LIVE`）必须如实填：
+连真实库 → `LIVE`；回放 `fixtures/recorded/` → `RECORDED`；测试假数据 → `SYNTHETIC`。
+Gate 据此判定，`SYNTHETIC` 不得进入验收运行。旧的四参数构造器仍可用。
 
 ### 3.2 比较层（`compare/ComparisonEngine`）
 
@@ -104,9 +109,10 @@ String toMermaid(long suiteId);
 ## 4. 数据库现状
 
 - Flyway V1–V4 已应用，14 张表。
-- `engine_profile` 只有一行 `postgres`（id=1）。`test_result.engine_profile_id` 有外键，
-  Hive / Neo4j 的结果要先插入对应行（`name` 唯一）。
-- `movie_dw` 是空库，等 PG 导入脚本。
+- `engine_profile` 在启动时从 `packs/*/engines/*.yaml` 幂等 upsert（`postgres` / `hive` / `neo4j`），
+  不需要再手工插行；密码只存 `${ENV}` 占位符，明文不入库。`GET /api/engines` 可核对。
+- 目标库：验收运行必须连**抽样库** `movie_dw_sample`（与 golden 的 `20261202-sample` 对齐）。
+  本机 `movie_dw` 是全量数据，只能用于展示，不能用来跑验收，否则 33 个实现会因数据范围不同全部误报。
 - `test_suite=1`、`query_case=17`；运行 / 结果 / 问题 / Gate 表为空。
 - 表之间没有级联删除。手工清理顺序：
   `issue_event → issue → gate_result → assertion_result → test_result → test_run`。
@@ -115,7 +121,7 @@ String toMermaid(long suiteId);
 
 | 命令 | 结果 |
 |---|---|
-| `mvn -o -B -f backend/pom.xml test` | 42 tests, 0 failures |
+| `mvn -o -B -f backend/pom.xml test` | 48 tests, 0 failures |
 | `cd frontend && npm run build` | 43 modules，built |
 | `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12） |
 

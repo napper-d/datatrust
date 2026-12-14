@@ -154,6 +154,18 @@ class SuiteAndRunApiTest {
     }
 
     @Test
+    void enginesAreRegisteredFromThePackOnStartup() throws Exception {
+        mvc.perform(get("/api/engines"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(3))
+                .andExpect(jsonPath("$[*].name", hasItem("postgres")))
+                .andExpect(jsonPath("$[*].name", hasItem("hive")))
+                .andExpect(jsonPath("$[*].name", hasItem("neo4j")))
+                .andExpect(jsonPath("$[*].type", hasItem("POSTGRES")))
+                .andExpect(jsonPath("$[*].enabled", hasItem(true)));
+    }
+
+    @Test
     void issuesEndpointReturnsAnArray() throws Exception {
         mvc.perform(get("/api/issues"))
                 .andExpect(status().isOk())

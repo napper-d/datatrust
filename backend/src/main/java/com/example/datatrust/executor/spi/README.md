@@ -9,8 +9,9 @@
 | `QueryExecutor` | 执行入口：`execute(QueryRequest) → QueryResult` |
 | `SchemaIntrospector` | 结构自省：`introspect() → List<TableSchema>` |
 | `QueryRequest` | 用例、引擎、语言、正文、参数、超时、行数上限 |
-| `QueryResult` | 列、行、耗时、是否截断 |
+| `QueryResult` | 列、行、耗时、是否截断、证据来源 |
 | `EngineType` | `POSTGRES` / `HIVE` / `NEO4J` / `FIXTURE` |
+| `EvidenceSource` | `LIVE` / `RECORDED` / `SYNTHETIC`，归一化与校验 |
 | `QueryLanguage` | `SQL` / `CYPHER` |
 | `QueryExecutionException` | 带 caseId 与 engine 的执行异常 |
 | `TableSchema` / `ColumnSchema` | 结构快照 |

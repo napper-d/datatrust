@@ -66,6 +66,13 @@ public interface QueryExecutor {
 | `rows` | list<list<object>> | 行数据，元素允许 `null` |
 | `elapsedMs` | long | 执行耗时，不含比较 |
 | `truncated` | boolean | 是否因行数上限截断 |
+| `evidenceSource` | string | **v1.1 新增**，`LIVE` / `RECORDED` / `SYNTHETIC`，默认 `LIVE` |
+
+`evidenceSource` 说明：
+
+- 执行器必须如实标记。连真实库执行 → `LIVE`；回放 `fixtures/recorded/` → `RECORDED`；测试假数据 → `SYNTHETIC`。
+- 平台把它写进 `test_result.evidence_source`。Gate 据此判定：全部 `LIVE` 才可能 `PASS`；出现 `RECORDED` 最多 `WARN`；出现 `SYNTHETIC` 直接 `BLOCK`。
+- 四参数构造器保留，等价于 `LIVE`，因此 v1.0 的实现无需改动。
 
 ## 3. suite.yaml
 
@@ -186,8 +193,9 @@ gate:
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/engines` | 新增引擎 |
-| POST | `/api/engines/{id}/test` | 测试连接 |
+| GET | `/api/engines` | 已注册引擎（来自 pack，启动时自动导入） |
+| ~~POST~~ | ~~`/api/engines`~~ | **v1 不实现**：pack 是唯一配置来源 |
+| ~~POST~~ | ~~`/api/engines/{id}/test`~~ | **v1 不实现**：连接自检由执行器单测覆盖 |
 | POST | `/api/datasets/import` | 导入数据集 |
 | GET | `/api/datasets/{id}/schema` | 表/字段 |
 | POST | `/api/suites/import?packId=movie-dw` | 导入套件（幂等；`packId` 缺省 `movie-dw`） |

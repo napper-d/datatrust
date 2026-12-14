@@ -4,7 +4,7 @@
 
 ## 职责
 
-- `EngineProfile`：引擎名称、类型、语言、连接配置（密码加密存储）。
+- `EngineProfile`：引擎名称、类型、语言、连接配置（密码只存环境变量占位符，明文不入库）。
 - `Dataset`：数据集名称、版本、`manifest.json` 快照。
 - `DataTable` / `DataColumn`：结构快照，供 UI 与规则校验使用。
 - 导入 ETL 的 `data/manifest.json`，记录权威行数与哈希。
@@ -25,15 +25,15 @@
 ## 第一周
 
 - D1：`EngineProfile` / `Dataset` 实体与 Repository。
-- D2：`POST /api/engines`、`POST /api/engines/{id}/test` 骨架。
+- D2：`EngineRegistry` 启动时从 `engines/*.yaml` 幂等注册；`GET /api/engines` 读侧。
 - D3：manifest 导入器 + `GET /api/datasets/{id}/schema`。
 - D4–D5：与 `suite` 联调，B01 端到端所需的数据集元数据。
 
 ## DoD
 
-- 能注册 PG / Neo4j / Hive 三个引擎配置。
+- 能注册 PG / Neo4j / Hive 三个引擎配置（启动自动完成，无需手工 SQL）。
 - 能导入 manifest 并在 API 返回数据集版本。
-- 连接测试有明确错误信息，不泄露密码。
+- 配置可读，且不泄露密码。
 
 ## 相关
 
