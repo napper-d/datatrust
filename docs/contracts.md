@@ -201,7 +201,9 @@ gate:
 | ~~POST~~ | ~~`/api/engines/{id}/test`~~ | **v1 不实现**：连接自检由执行器单测覆盖 |
 | POST | `/api/datasets/import` | 导入数据集 |
 | GET | `/api/datasets/{id}/schema` | 表/字段 |
-| POST | `/api/suites/import?packId=movie-dw` | 导入套件（幂等；`packId` 缺省 `movie-dw`） |
+| POST | `/api/suites/import?packId=movie-dw` | 导入套件（幂等；`packId` 缺省时按目录里唯一的 pack 决定，多个则要求显式指定） |
+| GET | `/api/packs` | `packs/` 下所有契约包的就绪检查：用例数、golden、查询文件、rules、engines、是否已导入 |
+| GET | `/api/packs/{id}` | 单个契约包的就绪检查 |
 | GET | `/api/suites` | 套件列表 |
 | GET | `/api/suites/{id}/cases` | 套件里的查询契约目录（含 engines / owners / golden） |
 | POST | `/api/runs` | 触发运行（202） |

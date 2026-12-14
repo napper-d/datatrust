@@ -1,12 +1,13 @@
 # 共享说明 · 仓库现状与接入点
 
-> Owner：M1 ｜ 最后更新：2026-12-11 ｜ 对应 `main` @ `599792a`
+> Owner：M1 ｜ 最后更新：2026-12-14 ｜ 对应 `main` @ `30bf253`
 > 这篇只回答一件事：**现在仓库里什么已经能用、怎么接、什么还是空的**。
 > 任务分配看 [tasks/](tasks/)，接口定义看 [contracts.md](contracts.md)，跑起来看 [runbook.md](runbook.md)。
 
 ## 1. 一句话现状
 
 套件导入、运行创建、问题台账、Gate 判定、前端 6 页已经打通并接真实 API。
+契约包（`packs/<id>/`）有就绪检查接口和界面：左侧数据集按钮会告诉你文件该放哪、现在差什么。
 三个执行器、比较层、编排、血缘仍是空实现，所以现在创建运行会立刻变成 `FAILED`
 （兜底编排器，`summary.reason=ORCHESTRATOR_NOT_IMPLEMENTED`）。这是故意的：
 没有结果的成功运行会变成虚假验收证据，宁可失败。
@@ -19,6 +20,7 @@
 | GET | `/api/suites` | 套件列表 |
 | GET | `/api/suites/{id}/cases` | 契约目录（engines / owners / golden / 实现数） |
 | GET | `/api/engines` | 已注册引擎（启动时从 `packs/*/engines/*.yaml` 自动导入） |
+| GET | `/api/packs` | `packs/` 下每个契约包的就绪检查（用例数、golden、查询文件、rules、engines、是否已导入） |
 | POST | `/api/runs` | 创建运行，返回 202；缺省用最近导入的套件 |
 | GET | `/api/runs` | 最近运行（含 `gate / passed / failed / error / engines` 汇总） |
 | GET | `/api/runs/{id}` | 摘要 + 进度 + 各状态计数 |
@@ -136,7 +138,7 @@ String toMermaid(long suiteId);
 
 | 命令 | 结果 |
 |---|---|
-| `mvn -o -B -f backend/pom.xml test` | 80 tests, 0 failures |
+| `mvn -o -B -f backend/pom.xml test` | 87 tests, 0 failures |
 | `cd frontend && npm run build` | 43 modules，built |
 | `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12） |
 

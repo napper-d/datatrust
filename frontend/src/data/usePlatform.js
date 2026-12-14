@@ -14,7 +14,6 @@ import {
   toTrend
 } from './adapters.js';
 
-const DEFAULT_PACK = 'movie-dw';
 const POLL_MS = 4000;
 
 /**
@@ -24,6 +23,7 @@ const POLL_MS = 4000;
 export function usePlatform() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [packs, setPacks] = useState([]);
   const [suites, setSuites] = useState([]);
   const [cases, setCases] = useState([]);
   const [runs, setRuns] = useState([]);
@@ -38,18 +38,29 @@ export function usePlatform() {
   const runsRef = useRef(runs);
   runsRef.current = runs;
 
+  const loadPacks = useCallback(async () => {
+    const list = await api.listPacks().catch(() => []);
+    setPacks(list);
+    return list;
+  }, []);
+
   const loadSuite = useCallback(async () => {
     let list = await api.listSuites();
     if (!list.length) {
-      await api.importSuite(DEFAULT_PACK);
-      list = await api.listSuites();
+      // 首次启动：导入磁盘上唯一的那个 pack。不猜名字，没有 pack 就保持空态。
+      const available = await loadPacks();
+      const target = available.length === 1 ? available[0].id : null;
+      if (target) {
+        await api.importSuite(target);
+        list = await api.listSuites();
+      }
     }
     setSuites(list);
     const suite = list[0] ?? null;
     suiteIdRef.current = suite?.id ?? null;
     setCases(suite ? await api.listSuiteCases(suite.id) : []);
     return suite;
-  }, []);
+  }, [loadPacks]);
 
   const loadRuns = useCallback(async () => {
     const list = await api.listRuns(20);
@@ -95,6 +106,7 @@ export function usePlatform() {
     setLoading(true);
     setError(null);
     try {
+      await loadPacks();
       await loadSuite();
       await refresh(true);
     } catch (err) {
@@ -102,7 +114,7 @@ export function usePlatform() {
     } finally {
       setLoading(false);
     }
-  }, [loadSuite, refresh]);
+  }, [loadPacks, loadSuite, refresh]);
 
   useEffect(() => {
     bootstrap();
@@ -203,6 +215,16 @@ export function usePlatform() {
     return gate;
   }, [loadIssues, loadRuns]);
 
+  const importPack = useCallback(
+    async (packId) => {
+      const result = await api.importSuite(packId);
+      await Promise.all([loadPacks(), loadSuite()]);
+      await refresh();
+      return result;
+    },
+    [loadPacks, loadSuite, refresh]
+  );
+
   const selectedRun = useMemo(
     () => runs.find((run) => run.runId === selectedRunId) ?? runs[0] ?? null,
     [runs, selectedRunId]
@@ -251,6 +273,9 @@ export function usePlatform() {
     loading,
     detailLoading,
     error,
+    packs,
+    loadPacks,
+    importPack,
     suites,
     suite,
     cases: caseCatalog,

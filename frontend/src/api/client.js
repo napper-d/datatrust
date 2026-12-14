@@ -41,13 +41,19 @@ export function getApiInfo() {
   return request('/api');
 }
 
+// ---- 契约包 ----
+export function listPacks() {
+  return request('/api/packs');
+}
+
 // ---- 套件 ----
 export function listSuites() {
   return request('/api/suites');
 }
 
-export function importSuite(packId = 'movie-dw') {
-  return request(`/api/suites/import?packId=${encodeURIComponent(packId)}`, { method: 'POST' });
+export function importSuite(packId) {
+  const query = packId ? `?packId=${encodeURIComponent(packId)}` : '';
+  return request(`/api/suites/import${query}`, { method: 'POST' });
 }
 
 export function listSuiteCases(suiteId) {

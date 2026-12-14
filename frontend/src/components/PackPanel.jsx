@@ -1,0 +1,151 @@
+import { useState } from 'react';
+import Icon from './Icon.jsx';
+import { Badge, Drawer } from './ui.jsx';
+
+const LAYOUT = `packs/
+└── <pack-id>/
+    ├── suite.yaml           用例、输出列、key、golden 路径
+    ├── golden/<CASE>.json   golden 结果（列定义 + 行）
+    ├── queries/postgres/*.sql
+    ├── queries/hive/*.sql
+    ├── queries/neo4j/*.cypher
+    ├── engines/*.yaml       引擎连接（密码写 \${ENV} 占位）
+    └── rules.yaml           24 项数据质量规则`;
+
+const TONE = {
+  OK: 'green',
+  PARTIAL: 'amber',
+  WARN: 'amber',
+  MISSING: 'red',
+  ERROR: 'red'
+};
+
+/**
+ * 数据集与契约面板。
+ *
+ * <p>契约本身是磁盘上的文件（git 管版本、能评审），所以这里不做在线表单，
+ * 只回答两件事：文件该放哪、现在差什么。差什么由 GET /api/packs 逐个文件核对。
+ */
+export default function PackPanel({ open, onClose, packs, onRefresh, onImport, notify }) {
+  const [busy, setBusy] = useState(null);
+  const [scanning, setScanning] = useState(false);
+
+  const rescan = async () => {
+    setScanning(true);
+    try {
+      await onRefresh();
+      notify('已重新扫描 packs/ 目录', 'success');
+    } catch (err) {
+      notify(err.message ?? String(err), 'error');
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const importOne = async (pack) => {
+    setBusy(pack.id);
+    try {
+      const result = await onImport(pack.id);
+      notify(`已导入 ${pack.id}：${result.cases} 用例 / ${result.implementations} 实现`, 'success');
+    } catch (err) {
+      notify(err.message ?? String(err), 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Drawer
+      open={open}
+      title="数据集与契约"
+      sub="契约是磁盘上的文件，平台只负责校验、导入和执行"
+      onClose={onClose}
+      width={640}
+      footer={
+        <button type="button" className="btn" onClick={rescan} disabled={scanning}>
+          <Icon name="refresh" size={16} />
+          {scanning ? '扫描中…' : '重新扫描'}
+        </button>
+      }
+    >
+      <div className="pack-panel">
+        <section className="pack-section">
+          <h4>文件放在哪</h4>
+          <p className="pack-hint">
+            在仓库根的 <code>packs/</code> 下新建一个目录，目录名就是 <code>packId</code>。
+            放好后点「重新扫描」，下面的检查会逐项核对，齐了再点「导入」。
+          </p>
+          <pre className="pack-layout">{LAYOUT}</pre>
+          <p className="pack-hint">
+            命令行等价操作：<code>POST /api/suites/import?packId=&lt;pack-id&gt;</code>。
+            同一 <code>dataset + name + version</code> 重复导入只更新结构，不会产生新套件。
+          </p>
+        </section>
+
+        <section className="pack-section">
+          <h4>当前目录下的契约包</h4>
+          {packs.length === 0 ? (
+            <p className="pack-hint">
+              没有发现任何 pack。确认 <code>packs/&lt;id&gt;/suite.yaml</code> 存在后点「重新扫描」。
+            </p>
+          ) : (
+            packs.map((pack) => (
+              <article className="pack-card" key={pack.id}>
+                <header className="pack-card-head">
+                  <div>
+                    <strong>{pack.id}</strong>
+                    <span className="pack-version mono">v{pack.version}</span>
+                  </div>
+                  <Badge tone={pack.imported ? 'green' : 'gray'}>
+                    {pack.imported ? `已导入 · #${pack.suiteId}` : '未导入'}
+                  </Badge>
+                </header>
+                <div className="pack-path mono">{pack.path}</div>
+
+                <ul className="pack-checks">
+                  {pack.checks.map((check) => (
+                    <li key={check.label}>
+                      <Badge tone={TONE[check.status] ?? 'gray'} dot>
+                        {check.label}
+                      </Badge>
+                      <span className="pack-check-detail">{check.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+
+                {pack.missingTotal > 0 && (
+                  <details className="pack-missing">
+                    <summary>
+                      还缺 {pack.missingTotal} 个文件
+                      {pack.missingTotal > pack.missing.length
+                        ? `（只列出前 ${pack.missing.length} 个）`
+                        : ''}
+                    </summary>
+                    <ul>
+                      {pack.missing.map((file) => (
+                        <li key={file} className="mono">
+                          {file}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+
+                <div className="pack-actions">
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={() => importOne(pack)}
+                    disabled={busy === pack.id}
+                  >
+                    {busy === pack.id ? '导入中…' : pack.imported ? '重新导入' : '导入'}
+                  </button>
+                </div>
+              </article>
+            ))
+          )}
+        </section>
+      </div>
+    </Drawer>
+  );
+}

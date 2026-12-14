@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Icon from './components/Icon.jsx';
+import PackPanel from './components/PackPanel.jsx';
 import { Modal, Toast } from './components/ui.jsx';
 import { usePlatform } from './data/usePlatform.js';
 import Overview from './pages/Overview.jsx';
@@ -198,6 +199,9 @@ export default function App() {
     dataset,
     trend,
     engines,
+    packs,
+    loadPacks,
+    importPack,
     selectedRun,
     setSelectedRunId,
     runRows,
@@ -214,6 +218,7 @@ export default function App() {
 
   const [active, setActive] = useState(initialPage);
   const [runModal, setRunModal] = useState(false);
+  const [packOpen, setPackOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [evaluating, setEvaluating] = useState(false);
@@ -423,7 +428,8 @@ export default function App() {
           type="button"
           className="workspace"
           aria-label={`${dataset.name}：${dataset.cases} cases · ${dataset.implementations} impls`}
-          onClick={() => notify(`当前数据集：${dataset.name}`, 'info')}
+          title="数据集与契约：文件放哪、现在差什么"
+          onClick={() => setPackOpen(true)}
         >
           <span className="workspace-icon">
             <Icon name="database" size={16} />
@@ -530,6 +536,14 @@ export default function App() {
         suites={suites}
         latestRun={runs[0]}
         busy={creating}
+      />
+      <PackPanel
+        open={packOpen}
+        onClose={() => setPackOpen(false)}
+        packs={packs}
+        onRefresh={loadPacks}
+        onImport={importPack}
+        notify={notify}
       />
       <Toast toast={toast} />
     </div>

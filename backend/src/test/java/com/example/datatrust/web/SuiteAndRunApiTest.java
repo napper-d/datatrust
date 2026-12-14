@@ -189,6 +189,28 @@ class SuiteAndRunApiTest {
     }
 
     @Test
+    void packStatusReportsWhichFilesAreStillMissing() throws Exception {
+        mvc.perform(get("/api/packs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].id").value("movie-dw"))
+                .andExpect(jsonPath("$[0].cases").value(17))
+                .andExpect(jsonPath("$[0].implementations").value(33))
+                .andExpect(jsonPath("$[0].checks[?(@.label == 'golden')].status", hasItem("OK")))
+                // 查询正文还没写，界面必须直接说清楚，而不是等运行时报 33 个 ERROR。
+                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem("MISSING")))
+                .andExpect(jsonPath("$[0].missing").isNotEmpty())
+                .andExpect(jsonPath("$[0].missingTotal").value(33));
+    }
+
+    @Test
+    void packStatusForUnknownPackReturns404() throws Exception {
+        mvc.perform(get("/api/packs/no-such-pack"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("PACK_NOT_FOUND"));
+    }
+
+    @Test
     void issuesEndpointReturnsAnArray() throws Exception {
         mvc.perform(get("/api/issues"))
                 .andExpect(status().isOk())

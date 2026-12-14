@@ -36,7 +36,6 @@ import org.springframework.stereotype.Service;
 public class CasePlanner {
 
     private static final Logger log = LoggerFactory.getLogger(CasePlanner.class);
-    private static final String DEFAULT_PACK_ID = "movie-dw";
     private static final int DEFAULT_TIMEOUT_MS = 60_000;
     private static final int DEFAULT_MAX_ROWS = 10_000;
 
@@ -114,10 +113,10 @@ public class CasePlanner {
     private Path packDir(TestSuite suite) {
         JsonNode definition = readJson(suite.getDefinition(), "套件 " + suite.getName());
         String source = definition.path("source").asText("");
-        String packId = DEFAULT_PACK_ID;
+        String packId = null;
         if (source.startsWith("packs/")) {
             String candidate = source.substring("packs/".length()).trim();
-            // 早期导入没带 packId，快照里是 "packs/null"；回落到默认 pack，别拿它去拼路径。
+            // 早期导入没带 packId，快照里是 "packs/null"；交给 PackLocator 按目录现状决定。
             if (!candidate.isEmpty() && !"null".equals(candidate)) {
                 packId = candidate;
             }
