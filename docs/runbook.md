@@ -70,7 +70,10 @@ python scripts/load_sample_pg.py --sqlite "../数据存储与管理/final/data/s
 | 数据 | 大小 | 位置 | 用途 |
 |---|---|---|---|
 | 交付包 `电影数据集.sqlite` | 2.29 GiB | 组员云盘（见 ETL 项目 `data/DOWNLOAD.md`） | 全量基线 |
-| 抽样库 `sample.sqlite` | 104 MiB | ETL 项目 `data/sample.sqlite` | golden 与验收 |
+| 抽样库 `sample.sqlite` | 104 MiB | ETL 项目 `data/sample.sqlite`；**没有 ETL 仓库的向 M1 要** | golden 与验收 |
+
+> **注意**：交付包是**全量**，不是抽样。用交付包建出来的库是 `movie_dw`（253,059 商品），
+> 不能拿去跑验收。验收只需要上面那份 104 MiB 的 `sample.sqlite`，不需要下载 2.29 GiB。
 
 抽样库校验（2026-12-10，已在本机复核一致）：
 
