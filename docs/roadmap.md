@@ -78,12 +78,16 @@ mvn -Dtest='Comparison*Test' test        # 全绿
 
 | 文件 | 内容 |
 |---|---|
-| `suite/RunOrchestrator.java` | 提交、执行、取消 |
-| `suite/RunListener.java` | `@JmsListener` 消费 |
-| `suite/RunStateMachine.java` | 状态流转与非法流转保护 |
-| `suite/ExecutorRegistry.java` | 引擎 → 执行器 |
+| `suite/RunOrchestrator.java` | 接口（已冻结）；提交、执行、取消 |
+| `suite/<实现>.java` | 你要交付的编排器实现（类名自定） |
+| `suite/RunProgress.java` | 已存在：进度 DTO |
+| `suite/RunState.java` | 已存在：状态枚举 |
+| `suite/RunListener.java` | 可选：`@JmsListener` 消费，按需新建 |
 | `suite/*Test.java` | 幂等、重试、部分失败、取消 |
 | `docs/orchestration.md` | 时序图 + 失败处理 |
+
+> 原计划的 `RunStateMachine` / `ExecutorRegistry` 不再单独建类：状态校验用
+> `IllegalRunTransitionException`，执行器查找已在 `CaseRunner` 里。见 [tasks/m3.md](tasks/m3.md) §3。
 
 **接口**（见 `contracts.md` §9.2）
 
@@ -106,7 +110,7 @@ mvn -Dtest='Run*Test' test
 - 取消后 5 秒内状态变 `CANCELLED`；
 - DLQ 有消息时 `test_run.status=FAILED`。
 
-**依赖**：M1 的 V1–V4 迁移 + 实体（`test_run` / `test_result`）、`FakeQueryExecutor`。
+**依赖**：M1 的 V1–V5 迁移 + 实体（`test_run` / `test_result`）、`FakeQueryExecutor`。
 **人日**：2.5（不含 Hive/Spark）。
 
 ---
@@ -155,7 +159,7 @@ mvn -Dtest='Lineage*Test' test
 - 有环的图不会死循环；
 - Mermaid 文本能被 `mmdc` 渲染。
 
-**依赖**：M1 的 V1–V4 迁移 + `lineage_node/edge` 实体；M1 的导入结果。
+**依赖**：M1 的 V1–V5 迁移 + `lineage_node/edge` 实体；M1 的导入结果。
 **人日**：2.5（不含 Neo4j 适配器）。
 
 ---
@@ -164,7 +168,7 @@ mvn -Dtest='Lineage*Test' test
 
 | 模块 | 内容 | 人日 |
 |---|---|---:|
-| `catalog` / `suite` | V1–V4 迁移、实体、仓储、套件导入、golden 加载 | 2.5 |
+| `catalog` / `suite` | V1–V5 迁移、实体、仓储、套件导入、golden 加载 | 2.5 |
 | `assertion` | 4 类规则的通用执行器 + 规则加载（24 条 YAML 由 M2 提供） | 2.0 |
 | `issue` | 去重、状态机、流转记录 | 1.5 |
 | `gate` | 100% 口径求值 + 原因列表 | 0.5 |
@@ -191,7 +195,7 @@ M1 前置（第 6 节）
 ```
 
 - 三人之间**没有代码依赖**，只依赖 M1 的契约、迁移、样例数据。
-- 唯一串行点是 M1 的“V1–V4 + 实体 + 端口接口”，必须在发布目录前完成。
+- 唯一串行点是 M1 的“V1–V5 + 实体 + 端口接口”，必须在发布目录前完成。
 
 ## 5. 检查点
 

@@ -31,11 +31,28 @@ npm install
 npm run dev
 ```
 
-首次启动时 Flyway 会自动执行 `V1`–`V4` 四个迁移（基线 / 验收模型 / 4 态问题 / 证据来源）。
+首次启动时 Flyway 会自动执行 `V1`–`V5` 五个迁移（基线 / 验收模型 / 4 态问题 / 证据来源 / 结果实际行）。
 
-### 2.1 目标库数据（movie_dw）
+### 2.1 目标库数据
 
 `movie_dw` 的数据**不在本仓库**。仓库只保留契约、golden 与回放数据。
+
+#### 两个库，别搞混
+
+| 库 | 内容 | 用途 | 谁建 |
+|---|---|---|---|
+| `movie_dw` | 全量（product 253,059 / review 1,916,021） | **只能展示** | 手工，见下 |
+| `movie_dw_sample` | 抽样（product 10,228 / review 63,740） | **验收运行必须连它** | 手工，见下 |
+
+19 份 golden 全部是 `20261202-sample`，从 `sample.sqlite` 生成。**golden 和被测数据必须同源**，
+否则 B01 这类计数查询会全部误报不一致。
+
+> `docker/initdb/01-databases.sql` 目前只 `CREATE DATABASE movie_dw`，
+> **没有建 `movie_dw_sample`**。首次使用要手工建一次：
+>
+> ```bash
+> docker exec datatrust-postgres psql -U datatrust -d datatrust -c "CREATE DATABASE movie_dw_sample;"
+> ```
 
 #### 数据源
 
@@ -60,14 +77,18 @@ product_genre: 25612  review: 63740
 
 #### 导入 PostgreSQL（M2 负责）
 
-当前 `docker/initdb/01-databases.sql` 只创建空库 `movie_dw`，**没有表和数据**。
-M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可重复的导入脚本，
-把 `sample.sqlite` 的 11 张表装载进 `movie_dw`，并保证：
+`movie_dw_sample` 现在**没有表和数据**。M2 的第一项任务是提供
+`packs/movie-dw/queries/postgres/` 与一个可重复的导入脚本，
+把 `sample.sqlite` 的 11 张表装载进 `movie_dw_sample`，并保证：
 
 - 建表 DDL 以交付包内的 `建表参考.sql` 为准，**不要**从 SQLite 类型直接猜 PG 类型；
 - 导入后行数与上表一致；
 - 重复执行不产生重复数据（先 `TRUNCATE` 或幂等 upsert）；
 - 导入脚本与查询实现分开，golden 不因导入方式改变。
+
+> **注意**：`packs/movie-dw/engines/postgres.yaml` 现在写的是
+> `jdbc:postgresql://localhost:5432/movie_dw`（全量库）。验收前要改成 `movie_dw_sample`，
+> 否则 33 个实现会因数据范围不同全部误报。改哪个库属于配置决定，见 `docs/share.md` §4。
 
 #### 没有目标库数据时
 
@@ -80,7 +101,7 @@ M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可�
 
 | 服务 | 地址 | 凭据 |
 |---|---|---|
-| 前端 | <http://localhost:5173> | - |
+| 前端 | <http://localhost:5173>（被占用时 Vite 自动 +1，本机是 **5174**） | - |
 | 后端 API | <http://localhost:8080/api> | - |
 | Swagger UI | <http://localhost:8080/swagger-ui.html> | - |
 | 健康检查 | <http://localhost:8080/actuator/health> | - |
@@ -95,6 +116,9 @@ M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可�
 后端起来后，按顺序跑一遍，确认组装层是通的：
 
 ```bash
+# 0) 契约包就绪检查：期望能看到 movie-dw，以及「查询实现 0/33」
+curl -s "http://localhost:8080/api/packs" | jq .
+
 # 1) 导入套件：期望 cases=17, implementations=33
 curl -s -X POST "http://localhost:8080/api/suites/import" | jq .
 

@@ -1,6 +1,6 @@
 # 分工与所有权
 
-> Owner：M1 ｜ 更新：2026-12-11 ｜ 状态：待组员认领
+> Owner：M1 ｜ 更新：2026-12-14 ｜ 状态：待组员认领
 > 路线图：[roadmap.md](roadmap.md) ｜ 任务卡：[tasks/](tasks/) ｜ 讨论稿：`../../DataTrust-项目结构与分工.md`
 > **本文为仓库内权威版本。**
 
@@ -97,12 +97,15 @@
 
 ### M1 — 平台组装、API、前端
 
+> 任务卡：[tasks/m1.md](tasks/m1.md)（含已完成 / 剩余 / 明确不做三段）
+
 **主责目录**：`suite/`（模型与导入）、`assertion/`、`issue/`、`gate/`、`report/`、`web/`、`config/`、`common/`、`catalog/` 模型、`frontend/`、`docs/`。
 
 **核心交付**
 
-- V1–V4 迁移、14 张表的实体与仓储。
+- V1–V5 迁移、14 张表的实体与仓储。
 - 套件导入（`suite.yaml` + 查询文件 + golden）。
+- 契约包就绪检查（`GET /api/packs` + 界面面板）。
 - 断言通用执行器与规则加载（24 条规则由 M2 提供）；问题台账状态机。
 - Gate 100% 口径求值；报告 SPI 与渲染。
 - REST API、DTO、错误模型、OpenAPI。
@@ -158,7 +161,7 @@
 - 幂等：同一 runId 只执行一次。
 - 部分失败：单条 `ERROR` 不拖垮整体。
 - 重试 2 次后进 DLQ。
-- `ExecutorRegistry`：按引擎取执行器。
+- 执行器查找复用 `CaseRunner` 内部的 `EngineType` 映射，不另建 `ExecutorRegistry`。
 
 **其余交付**
 

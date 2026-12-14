@@ -1,23 +1,28 @@
 # 开工说明（W1 目录发布）
 
-> 发布：2026-12-10（2026-12-11 更新）｜ tag：`w1-kickoff` ｜ 负责人：M1
+> 发布：2026-12-10 ｜ 最后更新：2026-12-14 ｜ tag：`w1-kickoff` ｜ 负责人：M1
 > 收件人：M2、M3、M4
 > 目的：让三个人**不看历史聊天记录**也能独立开工。
+>
+> **2026-12-14 变更摘要**：迁移到 V5；组装层已交付 `CasePlanner` / `CaseRunner` / `ResultRecorder`
+> （见 [share.md](share.md) §3），编排和比较的起点不再是空骨架；测试数从 1 个变成 87 个；
+> 验收数据口径改为**抽样库**，不再是空库。开工前请以本文件 + [share.md](share.md) 为准。
 
 ## 1. 现在有什么
 
 | 产出 | 位置 | 状态 |
 |---|---|---|
 | 仓库 + 首提交 + tag | `datatrust/`，`git tag w1-kickoff` | ✅ |
-| 元数据迁移 V1–V4 | `backend/src/main/resources/db/migration/` | ✅ |
+| 元数据迁移 V1–V5 | `backend/src/main/resources/db/migration/` | ✅ |
 | 14 张表实体 + Repository | `backend/src/main/java/.../{catalog,suite,assertion,issue,gate,lineage,observation,report}/` | ✅ |
 | 三个深度块端口 | `compare/ComparisonEngine.java`、`suite/RunOrchestrator.java`、`lineage/LineageService.java` | ✅ 冻结 |
-| 契约 v1.0 | [`contracts.md`](contracts.md) | ✅ 冻结 |
+| 契约 v1.1 | [`contracts.md`](contracts.md) | ✅ 冻结（v1.0 起，v1.1 仅加法） |
 | 17 条契约 / 33 个实现 | `packs/movie-dw/suite.yaml` | ✅ |
 | 真实 golden（19 个） | `packs/movie-dw/golden/` | ✅ 来自 ETL bench |
 | 测试替身 | `backend/src/test/java/.../testsupport/FakeQueryExecutor.java` | ✅ |
 | Hive/Spark 环境 | `docker/docker-compose.yml`（`--profile hive`） | ✅ 单机 Spark 3.5.1，已冒烟通过 |
-| 任务卡 | [`tasks/m2.md`](tasks/m2.md)、[`tasks/m3.md`](tasks/m3.md)、[`tasks/m4.md`](tasks/m4.md) | ✅ |
+| 任务卡 | [`tasks/m1.md`](tasks/m1.md)、[`tasks/m2.md`](tasks/m2.md)、[`tasks/m3.md`](tasks/m3.md)、[`tasks/m4.md`](tasks/m4.md) | ✅ |
+| 单用例执行链 | `suite/CasePlanner`、`CaseRunner`、`ResultRecorder`（见 [share.md](share.md) §3.3） | ✅ 已交付 |
 | 运行手册 | [`runbook.md`](runbook.md) | ✅ |
 | CI | `.github/workflows/ci.yml` | ✅ 本地等价命令通过 |
 
@@ -40,13 +45,27 @@ cd frontend && npm install && npm run dev
 验收：
 
 ```bash
-mvn -B -f backend/pom.xml test          # 期望：BUILD SUCCESS，1 个上下文测试通过
+mvn -B -f backend/pom.xml test          # 期望：BUILD SUCCESS，87 tests / 0 failures（需 Docker）
 cd frontend && npm ci && npm run build   # 期望：built in ...
 curl http://localhost:8080/actuator/health
+curl http://localhost:8080/api/packs     # 期望：能看到 movie-dw，以及还缺哪些文件
 ```
 
-目标库 `movie_dw` 当前是**空库**，数据导入归 M2（见 [`runbook.md`](runbook.md) §2.1）。
-没有数据也能开发：比较引擎和编排都可以先用 golden + `FakeQueryExecutor` 跑通，不需要先导入数据。
+**测试数会继续涨**，以 `mvn test` 的输出为准；上面是 2026-12-14 的基线，不是上限。
+
+### 数据从哪来
+
+| 库 | 内容 | 用途 |
+|---|---|---|
+| `movie_dw` | 全量（product 253,059 / review 1,916,021） | **只能展示**，不要拿来跑验收 |
+| `movie_dw_sample` | 抽样（product 10,228 / review 63,740） | **验收运行必须连它** |
+
+原因：19 份 golden 全部是 `20261202-sample`，从 `sample.sqlite` 生成。golden 和数据必须同源，
+否则计数类查询（B01 的 `entity_count` 等）会全部误报不一致。
+
+建库与装载见 [`runbook.md`](runbook.md) §2.1。**没有数据也能开发**：比较引擎和编排都可以先用
+golden + `FakeQueryExecutor` 跑通，不需要等数据。查询文件缺失时运行会把该实现记成 `ERROR`，
+不会伪造 PASS——所以缺文件不会被误认为通过。
 
 ## 3. 分支与提交
 
@@ -68,23 +87,26 @@ main                     保护分支，始终可构建
 1. 读 [`tasks/m2.md`](tasks/m2.md) 与 `ComparisonEngine`。
 2. 先写比较引擎单测（NULL、`-0.0`、浮点容差、行序、重复行），再写实现。
 3. 用 `golden/B01.json` + `FakeQueryExecutor` 构造的“三份相同结果”跑通“三引擎一致”路径。
-4. 再做 `movie_dw` 导入脚本与 B01/B02 的 PG 查询。
+4. 再做 `movie_dw_sample` 的装载脚本与 B01/B02 的 PG 查询。
 
 **第一周交付**：`ComparisonEngine` 实现 + 25 个单测绿 + B01 在 PG 上返回 120 行。
 
 ### M3
 
 1. 读 [`tasks/m3.md`](tasks/m3.md) 与 `RunOrchestrator`。
-2. 先用 `FakeQueryExecutor` 把状态机跑通：`PENDING → RUNNING → SUCCESS/FAILED/CANCELLED`。
-3. 补幂等、部分失败、取消、死信、进度五个场景的测试。
-4. 再做 `recorded/` 回放执行器与 Hive 查询文件。
+2. **不要自己执行查询**：单用例的「组装 → 执行 → 对齐 → 比较 → 落库」已由 `CaseRunner` 交付，
+   你只写遍历、并发/重试、进度和收尾（见 [share.md](share.md) §3.3）。
+3. 先用 `FakeQueryExecutor` 把状态机跑通：`PENDING → RUNNING → SUCCESS/FAILED/CANCELLED`。
+4. 补幂等、部分失败、取消、死信、进度五个场景的测试。
+5. 再做 `recorded/` 回放执行器与 Hive 查询文件。
 
 **第一周交付**：编排能在 Fake 上跑完一次 17 条用例的运行，进度单调递增，取消 5 秒内生效。
 
 ### M4
 
-1. 读 [`tasks/m4.md`](tasks/m4.md) 与 `LineageService`。
-2. 先定图模型：`CONTRACT / IMPL / RUN / DIFF / FINDING / GATE / TABLE` 七类节点。
+1. 读 [`tasks/m4.md`](tasks/m4.md) 与 `LineageService`（接口已存在，你交付实现）。
+2. 先定图模型：`CONTRACT / IMPL / RUN / DIFF / FINDING / GATE / TABLE` 七类节点；
+   `lineage_node` / `lineage_edge` 两张表已经在 V1 里建好。
 3. 用内存图实现 `coverage()` 与 `impact()`，再换 Neo4j。
 4. 覆盖矩阵先覆盖 B01/B02/B05/B09，再扩到全部。
 

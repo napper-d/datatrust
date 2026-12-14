@@ -1,6 +1,6 @@
 # 共享说明 · 仓库现状与接入点
 
-> Owner：M1 ｜ 最后更新：2026-12-14 ｜ 对应 `main` @ `30bf253`
+> Owner：M1 ｜ 最后更新：2026-12-14 ｜ 对应 `main` @ `9f5a710`
 > 这篇只回答一件事：**现在仓库里什么已经能用、怎么接、什么还是空的**。
 > 任务分配看 [tasks/](tasks/)，接口定义看 [contracts.md](contracts.md)，跑起来看 [runbook.md](runbook.md)。
 
@@ -125,12 +125,13 @@ String toMermaid(long suiteId);
 
 ## 4. 数据库现状
 
-- Flyway V1–V4 已应用，14 张表。
+- Flyway V1–V5 已应用，14 张表（V5 只给 `test_result` 加了 `actual` 列）。
 - `engine_profile` 在启动时从 `packs/*/engines/*.yaml` 幂等 upsert（`postgres` / `hive` / `neo4j`），
   不需要再手工插行；密码只存 `${ENV}` 占位符，明文不入库。`GET /api/engines` 可核对。
 - 目标库：验收运行必须连**抽样库** `movie_dw_sample`（与 golden 的 `20261202-sample` 对齐）。
   本机 `movie_dw` 是全量数据，只能用于展示，不能用来跑验收，否则 33 个实现会因数据范围不同全部误报。
-- `test_suite=1`、`query_case=17`；运行 / 结果 / 问题 / Gate 表为空。
+- `test_suite=1`、`query_case=17`、`engine_profile=3` 是导入后的正常基线。
+  运行 / 结果 / 问题 / Gate 表在空库上应为空；本地若跑过演示种子，按下面的顺序清理。
 - 表之间没有级联删除。手工清理顺序：
   `issue_event → issue → gate_result → assertion_result → test_result → test_run`。
 

@@ -24,7 +24,7 @@
 | [kickoff.md](kickoff.md) | 开工说明：现状、首次运行、分支、各自第一件事、节奏 | M1 |
 | [share.md](share.md) | 仓库现状、已就绪接口、三个深度块的接入点、已知坑 | M1 |
 | [../packs/README.md](../packs/README.md) | 契约包目录结构与新增 pack 的步骤 | M1 |
-| [tasks/](tasks/) | M2/M3/M4 任务卡（目标、接口、验收、DoD） | 全员 |
+| [tasks/](tasks/) | M1/M2/M3/M4 任务卡（目标、接口、验收、DoD） | 全员 |
 | [contracts.md](contracts.md) | SPI、YAML schema、API、错误模型、冻结流程 | M1 |
 | [workflow.md](workflow.md) | 分支、PR、会议、DoD、提交规范 | M1 |
 | [testing.md](testing.md) | 测试金字塔、Testcontainers、交叉验证、CI | M2 |
