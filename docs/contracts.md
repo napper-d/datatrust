@@ -502,3 +502,30 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
 
 后端尚未提供的字段一律降级显示（`—` 或空态），不在前端伪造数据。
 
+### 9.7 断言层口径（M2 规则，M1 执行器）
+
+断言回答的是「这份数据本身可不可信」，与「三个引擎算得对不对」是两条独立的证据线。
+因此**断言只对规范库跑一次**（PostgreSQL 上的 `movie_dw_sample`），不对每个引擎各跑一遍。
+
+由此定下三条边界，写在这里是为了避免实现时反复：
+
+1. **`assertion_result` 没有 `engine` 列，v1 也不加。** 一条规则的结果属于「这次运行的数据」，
+   不属于某个引擎；加 `engine` 只会让 24 条变成 72 条，而其中 48 条在回答同一个问题。
+2. **状态只有 5 个词**：`PENDING / PASS / FAIL / ERROR / SKIPPED`（数据库 `CHECK` 已约束）。
+   不引入 `INFO`、`WARN` 之类的新词；需要「跑不了」就写 `SKIPPED` 并说明原因，需要「跑挂了」就写 `ERROR`。
+3. **v1 不加 `ROW_COUNT` 规则类型。** 行数差异已经由一致性层（golden 的 `rowCount`）覆盖，
+   再加一条断言是重复证据。规则类型保持 §5 的 4 种。
+
+写入方（M2）约定：
+
+- `rule_id` 用 `rules.yaml` 里的 `id`，`rule_type` 用 §5 的类型名，`target` 用 `table` 或 `table.column`。
+- `actual_value` 存观测值（例如空值率 `{"rate": 0.0123}`），`evidence` 存可复核的最小证据
+  （例如 `{"sampleSize": 10228, "violations": 3, "query": "..."}`）。
+- 每条规则一次运行只写一行；重跑同一规则覆盖同一行，不追加历史。
+- 断言在抽样库上执行时，`evidence` 里必须带 `"scope": "sample"`，前端与报告据此标注 smoke。
+
+对 Gate 的影响：`CRITICAL` 规则的 `FAIL` 直接 `BLOCK`；其余 `FAIL` 只降级为 `WARN` 理由，不阻断。
+`SKIPPED` / `ERROR` 的断言不参与判定（Gate 只看 `FAIL`），也不冒充通过——它们只出现在证据页。
+断言层暂不自动建单：`assertion_result` 没有 `engine`，硬映射到 `dedup_key` 会猜错归属，
+等这条线稳定后复用同一套 `IssueReconciler`。
+
