@@ -209,7 +209,8 @@ M1 前置（第 6 节）
 
 ## 6. 发布目录前必须完成（M1 前置，不列入路线图）
 
-> 2026-12-11 更新：1–10、12 已完成；11 的环境（单机 Spark 3.5.1）已验证，`sample.sqlite → movie_dw` 导入脚本归 M2。
+> 2026-12-14 更新：1–12 全部完成。`sample.sqlite → movie_dw_sample` 的装载脚本（`scripts/load_sample_pg.py`）
+> 已交付并用 golden 反验；`movie_dw` 全量库只作展示。
 
 | # | 事项 | 产出 | 阻塞谁 | 状态 |
 |---|---|---|---|---|
@@ -223,10 +224,10 @@ M1 前置（第 6 节）
 | 8 | `FakeQueryExecutor` | 测试替身 | M3 | ✅ |
 | 9 | 任务卡 `docs/tasks/m2.md`、`m3.md`、`m4.md` | 文档 | 全员 | ✅ |
 | 10 | CI 绿：`mvn test` + `npm run build` | `.github/workflows/ci.yml` | 全员 | ✅ 本地通过 |
-| 11 | 环境说明 + `movie_dw` 种子数据 | `runbook.md`、`docker/` | 全员 | 🚧 单机 Spark 已验证；导入脚本归 M2 |
+| 11 | 环境说明 + `movie_dw_sample` 装载 | `runbook.md`、`docker/`、`scripts/load_sample_pg.py` | 全员 | ✅ 已装并反验 |
 | 12 | 开工说明：分支、站会、验收命令 | [`kickoff.md`](kickoff.md) | 全员 | ✅ |
 
-> 剩余唯一硬依赖：M2 的 `sample.sqlite → movie_dw` 导入脚本。它不影响 M3/M4 用 `FakeQueryExecutor` 开工；Hive 环境已就绪。
+> 阻塞已解除：`movie_dw_sample` 已装好，B01/B02/B08/B11 与 golden 逐行一致。M3/M4 也可继续用 `FakeQueryExecutor` 开工；Hive 环境已就绪。
 
 ## 7. 未决问题
 

@@ -4,10 +4,11 @@
 
 ## 连接
 
-- 目标库：`movie_dw`（只读）
+- 目标库：`movie_dw_sample`（只读，抽样库；全量 `movie_dw` 只作展示）
 - 元数据库：`datatrust`（可写，Flyway 管理）
 - 驱动：`org.postgresql:postgresql`
-- 连接串示例：`jdbc:postgresql://localhost:5432/movie_dw`
+- 连接串示例：`jdbc:postgresql://localhost:5432/movie_dw_sample`
+- 建库：`python scripts/load_sample_pg.py --sqlite <sample.sqlite>`（见 `runbook.md` §2.1）
 
 ## 查询范围（11 条）
 

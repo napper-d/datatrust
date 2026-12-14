@@ -6,6 +6,19 @@
 |---|---|---|---|
 | `import_golden.py` | 把 ETL bench golden 转成 DataTrust 契约格式 | `bench/catalog/golden/` | `packs/movie-dw/golden/` |
 | `validate_pack.py` | 校验套件/golden/fixture 结构一致 | `packs/movie-dw/` | 退出码 + 摘要 |
+| `load_sample_pg.py` | 把 `sample.sqlite` 装进 PostgreSQL 的 `movie_dw_sample` | `sample.sqlite` | 可跑验收的 PG 库 |
+| `sql/movie_dw_sample_schema.sql` | `movie_dw_sample` 的建表 DDL（13 张表 + 索引 + 外键） | — | 被 `load_sample_pg.py` 使用 |
+
+## load_sample_pg.py
+
+```bash
+python scripts/load_sample_pg.py --sqlite "../数据存储与管理/final/data/sample.sqlite"
+```
+
+- 建库 → 建表 → 装载 10 张基础表 → 重算 3 张派生表（B02/B08/B11 要用）。
+- **库名守卫**：拒绝重建不以 `_sample` 结尾的库，防止误删全量 `movie_dw`。
+- 装完会逐表对比 SQLite 与 PG 的行数，不一致返回非零退出码。
+- 已用 golden 反验：B01（基础表）、B02/B08/B11（三张派生表）逐行一致。
 
 ## import_golden.py
 

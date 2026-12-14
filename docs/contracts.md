@@ -126,14 +126,17 @@ engine:
   type: POSTGRES          # POSTGRES | HIVE | NEO4J
   language: SQL           # SQL | CYPHER
   dialect: postgres
-  dataset: movie_dw
-  url: jdbc:postgresql://localhost:5432/movie_dw
+  dataset: movie_dw_sample
+  url: jdbc:postgresql://localhost:5432/movie_dw_sample
   username: datatrust
   password: ${POSTGRES_PASSWORD}
   readOnly: true
   timeoutMs: 60000
   maxRows: 10000
 ```
+
+> 示例里的库名是 `movie_dw_sample`（验收用的抽样库），不是全量 `movie_dw`。
+> 原因见 `runbook.md` §2.1：golden 来自 `sample.sqlite`，两边必须同源。
 
 Neo4j 用 `uri: bolt://localhost:7687`，无 `dialect`。
 

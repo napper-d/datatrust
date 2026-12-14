@@ -130,6 +130,8 @@ String toMermaid(long suiteId);
   不需要再手工插行；密码只存 `${ENV}` 占位符，明文不入库。`GET /api/engines` 可核对。
 - 目标库：验收运行必须连**抽样库** `movie_dw_sample`（与 golden 的 `20261202-sample` 对齐）。
   本机 `movie_dw` 是全量数据，只能用于展示，不能用来跑验收，否则 33 个实现会因数据范围不同全部误报。
+  `movie_dw_sample` 用 `python scripts/load_sample_pg.py --sqlite <sample.sqlite>` 一条命令建好；
+  `packs/movie-dw/engines/postgres.yaml` 已指向它。
 - `test_suite=1`、`query_case=17`、`engine_profile=3` 是导入后的正常基线。
   运行 / 结果 / 问题 / Gate 表在空库上应为空；本地若跑过演示种子，按下面的顺序清理。
 - 表之间没有级联删除。手工清理顺序：

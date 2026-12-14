@@ -39,29 +39,40 @@ npm run dev
 
 #### 两个库，别搞混
 
-| 库 | 内容 | 用途 | 谁建 |
+| 库 | 内容 | 用途 | 怎么来 |
 |---|---|---|---|
-| `movie_dw` | 全量（product 253,059 / review 1,916,021） | **只能展示** | 手工，见下 |
-| `movie_dw_sample` | 抽样（product 10,228 / review 63,740） | **验收运行必须连它** | 手工，见下 |
+| `movie_dw` | 全量（product 253,059 / review 1,916,021） | **只能展示** | 从交付包装载，手工 |
+| `movie_dw_sample` | 抽样（product 10,228 / review 63,740） | **验收运行必须连它** | `scripts/load_sample_pg.py` |
 
 19 份 golden 全部是 `20261202-sample`，从 `sample.sqlite` 生成。**golden 和被测数据必须同源**，
 否则 B01 这类计数查询会全部误报不一致。
 
-> `docker/initdb/01-databases.sql` 目前只 `CREATE DATABASE movie_dw`，
-> **没有建 `movie_dw_sample`**。首次使用要手工建一次：
->
-> ```bash
-> docker exec datatrust-postgres psql -U datatrust -d datatrust -c "CREATE DATABASE movie_dw_sample;"
-> ```
+`packs/movie-dw/engines/postgres.yaml` 指向的是 `movie_dw_sample`，不是全量库。
+
+#### 建 `movie_dw_sample`（一条命令）
+
+```bash
+python scripts/load_sample_pg.py --sqlite "../数据存储与管理/final/data/sample.sqlite"
+```
+
+脚本会：建库 → 按 `scripts/sql/movie_dw_sample_schema.sql` 建 13 张表 → 装载 10 张基础表 →
+重算 3 张派生表（`entity_review_score` / `movie_review_year` / `genre_entity_count`）→ 逐表核对行数。
+
+- **库名守卫**：拒绝重建不以 `_sample` 结尾的库，防止误删全量 `movie_dw`。
+- 重复执行会重建整库，不会产生重复数据。
+- 已用 golden 反验：B01（基础表）、B02/B08/B11（三张派生表）逐行一致。
+
+> `docker/initdb/01-databases.sql` 只建 `movie_dw`。`movie_dw_sample` 由上面的脚本创建，
+> 所以新环境第一次跑之前必须先执行它。
 
 #### 数据源
 
 | 数据 | 大小 | 位置 | 用途 |
 |---|---|---|---|
 | 交付包 `电影数据集.sqlite` | 2.29 GiB | 组员云盘（见 ETL 项目 `data/DOWNLOAD.md`） | 全量基线 |
-| 抽样库 `sample.sqlite` | 104 MiB | ETL 项目 `data/sample.sqlite` | golden 与本地开发 |
+| 抽样库 `sample.sqlite` | 104 MiB | ETL 项目 `data/sample.sqlite` | golden 与验收 |
 
-抽样库校验（2026-12-10）：
+抽样库校验（2026-12-10，已在本机复核一致）：
 
 ```text
 sha256=4dcd2c245bab1fa2bfdf2ec40ce48a521dea364d7caa5d19d2f24a5d25c07f19
@@ -73,22 +84,13 @@ product_genre: 25612  review: 63740
 ```
 
 > 不要提交 `sample.sqlite`；它已在 `.gitignore` 中按 `*.sqlite` 忽略。
-> 需要重建时用 ETL 项目的 `python scripts/make_sample.py`，不要手改抽样库。
+> **不要各自重新抽样**：`make_sample.py` 的结果依赖源库内容，源库一变，同样的 seed 也会抽出不同的行。
+> 统一用上面那份 `sample.sqlite`（sha256 对得上就是同一份）。
 
-#### 导入 PostgreSQL（M2 负责）
+#### 全量 `movie_dw`（只用于展示）
 
-`movie_dw_sample` 现在**没有表和数据**。M2 的第一项任务是提供
-`packs/movie-dw/queries/postgres/` 与一个可重复的导入脚本，
-把 `sample.sqlite` 的 11 张表装载进 `movie_dw_sample`，并保证：
-
-- 建表 DDL 以交付包内的 `建表参考.sql` 为准，**不要**从 SQLite 类型直接猜 PG 类型；
-- 导入后行数与上表一致；
-- 重复执行不产生重复数据（先 `TRUNCATE` 或幂等 upsert）；
-- 导入脚本与查询实现分开，golden 不因导入方式改变。
-
-> **注意**：`packs/movie-dw/engines/postgres.yaml` 现在写的是
-> `jdbc:postgresql://localhost:5432/movie_dw`（全量库）。验收前要改成 `movie_dw_sample`，
-> 否则 33 个实现会因数据范围不同全部误报。改哪个库属于配置决定，见 `docs/share.md` §4。
+从交付包装载，不在本项目脚本里。它比 `movie_dw_sample` 多出的是数据量，不是结构——
+表结构完全一致，所以同一份 SQL 两边都能跑。但**不要拿它跑验收**：golden 是抽样口径。
 
 #### 没有目标库数据时
 

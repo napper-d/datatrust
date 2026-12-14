@@ -63,7 +63,15 @@ curl http://localhost:8080/api/packs     # 期望：能看到 movie-dw，以及�
 原因：19 份 golden 全部是 `20261202-sample`，从 `sample.sqlite` 生成。golden 和数据必须同源，
 否则计数类查询（B01 的 `entity_count` 等）会全部误报不一致。
 
-建库与装载见 [`runbook.md`](runbook.md) §2.1。**没有数据也能开发**：比较引擎和编排都可以先用
+`movie_dw_sample` 已经有人建好了装载脚本，一条命令（见 [`runbook.md`](runbook.md) §2.1）：
+
+```bash
+python scripts/load_sample_pg.py --sqlite "../数据存储与管理/final/data/sample.sqlite"
+```
+
+脚本会建库、建表、装 10 张基础表、重算 3 张派生表（B02/B08/B11 要用），并逐表核对行数。
+
+**没有数据也能开发**：比较引擎和编排都可以先用
 golden + `FakeQueryExecutor` 跑通，不需要等数据。查询文件缺失时运行会把该实现记成 `ERROR`，
 不会伪造 PASS——所以缺文件不会被误认为通过。
 
@@ -87,7 +95,8 @@ main                     保护分支，始终可构建
 1. 读 [`tasks/m2.md`](tasks/m2.md) 与 `ComparisonEngine`。
 2. 先写比较引擎单测（NULL、`-0.0`、浮点容差、行序、重复行），再写实现。
 3. 用 `golden/B01.json` + `FakeQueryExecutor` 构造的“三份相同结果”跑通“三引擎一致”路径。
-4. 再做 `movie_dw_sample` 的装载脚本与 B01/B02 的 PG 查询。
+4. `movie_dw_sample` 已装好（`scripts/load_sample_pg.py`，B01/B02/B08/B11 已与 golden 逐行对上），
+   直接写 B01/B02 的 PG 查询。
 
 **第一周交付**：`ComparisonEngine` 实现 + 25 个单测绿 + B01 在 PG 上返回 120 行。
 
