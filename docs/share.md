@@ -23,7 +23,7 @@
 | GET | `/api/runs` | 最近运行（含 `gate / passed / failed / error / engines` 汇总） |
 | GET | `/api/runs/{id}` | 摘要 + 进度 + 各状态计数 |
 | GET | `/api/runs/{id}/results` | 逐条结果 |
-| GET | `/api/runs/{id}/diff` | 有 `test_result.diff` 的结果，比较层未写入时为空数组 |
+| GET | `/api/runs/{id}/diff` | 按用例聚合的跨引擎差异视图（golden 与各引擎并排）；无差异时为空数组 |
 | GET | `/api/runs/{id}/assertions` | 可靠性断言结果 |
 | POST | `/api/runs/{id}/cancel` | 取消运行 |
 | GET | `/api/issues` | 问题列表，可按 status / caseId / engine 过滤 |
@@ -59,14 +59,19 @@ Gate 据此判定，`SYNTHETIC` 不得进入验收运行。旧的四参数构造
 ComparisonOutcome compare(ComparisonInput input);
 ```
 
-纯函数，不碰数据库。`ComparisonOutcome.diff` 由编排层序列化进 `test_result.diff`，
-前端差异页直接读，不认别的来源。JSON 形状见 `docs/contracts.md` §9.1：
+纯函数，不碰数据库。`ComparisonOutcome.diff` 由 `ResultRecorder` 序列化进 `test_result.diff`，
+形状见 `docs/contracts.md` §9.1（`missing / extra / mismatched / expectedRows / actualRows`）。
 
-```json
-{ "summary": {}, "rows": [], "rules": [], "impls": {}, "keyword": "", "goldenVersion": "" }
-```
+相等判断请用 `compare/ValueEquality`，不要自己写一套：差异页也用同一份规则判定哪一格不同，
+两边不一致会出现「Gate 说 PASS、差异页说 MISMATCH」。规则是 `null` 只等于 `null`、
+数值按 `|a-b| <= tolerance * max(1,|a|,|b|)`、其余按 `trim + lowercase`。
 
-缺字段时前端降级显示（`—` 或空态），不会崩，也不会补假数据。
+### 3.2.1 差异视图（`suite/CaseDiffComposer`）
+
+`GET /api/runs/{id}/diff` 不读 `test_result.diff`，而是读每个引擎的 `test_result.actual`
+（按契约列顺序对齐后的实际行），按 `suite.yaml` 的 `key` 列把行对齐，与 golden 并排输出。
+`ERROR` / `SKIPPED` 的引擎会列进 `unavailable`，不参与判定。
+形状见 `docs/contracts.md` §9.1.1；`key` 字段见 §3。
 
 ### 3.3 编排（`suite/RunOrchestrator`）
 
@@ -131,7 +136,7 @@ String toMermaid(long suiteId);
 
 | 命令 | 结果 |
 |---|---|
-| `mvn -o -B -f backend/pom.xml test` | 65 tests, 0 failures |
+| `mvn -o -B -f backend/pom.xml test` | 80 tests, 0 failures |
 | `cd frontend && npm run build` | 43 modules，built |
 | `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12） |
 
@@ -142,6 +147,10 @@ String toMermaid(long suiteId);
 
 **未验证**：真实三引擎执行、比较层输出、24 项断言、血缘图、报告 / 证据包导出。
 
+`GET /api/runs/{id}/diff` 的组装有端到端测试（`SuiteAndRunApiTest.diffViewPutsGoldenAndEngineRowsSideBySide`）：
+用真实 `golden/B01.json` 造两条结果，改一行的 `entity_count`，断言差异页只报这一行 `MISMATCH`、
+另一引擎仍显示原值。真实三引擎跑起来后这条路径不需要改。
+
 ## 6. 已知坑
 
 - PowerShell 控制台中文乱码，文件本身是 UTF-8，正常。
@@ -151,6 +160,9 @@ String toMermaid(long suiteId);
 - 重复导入 `suite.yaml` 不会删除已移除的用例（有历史结果时外键会挡住）。
 - `mvn test` 需要 Docker（Testcontainers），首次拉镜像较慢。
 - 没有 Gate 结论时前端不请求 `/api/gates/{runId}`，避免控制台 404。
+- 差异视图依赖 `query_case.definition.key`；老快照没有这个字段时要重新导入 `suite.yaml`。
+- `POST /api/suites/import` 不带 `packId` 时，早期版本会把 `packs/null` 写进套件快照，
+  导致差异视图找不到 pack；现已按解析后的目录名回填，旧数据重新导入即可。
 
 ## 7. 约定
 

@@ -128,7 +128,7 @@ public class CaseRunner {
                     "比较失败：" + ex.getClass().getSimpleName() + ": " + ex.getMessage());
         }
 
-        TestResult saved = recorder.recordOutcome(run.getId(), plan, result, outcome);
+        TestResult saved = recorder.recordOutcome(run.getId(), plan, result, actual, outcome);
         return new CaseOutcome(
                 plan.caseId(),
                 normalizedEngine,

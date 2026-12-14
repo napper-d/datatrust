@@ -11,6 +11,13 @@
 - 差异输出：缺失行、多余行、字段级不一致、行数不一致。
 - 与 golden 比较，产出 `PASS` / `FAIL` 与可读 diff。
 
+## 已交付的地基（M1，可以直接用）
+
+- [`ValueEquality`](ValueEquality.java)：取值相等与行 key 的唯一规则（`null`、数值容差、`trim + lowercase`）。
+  比较引擎和差异视图都调用它，**不要另写一套**，否则会出现「Gate 说 PASS、差异页说 MISMATCH」。
+- `ComparisonEngine` / `ComparisonInput` / `ComparisonOutcome` / `Diff` 四个类型已冻结，见契约 §9.1。
+  目前没有 Spring Bean，`CaseRunner` 找不到实现时把结果记成 `ERROR`（不伪造 PASS）。
+
 ## 算法要点
 
 ```text

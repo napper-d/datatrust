@@ -22,6 +22,7 @@ suite:
       owners: [M2, M3, M4]
       params: { year_from: 1900, year_to: 2030 }
       output: [year, entity_count]
+      key: [year]
       golden: golden/B01.json
       implementations:
         - { engine: postgres, language: SQL,    file: queries/postgres/B01.sql }
@@ -35,6 +36,7 @@ suite:
       owners: [M2, M3, M4]
       params: { year_from: 1900, year_to: 2030 }
       output: [year, review_count, avg_rating]
+      key: [year]
       golden: golden/B02.json
       implementations:
         - { engine: postgres, language: SQL,    file: queries/postgres/B02.sql }
@@ -48,6 +50,7 @@ suite:
       owners: [M3]
       params: { year: 2010, granularity: month }
       output: [period, review_count]
+      key: [period]
       golden: golden/B03.json
       goldenVariants:
         quarter: golden/B03.quarter.json
@@ -61,6 +64,7 @@ suite:
       owners: [M3]
       params: { year_from: 1900, year_to: 2030 }
       output: [weekday, review_count]
+      key: [weekday]
       golden: golden/B04.json
       implementations:
         - { engine: hive,     language: SQL, file: queries/hive/B04.sql }
@@ -72,6 +76,7 @@ suite:
       owners: [M2, M3, M4]
       params: { keyword: Harry, limit: 20 }
       output: [entity_id, display_title, year, version_count, product_count, review_count]
+      key: [entity_id]
       golden: golden/B05.json
       implementations:
         - { engine: postgres, language: SQL,    file: queries/postgres/B05.sql }
@@ -85,6 +90,7 @@ suite:
       owners: [M2, M3, M4]
       params: { person_name: Alfred Hitchcock, strict: true }
       output: [person_id, name, directed_count]
+      key: [person_id]
       golden: golden/B06.json
       implementations:
         - { engine: postgres, language: SQL,    file: queries/postgres/B06.sql }
@@ -98,6 +104,7 @@ suite:
       owners: [M2, M3, M4]
       params: { person_name: Charles King, strict: true }
       output: [person_id, name, acted_count, lead_count]
+      key: [person_id]
       golden: golden/B07.json
       implementations:
         - { engine: postgres, language: SQL,    file: queries/postgres/B07.sql }
@@ -111,6 +118,7 @@ suite:
       owners: [M2, M3, M4]
       params: { strict: true }
       output: [genre_id, name_zh, entity_count]
+      key: [genre_id]
       golden: golden/B08.json
       implementations:
         - { engine: postgres, language: SQL,    file: queries/postgres/B08.sql }
@@ -124,6 +132,7 @@ suite:
       owners: [M2, M3, M4]
       params: { min_collaborations: 2, top_n: 20, strict: true }
       output: [person1_id, person1_name, person2_id, person2_name, collaboration_count]
+      key: [person1_id, person2_id]
       golden: golden/B09.json
       implementations:
         - { engine: postgres, language: SQL,    file: queries/postgres/B09.sql }
@@ -137,6 +146,7 @@ suite:
       owners: [M4]
       params: { min_collaborations: 2, top_n: 20, strict: true }
       output: [director_id, director_name, actor_id, actor_name, collaboration_count]
+      key: [director_id, actor_id]
       golden: golden/B10.json
       implementations:
         - { engine: neo4j, language: CYPHER, file: queries/neo4j/B10.cypher }
@@ -148,6 +158,7 @@ suite:
       owners: [M2, M3, M4]
       params: { min_reviews: 5, min_rating: 4.0, top_n: 20 }
       output: [entity_id, display_title, year, review_count, avg_rating]
+      key: [entity_id]
       golden: golden/B11.json
       implementations:
         - { engine: postgres, language: SQL,    file: queries/postgres/B11.sql }
@@ -161,6 +172,7 @@ suite:
       owners: [M2]
       params: { genre_id: G_DRAMA, year_from: 1900, year_to: 2030 }
       output: [year, entity_count, review_count, avg_rating]
+      key: [year]
       golden: golden/B12.json
       implementations:
         - { engine: postgres, language: SQL, file: queries/postgres/B12.sql }
@@ -172,6 +184,7 @@ suite:
       owners: [M2]
       params: {}
       output: [v8_class, product_count, share]
+      key: [v8_class]
       golden: golden/B13.json
       implementations:
         - { engine: postgres, language: SQL, file: queries/postgres/B13.sql }
@@ -183,6 +196,7 @@ suite:
       owners: [M2]
       params: { keyword: Harry Potter }
       output: [entity_count, product_count, review_count, first_entity_id, first_title, first_year, first_version_count, first_product_count, first_review_count]
+      key: []
       golden: golden/B14.json
       goldenVariants:
         series: golden/B14.series.json
@@ -196,6 +210,7 @@ suite:
       owners: [M4]
       params: { entity_id: EB000L212HC }
       output: [entity_id, display_title, year, runtime_minutes, imdb_title_type, genres, directors, cast, review_count, avg_rating]
+      key: [entity_id]
       golden: golden/S01.json
       implementations:
         - { engine: neo4j, language: CYPHER, file: queries/neo4j/S01.cypher }
@@ -207,6 +222,7 @@ suite:
       owners: [M4]
       params: { genre_id: G_DRAMA, top_n: 20, strict: true }
       output: [person1_id, person1_name, person2_id, person2_name, entity_count, review_count]
+      key: [person1_id, person2_id]
       golden: golden/S02.json
       implementations:
         - { engine: neo4j, language: CYPHER, file: queries/neo4j/S02.cypher }
@@ -218,6 +234,7 @@ suite:
       owners: [M4]
       params: { year_from: 1900, year_to: 2030, top_n: 20 }
       output: [entity_id, display_title, review_count, positive_count, positive_ratio]
+      key: [entity_id]
       golden: golden/S03.json
       implementations:
         - { engine: neo4j, language: CYPHER, file: queries/neo4j/S03.cypher }

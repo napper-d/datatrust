@@ -97,7 +97,7 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
           <Empty
             icon="columns"
             title="还没有可比较的运行"
-            sub="运行结束后，比较层会把差异写入 test_result.diff。"
+            sub="运行结束后，差异页会按 key 把 golden 与各引擎的实际行并排展示。"
           />
         </Card>
       </div>
@@ -129,7 +129,7 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
           <Empty
             icon="columns"
             title="这次运行没有差异证据"
-            sub="比较层（M2）尚未写入差异，或本轮所有用例都通过。差异页会按 test_result.diff 的契约自动展示。"
+            sub="本轮所有用例都与 golden 一致，或各引擎都还没有结果。差异页按 GET /api/runs/{id}/diff 的契约自动展示。"
           />
         </Card>
       </div>

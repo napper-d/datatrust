@@ -10,6 +10,7 @@
   3. suite.yaml 用例数 = 17，实现数 = 33。
   4. suite.yaml 引用的 golden / fixture / 查询文件都存在。
   5. 每条用例的 implementations 与 docs/roles.md 的 33 条分配一致（数量层面）。
+  6. 每条用例都有 key，且 key 列都在 output 内、无重复（差异视图靠它对齐行）。
 
 不依赖 PyYAML：只做行级解析，够用即可。
 """
@@ -111,6 +112,22 @@ else:
         expected = {"postgres": 11, "hive": 10, "neo4j": 12}[engine]
         if count != expected:
             fail(f"suite.yaml: {engine} 实现 {count} 条，应为 {expected}")
+
+    # key 是差异视图的行标识，必须存在且是 output 的子集
+    for block in re.split(r"\n\s*- queryId:\s*", text)[1:]:
+        query_id = block.split("\n", 1)[0].strip()
+        output_match = re.search(r"output:\s*\[(.*?)\]", block)
+        key_match = re.search(r"key:\s*\[(.*?)\]", block)
+        if not key_match:
+            fail(f"suite.yaml: {query_id} 缺少 key")
+            continue
+        output = [c.strip() for c in output_match.group(1).split(",") if c.strip()] if output_match else []
+        keys = [c.strip() for c in key_match.group(1).split(",") if c.strip()]
+        if len(keys) != len(set(keys)):
+            fail(f"suite.yaml: {query_id} 的 key 有重复列: {keys}")
+        for column in keys:
+            if column not in output:
+                fail(f"suite.yaml: {query_id} 的 key 列 {column} 不在 output 中")
 
 if errors:
     print("FAILED")

@@ -94,6 +94,7 @@ suite:
       owners: [M2, M3, M4]
       params: { year_from: 1900, year_to: 2030 }
       output: [year, entity_count]
+      key: [year]
       golden: golden/B01.json
       implementations:
         - { engine: postgres, language: SQL, file: queries/postgres/B01.sql }
@@ -108,6 +109,7 @@ suite:
 | `tolerance` | 浮点相对/绝对容差，默认 `1e-6` |
 | `params` | 查询参数；必须与 golden 的 `params` 一致 |
 | `output` | 输出列顺序；必须与 golden 的 `columns` 一致 |
+| `key` | 行标识列，必须在 `output` 内；差异视图按它把不同引擎的同一行对齐。单行结果写 `key: []` |
 | `file` | 相对 pack 根目录的路径 |
 | `golden` | 相对 pack 根目录的 golden 文件；缺失时运行标记 `SKIPPED` |
 | `goldenVariants` | 同一用例的备选 golden，例如 `B03` 的 `quarter` |
@@ -302,30 +304,63 @@ public record Diff(
 - 差异保留原始值，便于前端定位。
 - 纯函数，无数据库依赖，可单测。
 
-持久化到 `test_result.diff` 的 JSON 形状（前端读侧）：
+持久化到 `test_result.diff` 的 JSON 形状（M2 写入，比较层原样给出 `Diff`）：
 
 ```json
 {
-  "summary": { "matched": 118, "missing": 4, "extra": 2, "mismatch": 7, "total": 131 },
-  "rows": [
-    {
-      "key": "EB000L213HD",
-      "title": "Harry Potter and the Chamber of Secrets",
-      "year": 2002,
-      "status": "MISMATCH",
-      "golden": { "versions": 10, "products": 41, "reviews": 15208 },
-      "postgres": { "versions": 10, "products": 41, "reviews": 15208 },
-      "hive": { "versions": 9, "products": 41, "reviews": 15208 },
-      "neo4j": { "versions": 10, "products": 41, "reviews": 15208 },
-      "note": "Hive 的 version_count 少 1。",
-      "owner": "M3",
-      "issue": "ISS-013"
-    }
-  ]
+  "missing": [{ "row": [1900, 5], "count": 1 }],
+  "extra": [{ "row": [1900, 7], "count": 1 }],
+  "mismatched": [{ "rowIndex": 12, "column": "entity_count", "expected": 5, "actual": 7 }],
+  "expectedRows": 126,
+  "actualRows": 126
 }
 ```
 
-`status` 取值 `MATCH / MISSING / EXTRA / MISMATCH`；某个引擎没有该行时对应字段为 `null`。`summary.total` 是归一化后的总行数，`rows` 只保留差异行（最多 10 行，其余由 `total` 表达）。前端 `frontend/src/data/adapters.js` 按这个形状渲染；字段缺失时降级为空态，不伪造差异。
+`test_result.actual` 保存按契约列顺序对齐后的实际行（`[[1900, 5], ...]`），`ERROR` / `SKIPPED` 时为 `null`。
+两列都不参与 Gate 判定，只用于差异页定位；证据本身仍是 `test_result` 的状态与哈希。
+
+### 9.1.1 差异视图（`GET /api/runs/{id}/diff`）
+
+差异视图是**按用例聚合**的只读组装，不落库：`CaseDiffComposer` 读同一用例的各引擎
+`test_result.actual`，按 `suite.yaml` 的 `key` 列对齐，与 golden 并排输出。
+
+```json
+[
+  {
+    "caseId": "B01",
+    "title": "年度电影数",
+    "diff": {
+      "caseId": "B01",
+      "goldenVersion": "20261202-sample",
+      "columns": ["year", "entity_count"],
+      "key": ["year"],
+      "summary": { "matched": 118, "missing": 4, "extra": 2, "mismatch": 7, "total": 131 },
+      "rows": [
+        {
+          "key": "2002",
+          "year": 2002,
+          "status": "MISMATCH",
+          "golden":   { "year": 2002, "entity_count": 1327 },
+          "postgres": { "year": 2002, "entity_count": 1327 },
+          "hive":     { "year": 2002, "entity_count": 1326 }
+        }
+      ],
+      "unavailable": { "neo4j": "neo4j 执行器尚未交付" }
+    }
+  }
+]
+```
+
+- `status` 取值 `MATCH / MISSING / EXTRA / MISMATCH`：golden 没有该行 → `EXTRA`；某引擎缺该行 → `MISSING`；
+  单元格不同 → `MISMATCH`。优先级 `EXTRA > MISSING > MISMATCH > MATCH`。
+- 缺行时对应引擎字段为 `null`。
+- `rows` 只放前 10 条非 `MATCH` 行；全 `MATCH` 的用例整条不返回（没有差异就不占页面）。
+- `unavailable` 列出 `ERROR` / `SKIPPED` 的引擎及原因；这些引擎不参与该用例的判定，
+  避免「一个引擎挂了 → 整页显示全部缺失」的误读。
+- 相等判断统一走 `compare/ValueEquality`，与比较引擎同一份规则：`null` 只等于 `null`、
+  数值按容差、其余按 `trim + lowercase`。两边规则必须一致，否则会出现
+  「Gate 说 PASS、差异页说 MISMATCH」。
+- 前端 `frontend/src/data/adapters.js` 的 `toDiffs` 按这个形状渲染；字段缺失时降级为空态，不伪造差异。
 
 ### 9.2 RunOrchestrator（M3）
 
@@ -463,7 +498,7 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
 | 发现 | `GET /api/issues`、`POST /api/issues`、`GET /api/issues/{id}/events`、`PATCH /api/issues/{id}` |
 | 覆盖 | `GET /api/suites/{id}/cases`、`/runs`、`/results`、`/issues`、`/gates/{runId}` |
 
-`RunSummary` 在基础字段外补充 `suiteName`、`gate`、`passed`、`failed`、`error`、`engines`，运行列表不需要再逐条查详情。`GET /api/runs/{id}/diff` 返回 `{resultId, caseId, engine, diff}`，其中 `diff` 的比较结果契约见 §9.1；比较层尚未写入时返回空数组，前端显示空态。
+`RunSummary` 在基础字段外补充 `suiteName`、`gate`、`passed`、`failed`、`error`、`engines`，运行列表不需要再逐条查详情。`GET /api/runs/{id}/diff` 返回 `{caseId, title, diff}`，按用例聚合，`diff` 形状见 §9.1.1；没有差异时返回空数组，前端显示空态。
 
 后端尚未提供的字段一律降级显示（`—` 或空态），不在前端伪造数据。
 

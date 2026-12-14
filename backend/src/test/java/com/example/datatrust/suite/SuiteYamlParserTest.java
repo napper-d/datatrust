@@ -44,6 +44,17 @@ class SuiteYamlParserTest {
         assertThat(b05.params()).containsEntry("keyword", "Harry");
         assertThat(b05.output()).containsExactly(
                 "entity_id", "display_title", "year", "version_count", "product_count", "review_count");
+        assertThat(b05.key()).containsExactly("entity_id");
+    }
+
+    @Test
+    void keepsCompositeKeysAndAllowsAnEmptyKeyForSingleRowCases() {
+        SuiteDefinition definition = parser.parse(Path.of("../packs/movie-dw/suite.yaml"));
+
+        assertThat(caseOf(definition, "B10").key()).containsExactly("director_id", "actor_id");
+        assertThat(caseOf(definition, "B14").key()).isEmpty();
+        assertThat(definition.cases()).allSatisfy(c ->
+                assertThat(c.key()).allSatisfy(column -> assertThat(c.output()).contains(column)));
     }
 
     @Test
@@ -56,11 +67,13 @@ class SuiteYamlParserTest {
                   cases:
                     - queryId: B01
                       output: [a]
+                      key: [a]
                       golden: golden/B01.json
                       implementations:
                         - { engine: postgres, language: SQL, file: queries/postgres/B01.sql }
                     - queryId: B01
                       output: [a]
+                      key: [a]
                       golden: golden/B01.json
                       implementations:
                         - { engine: postgres, language: SQL, file: queries/postgres/B01.sql }
@@ -91,6 +104,7 @@ class SuiteYamlParserTest {
                     assertThat(ex.getProblems())
                             .anyMatch(p -> p.contains("tier"))
                             .anyMatch(p -> p.contains("output"))
+                            .anyMatch(p -> p.contains("key"))
                             .anyMatch(p -> p.contains("golden"))
                             .anyMatch(p -> p.contains("engine"));
                 });

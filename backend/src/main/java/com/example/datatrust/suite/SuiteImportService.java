@@ -55,6 +55,9 @@ public class SuiteImportService {
     @Transactional
     public SuiteImportResult importPack(String packId) {
         Path dir = packs.packDir(packId);
+        // 用解析后的目录名回填 packId：请求里没带 packId 时入参是 null，
+        // 直接拼 "packs/" + null 会把 "packs/null" 写进快照，读侧就再也找不到 pack 了。
+        String resolvedPackId = dir.getFileName().toString();
         SuiteDefinition definition = parser.parse(dir.resolve("suite.yaml"));
         requireGolden(dir, definition);
 
@@ -62,7 +65,7 @@ public class SuiteImportService {
             Dataset created = new Dataset();
             created.setName(definition.dataset());
             created.setVersion(definition.version());
-            created.setManifest(writeJson(Map.of("source", "packs/" + packId)));
+            created.setManifest(writeJson(Map.of("source", "packs/" + resolvedPackId)));
             return datasets.save(created);
         });
 
@@ -76,7 +79,7 @@ public class SuiteImportService {
             suite.setName(definition.id());
             suite.setVersion(definition.version());
         }
-        suite.setDefinition(writeJson(suiteDefinition(packId, definition)));
+        suite.setDefinition(writeJson(suiteDefinition(resolvedPackId, definition)));
         suite = suites.save(suite);
 
         for (SuiteDefinition.CaseDef caseDef : definition.cases()) {
@@ -196,6 +199,7 @@ public class SuiteImportService {
         snapshot.put("owners", caseDef.owners());
         snapshot.put("params", caseDef.params());
         snapshot.put("output", caseDef.output());
+        snapshot.put("key", caseDef.key());
         snapshot.put("golden", caseDef.golden());
         snapshot.put("goldenVariants", caseDef.goldenVariants());
         snapshot.put("implementations", caseDef.implementations());

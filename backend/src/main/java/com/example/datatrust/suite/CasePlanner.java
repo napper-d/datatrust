@@ -87,6 +87,12 @@ public class CasePlanner {
                 request, golden, options);
     }
 
+    /** 读取用例的 golden。差异视图复用，避免它自己再解析一遍路径。 */
+    public GoldenCase golden(TestSuite suite, QueryCase queryCase) {
+        JsonNode definition = readJson(queryCase.getDefinition(), "用例 " + queryCase.getQueryId());
+        return readGolden(packDir(suite), queryCase, definition);
+    }
+
     /** 该用例声明了哪些引擎实现。 */
     public List<String> implementations(QueryCase queryCase) {
         JsonNode definition = readJson(queryCase.getDefinition(), "用例 " + queryCase.getQueryId());
@@ -110,7 +116,11 @@ public class CasePlanner {
         String source = definition.path("source").asText("");
         String packId = DEFAULT_PACK_ID;
         if (source.startsWith("packs/")) {
-            packId = source.substring("packs/".length());
+            String candidate = source.substring("packs/".length()).trim();
+            // 早期导入没带 packId，快照里是 "packs/null"；回落到默认 pack，别拿它去拼路径。
+            if (!candidate.isEmpty() && !"null".equals(candidate)) {
+                packId = candidate;
+            }
         }
         return packs.packDir(packId);
     }

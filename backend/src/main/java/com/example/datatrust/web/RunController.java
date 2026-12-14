@@ -3,8 +3,8 @@ package com.example.datatrust.web;
 import com.example.datatrust.suite.RunService;
 import com.example.datatrust.suite.TestRun;
 import com.example.datatrust.web.dto.AssertionResultView;
+import com.example.datatrust.web.dto.CaseDiff;
 import com.example.datatrust.web.dto.CreateRunRequest;
-import com.example.datatrust.web.dto.ResultDiff;
 import com.example.datatrust.web.dto.RunDetail;
 import com.example.datatrust.web.dto.RunResultView;
 import com.example.datatrust.web.dto.RunSummary;
@@ -63,9 +63,9 @@ public class RunController {
         return runs.results(id);
     }
 
-    @Operation(summary = "运行中失败结果的差异")
+    @Operation(summary = "运行的跨引擎差异视图（按用例聚合）")
     @GetMapping("/{id}/diff")
-    public List<ResultDiff> diff(@PathVariable long id) {
+    public List<CaseDiff> diff(@PathVariable long id) {
         return runs.diffs(id);
     }
 

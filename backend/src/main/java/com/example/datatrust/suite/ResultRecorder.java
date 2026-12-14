@@ -7,6 +7,7 @@ import com.example.datatrust.executor.spi.EvidenceSource;
 import com.example.datatrust.executor.spi.QueryResult;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.List;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -39,7 +40,8 @@ public class ResultRecorder {
 
     /** 记录一次可比较的执行结果：{@code PASS} 或 {@code FAIL}。 */
     @Transactional
-    public TestResult recordOutcome(long runId, CasePlan plan, QueryResult result, ComparisonOutcome outcome) {
+    public TestResult recordOutcome(
+            long runId, CasePlan plan, QueryResult result, List<List<Object>> aligned, ComparisonOutcome outcome) {
         TestResult row = row(runId, plan.queryCaseId(), plan.engine());
         row.setStatus(outcome.pass() ? "PASS" : "FAIL");
         row.setLayer(CONFORMANCE);
@@ -47,6 +49,7 @@ public class ResultRecorder {
         row.setElapsedMs(result.elapsedMs());
         row.setResultHash(outcome.resultHash());
         row.setDiff(outcome.pass() ? null : writeJson(outcome.diff()));
+        row.setActual(writeJson(aligned));
         row.setErrorMessage(null);
         row.setTruncated(result.truncated());
         row.setEvidenceSource(EvidenceSource.normalize(result.evidenceSource()));
@@ -62,6 +65,7 @@ public class ResultRecorder {
         row.setLayer(CONFORMANCE);
         row.setErrorMessage(message);
         row.setDiff(null);
+        row.setActual(null);
         row.setEvidenceSource(EvidenceSource.LIVE);
         return results.save(row);
     }
@@ -74,6 +78,7 @@ public class ResultRecorder {
         row.setLayer(CONFORMANCE);
         row.setErrorMessage(reason);
         row.setDiff(null);
+        row.setActual(null);
         row.setEvidenceSource(EvidenceSource.LIVE);
         return results.save(row);
     }

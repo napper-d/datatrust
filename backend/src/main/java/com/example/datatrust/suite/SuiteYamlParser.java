@@ -110,7 +110,7 @@ public class SuiteYamlParser {
         if (raw == null) {
             problems.add(where + " 为空");
             return new SuiteDefinition.CaseDef("?", null, "core", defaults.severity(),
-                    List.of(), Map.of(), List.of(), null, Map.of(), List.of());
+                    List.of(), Map.of(), List.of(), List.of(), null, Map.of(), List.of());
         }
 
         String queryId = raw.queryId() == null ? null : raw.queryId().trim();
@@ -135,6 +135,20 @@ public class SuiteYamlParser {
 
         if (raw.output() == null || raw.output().isEmpty()) {
             problems.add(where + " 缺少 output 列定义");
+        }
+        if (raw.key() == null) {
+            problems.add(where + " 缺少 key（行标识列；单行结果写 key: []）");
+        }
+        List<String> key = raw.key() == null ? List.of() : List.copyOf(raw.key());
+        if (!key.isEmpty() && raw.output() != null) {
+            for (String column : key) {
+                if (!raw.output().contains(column)) {
+                    problems.add(where + " 的 key 列 " + column + " 不在 output 中");
+                }
+            }
+        }
+        if (key.size() != new LinkedHashSet<>(key).size()) {
+            problems.add(where + " 的 key 有重复列：" + key);
         }
         if (raw.golden() == null || raw.golden().isBlank()) {
             problems.add(where + " 缺少 golden");
@@ -181,6 +195,7 @@ public class SuiteYamlParser {
                 raw.owners() == null ? List.of() : List.copyOf(raw.owners()),
                 params,
                 raw.output() == null ? List.of() : List.copyOf(raw.output()),
+                key,
                 raw.golden(),
                 variants,
                 List.copyOf(implementations));
@@ -257,6 +272,7 @@ public class SuiteYamlParser {
             List<String> owners,
             Map<String, Object> params,
             List<String> output,
+            List<String> key,
             String golden,
             Map<String, String> goldenVariants,
             List<RawImplementation> implementations

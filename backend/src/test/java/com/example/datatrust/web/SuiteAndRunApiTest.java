@@ -7,8 +7,19 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.example.datatrust.catalog.EngineProfile;
+import com.example.datatrust.catalog.EngineProfileRepository;
+import com.example.datatrust.suite.QueryCase;
+import com.example.datatrust.suite.QueryCaseRepository;
+import com.example.datatrust.suite.TestResult;
+import com.example.datatrust.suite.TestResultRepository;
+import com.example.datatrust.suite.TestSuiteRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -48,6 +59,18 @@ class SuiteAndRunApiTest {
 
     @Autowired
     ObjectMapper json;
+
+    @Autowired
+    TestSuiteRepository suites;
+
+    @Autowired
+    QueryCaseRepository cases;
+
+    @Autowired
+    EngineProfileRepository engines;
+
+    @Autowired
+    TestResultRepository results;
 
     @Test
     void importsPackThenCreatesAndReadsARun() throws Exception {
@@ -195,6 +218,55 @@ class SuiteAndRunApiTest {
         mvc.perform(get("/api/gates/" + runId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.decision").value("BLOCK"));
+    }
+
+    @Test
+    void diffViewPutsGoldenAndEngineRowsSideBySide() throws Exception {
+        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
+        assertThat(suites.findTopByOrderByCreatedAtDesc().orElseThrow().getDefinition())
+                .contains("packs/movie-dw");
+        long suiteId = suites.findTopByOrderByCreatedAtDesc().orElseThrow().getId();
+        QueryCase b01 = cases.findBySuiteIdAndQueryId(suiteId, "B01").orElseThrow();
+        EngineProfile postgres = engines.findByName("postgres").orElseThrow();
+        EngineProfile hive = engines.findByName("hive").orElseThrow();
+
+        MvcResult created = mvc.perform(post("/api/runs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"suiteId\":" + suiteId + "}"))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        long runId = json.readTree(created.getResponse().getContentAsString()).path("id").asLong();
+
+        JsonNode golden = json.readTree(Path.of("../packs/movie-dw/golden/B01.json").toFile());
+        List<List<Object>> rows = json.convertValue(golden.path("rows"), new TypeReference<>() { });
+        List<List<Object>> drifted = new ArrayList<>(rows);
+        List<Object> first = new ArrayList<>(drifted.get(0));
+        first.set(1, ((Number) first.get(1)).longValue() + 1);
+        drifted.set(0, first);
+
+        results.save(result(runId, b01.getId(), postgres.getId(), "FAIL", drifted));
+        results.save(result(runId, b01.getId(), hive.getId(), "PASS", rows));
+
+        mvc.perform(get("/api/runs/" + runId + "/diff"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].caseId").value("B01"))
+                .andExpect(jsonPath("$[0].diff.summary.total").value(rows.size()))
+                .andExpect(jsonPath("$[0].diff.summary.mismatch").value(1))
+                .andExpect(jsonPath("$[0].diff.rows.length()").value(1))
+                .andExpect(jsonPath("$[0].diff.rows[0].status").value("MISMATCH"))
+                .andExpect(jsonPath("$[0].diff.rows[0].postgres.year").value(((Number) first.get(0)).longValue()))
+                .andExpect(jsonPath("$[0].diff.rows[0].hive.year").value(((Number) first.get(0)).longValue()));
+    }
+
+    private TestResult result(long runId, long caseId, long engineId, String status, List<List<Object>> rows) {
+        TestResult row = new TestResult();
+        row.setRunId(runId);
+        row.setQueryCaseId(caseId);
+        row.setEngineProfileId(engineId);
+        row.setStatus(status);
+        row.setActual(json.valueToTree(rows).toString());
+        return row;
     }
 
     @Test

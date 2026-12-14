@@ -156,6 +156,7 @@ class CaseRunnerTest {
         assertThat(saved.getResultHash()).isEqualTo("hash-ok");
         assertThat(saved.getEvidenceSource()).isEqualTo("LIVE");
         assertThat(saved.getDiff()).isNull();
+        assertThat(saved.getActual()).isEqualTo("[[1900,1]]");
     }
 
     @Test

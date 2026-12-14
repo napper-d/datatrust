@@ -36,6 +36,7 @@ public record SuiteDefinition(
      *
      * @param params         查询参数，原样保存，比较层不解释
      * @param output         输出列名，顺序有意义
+     * @param key            行标识列，用于跨引擎并排定位；空表示整个结果只有一行
      * @param golden         相对 pack 目录的 golden 路径
      * @param goldenVariants 同一用例的其它 golden，例如 {@code {quarter: golden/B03.quarter.json}}
      */
@@ -47,6 +48,7 @@ public record SuiteDefinition(
             List<String> owners,
             Map<String, Object> params,
             List<String> output,
+            List<String> key,
             String golden,
             Map<String, String> goldenVariants,
             List<Implementation> implementations

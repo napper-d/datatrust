@@ -12,7 +12,7 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 /**
- * 一条用例在一个引擎上的结果。{@code diff} 保存可定位的行列差异。
+ * 一条用例在一个引擎上的结果。{@code diff} 保存可定位的行列差异，{@code actual} 保存对齐后的实际行。
  */
 @Entity
 @Table(name = "test_result")
@@ -46,6 +46,16 @@ public class TestResult {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb")
     private String diff;
+
+    /**
+     * 按契约列顺序对齐后的实际行，供差异页并排展示。
+     *
+     * <p>{@code diff} 只留差异行，无法还原未差异行；跨引擎视图需要完整行。为 {@code null}
+     * 表示没有可比较的结果（{@code ERROR} / {@code SKIPPED}）。见 V5 迁移。
+     */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    private String actual;
 
     @Column(name = "error_message")
     private String errorMessage;
@@ -91,6 +101,8 @@ public class TestResult {
     public void setResultHash(String resultHash) { this.resultHash = resultHash; }
     public String getDiff() { return diff; }
     public void setDiff(String diff) { this.diff = diff; }
+    public String getActual() { return actual; }
+    public void setActual(String actual) { this.actual = actual; }
     public String getErrorMessage() { return errorMessage; }
     public void setErrorMessage(String errorMessage) { this.errorMessage = errorMessage; }
     public Instant getCreatedAt() { return createdAt; }

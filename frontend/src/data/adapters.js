@@ -273,8 +273,8 @@ export function toGate(view, run) {
   };
 }
 
-// 差异契约：比较层把 {summary, rows[]} 写入 test_result.diff。
-// 这里对缺失字段做降级，保证比较层尚未交付时页面能显示空态而不是崩溃。
+// 差异契约：后端按用例聚合 golden 与各引擎的 actual 行，返回 {caseId, title, diff}。
+// 这里对缺失字段做降级，保证没有差异或引擎不可用时页面能显示空态而不是崩溃。
 export function toDiffs(apiDiffs, run, cases) {
   if (!apiDiffs?.length) return [];
   const byCase = new Map();

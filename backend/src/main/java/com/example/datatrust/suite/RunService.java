@@ -9,9 +9,9 @@ import com.example.datatrust.gate.GateResultRepository;
 import com.example.datatrust.web.ApiException;
 import com.example.datatrust.web.ErrorCode;
 import com.example.datatrust.web.dto.AssertionResultView;
+import com.example.datatrust.web.dto.CaseDiff;
 import com.example.datatrust.web.dto.CreateRunRequest;
 import com.example.datatrust.web.dto.ProgressView;
-import com.example.datatrust.web.dto.ResultDiff;
 import com.example.datatrust.web.dto.RunDetail;
 import com.example.datatrust.web.dto.RunResultView;
 import com.example.datatrust.web.dto.RunSummary;
@@ -52,6 +52,7 @@ public class RunService {
     private final AssertionResultRepository assertionResults;
     private final GateResultRepository gates;
     private final RunOrchestrator orchestrator;
+    private final CaseDiffComposer composer;
     private final ObjectMapper json;
 
     public RunService(
@@ -63,6 +64,7 @@ public class RunService {
             AssertionResultRepository assertionResults,
             GateResultRepository gates,
             RunOrchestrator orchestrator,
+            CaseDiffComposer composer,
             ObjectMapper json) {
         this.runs = runs;
         this.suites = suites;
@@ -72,6 +74,7 @@ public class RunService {
         this.assertionResults = assertionResults;
         this.gates = gates;
         this.orchestrator = orchestrator;
+        this.composer = composer;
         this.json = json;
     }
 
@@ -164,18 +167,8 @@ public class RunService {
     }
 
     @Transactional(readOnly = true)
-    public List<ResultDiff> diffs(long runId) {
-        TestRun run = requireRun(runId);
-        Map<Long, String> caseIds = caseIds(run.getSuiteId());
-        Map<Long, String> engineNames = engineNames();
-        return results.findByRunIdOrderByIdAsc(runId).stream()
-                .filter(row -> row.getDiff() != null && !row.getDiff().isBlank())
-                .map(row -> new ResultDiff(
-                        row.getId(),
-                        caseIds.getOrDefault(row.getQueryCaseId(), "?"),
-                        engineNames.getOrDefault(row.getEngineProfileId(), "?"),
-                        readJson(row.getDiff())))
-                .toList();
+    public List<CaseDiff> diffs(long runId) {
+        return composer.composeAll(requireRun(runId));
     }
 
     @Transactional(readOnly = true)
