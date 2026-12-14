@@ -210,7 +210,7 @@ export default function Evidence({
                         {LAYER_LABEL[item.layer]}
                       </Badge>
                     </td>
-                    <td className="muted">{TYPE_LABEL[item.type] ?? item.type}</td>
+                    <td className="muted nowrap">{TYPE_LABEL[item.type] ?? item.type}</td>
                     <td className="mono muted">{item.target}</td>
                     <td>
                       <StatusBadge status={item.severity} dot={false} />

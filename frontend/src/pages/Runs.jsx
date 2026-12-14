@@ -14,8 +14,8 @@ import { triggerLabel } from '../data/uiConfig.js';
 
 const FILTERS = [
   { value: 'ALL', label: '全部' },
-  { value: 'PASS', label: '通过' },
-  { value: 'FAIL', label: '失败' },
+  { value: 'COMPLETED', label: '已完成' },
+  { value: 'FAILED', label: '执行失败' },
   { value: 'RUNNING', label: '运行中' },
   { value: 'PENDING', label: '待执行' }
 ];
@@ -322,19 +322,19 @@ export default function Runs({
                     <td>
                       <div className="case-cell">
                         <span>
-                          {run.passed}/{run.cases}
+                          {run.completed}/{run.cases}
                         </span>
                         <Progress
-                          value={run.cases ? (run.passed / run.cases) * 100 : 0}
+                          value={run.cases ? (run.completed / run.cases) * 100 : 0}
                           tone={run.failed ? 'amber' : 'green'}
                         />
                       </div>
                     </td>
-                    <td className="mono">{run.duration}</td>
+                    <td className="mono nowrap">{run.duration}</td>
                     <td>
                       <StatusBadge status={run.gate} dot={false} />
                     </td>
-                    <td className="muted mono">{run.startedAt}</td>
+                    <td className="muted mono nowrap">{run.startedAt}</td>
                     <td className="chevron-cell">
                       <Icon name="chevronRight" size={16} />
                     </td>

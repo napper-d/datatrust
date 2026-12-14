@@ -21,12 +21,14 @@ const METRIC_LABELS = {
 };
 
 // 指标列不写死：从比较层写入的行里取并集，movie-dw 的列名变了也不会显示空白。
-function rowFields(rows) {
+// key 列（例如 year）是三库对齐用的标识，三个引擎必然相同，拿来当指标看不出差异，所以排除。
+function rowFields(rows, keyColumns = []) {
   const keys = [];
   for (const row of rows) {
     for (const source of ['golden', 'postgres', 'hive', 'neo4j']) {
       for (const key of Object.keys(row[source] ?? {})) {
-        if (key === 'id' || key === 'title' || keys.includes(key)) continue;
+        if (key === 'id' || key === 'title' || keyColumns.includes(key)) continue;
+        if (keys.includes(key)) continue;
         keys.push(key);
       }
     }
@@ -34,8 +36,23 @@ function rowFields(rows) {
   return keys;
 }
 
-function buildMetrics(rows) {
-  return rowFields(rows).map((key) => ({ value: key, label: METRIC_LABELS[key] ?? key }));
+function buildMetrics(rows, keyColumns) {
+  const fields = rowFields(rows, keyColumns);
+  return (fields.length > 0 ? fields : rowFields(rows)).map((key) => ({
+    value: key,
+    label: METRIC_LABELS[key] ?? key
+  }));
+}
+
+function keyValues(row, keyColumns) {
+  if (!keyColumns.length) return [];
+  const sources = [row.golden, row.postgres, row.hive, row.neo4j].filter(Boolean);
+  return keyColumns.map((column) => {
+    for (const source of sources) {
+      if (source[column] != null) return source[column];
+    }
+    return row[column] ?? null;
+  });
 }
 
 const number = new Intl.NumberFormat('en-US');
@@ -69,7 +86,10 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
 
   const current = diffs.find((item) => item.caseId === caseId) ?? diffs[0] ?? null;
   const counts = useMemo(() => statusCounts(current?.rows ?? []), [current]);
-  const metrics = useMemo(() => buildMetrics(current?.rows ?? []), [current]);
+  const metrics = useMemo(
+    () => buildMetrics(current?.rows ?? [], current?.keyColumns ?? []),
+    [current]
+  );
   const activeMetric = metrics.some((item) => item.value === metric)
     ? metric
     : (metrics[0]?.value ?? null);
@@ -85,9 +105,9 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
   const selected =
     (current?.rows ?? []).find((row) => row.id === selectedId) ?? rows[0] ?? null;
   const fields = useMemo(() => {
-    const keys = rowFields(selected ? [selected] : []);
+    const keys = rowFields(selected ? [selected] : [], current?.keyColumns ?? []);
     return keys.map((key) => [key, METRIC_LABELS[key] ?? key]);
-  }, [selected]);
+  }, [selected, current]);
 
   if (!run) {
     return (
@@ -255,8 +275,13 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
               <table className="table diff-table">
                 <thead>
                   <tr>
-                    <th>实体 / 片名</th>
-                    <th className="num">年份</th>
+                    <th>
+                      {current.keyColumns.length
+                        ? current.keyColumns
+                            .map((column) => METRIC_LABELS[column] ?? column)
+                            .join(' / ')
+                        : '结果'}
+                    </th>
                     <th className="num">PostgreSQL</th>
                     <th className="num">Hive</th>
                     <th className="num">Neo4j</th>
@@ -272,10 +297,14 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
                       onClick={() => setSelectedId(row.id)}
                     >
                       <td>
-                        <div className="diff-title">{row.title}</div>
-                        <span className="cell-sub mono">{row.id}</span>
+                        <div className="diff-title">
+                          {current.keyColumns.length
+                            ? keyValues(row, current.keyColumns)
+                                .map((value) => (value == null ? '—' : value))
+                                .join(' / ')
+                            : row.title ?? current.caseId}
+                        </div>
                       </td>
-                      <td className="num mono">{row.year ?? '—'}</td>
                       {['postgres', 'hive', 'neo4j'].map((engine) => {
                         const value = valueOf(row, engine, activeMetric);
                         return (
@@ -294,7 +323,7 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
                   ))}
                   {rows.length === 0 && (
                     <tr>
-                      <td colSpan={7}>
+                      <td colSpan={6}>
                         <div className="kanban-empty">当前筛选下没有差异行</div>
                       </td>
                     </tr>

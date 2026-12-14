@@ -7,6 +7,10 @@ const STATUS = {
   FAIL: { label: '失败', tone: 'red' },
   ERROR: { label: '错误', tone: 'red' },
   BLOCK: { label: '阻断', tone: 'red' },
+  // 运行自身的执行状态，和 Gate 结论分开：一次运行可以「已完成」但被 Gate 阻断。
+  COMPLETED: { label: '已完成', tone: 'green' },
+  FAILED: { label: '执行失败', tone: 'red' },
+  CANCELLED: { label: '已取消', tone: 'gray' },
   RUNNING: { label: '运行中', tone: 'blue' },
   PENDING: { label: '待执行', tone: 'gray' },
   SKIPPED: { label: '跳过', tone: 'gray' },

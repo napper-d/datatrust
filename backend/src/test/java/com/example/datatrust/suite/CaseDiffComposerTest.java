@@ -182,6 +182,7 @@ class CaseDiffComposerTest {
 
         JsonNode payload = composer().composeAll(run).get(0).diff();
 
+        assertThat(payload.path("summary").path("matched").asInt()).isEqualTo(1);
         assertThat(payload.path("summary").path("mismatch").asInt()).isEqualTo(1);
         assertThat(payload.path("rows")).hasSize(1);
         assertThat(payload.path("rows").get(0).path("key").asText()).isEqualTo("1901");

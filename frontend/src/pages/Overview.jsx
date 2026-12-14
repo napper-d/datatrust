@@ -99,8 +99,12 @@ export default function Overview({
       <div className="kpi-grid">
         <Kpi
           label="本次验收"
-          value={latest.status === 'RUNNING' ? '执行中' : `${latest.passed}/${latest.cases}`}
-          sub={`${latest.id} · ${triggerLabel(latest.trigger)}`}
+          value={
+            latest.status === 'RUNNING'
+              ? '执行中'
+              : `${latest.passed}/${latest.passed + latest.failed + latest.error}`
+          }
+          sub={`${latest.id} · 一致性结果通过率`}
           icon="play"
           tone="indigo"
         />

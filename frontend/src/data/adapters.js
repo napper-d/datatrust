@@ -35,14 +35,16 @@ export function issueLabel(id) {
   return id == null ? '—' : `ISS-${pad(id, 3)}`;
 }
 
+// 运行状态回答「这次运行跑完了吗」，不回答「数据对不对」——后者是 Gate 的事。
+// 所以 SUCCESS 显示「已完成」而不是「通过」，否则会出现「通过 + 阻断」并排的怪相。
 function runStatus(status) {
   switch (String(status ?? '').toUpperCase()) {
     case 'SUCCESS':
-      return 'PASS';
+      return 'COMPLETED';
     case 'FAILED':
-      return 'FAIL';
+      return 'FAILED';
     case 'CANCELLED':
-      return 'BLOCK';
+      return 'CANCELLED';
     case 'RUNNING':
       return 'RUNNING';
     default:
@@ -309,6 +311,7 @@ export function toDiffs(apiDiffs, run, cases) {
         caseId,
         title: meta?.title ?? caseId,
         keyword: raw.keyword ?? '',
+        keyColumns: raw.key ?? [],
         runId: run?.id ?? '—',
         contract: {
           version: run?.contractVersion ?? '—',

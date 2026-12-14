@@ -128,6 +128,10 @@ public class CaseDiffComposer {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("key", key);
             if (expected != null) {
+                // 行标识列提到顶层，差异页据此渲染「这一行是谁」，不必知道具体是哪张表。
+                for (String column : keyColumns) {
+                    hoist(row, columns, expected, column);
+                }
                 hoist(row, columns, expected, "title");
                 hoist(row, columns, expected, "year");
             }
@@ -161,7 +165,7 @@ public class CaseDiffComposer {
                 status = "MATCH";
             }
             row.put("status", status);
-            counts.merge(status.toLowerCase(Locale.ROOT), 1, Integer::sum);
+            counts.merge("MATCH".equals(status) ? "matched" : status.toLowerCase(Locale.ROOT), 1, Integer::sum);
             total++;
             if (!"MATCH".equals(status) && diffRows.size() < MAX_ROWS) {
                 diffRows.add(row);
