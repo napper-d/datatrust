@@ -15,7 +15,7 @@ import org.springframework.stereotype.Component;
  * <ul>
  *   <li>任一用例 {@code FAIL} / {@code ERROR} 且未被 {@code ACCEPTED} 豁免 → {@code BLOCK}</li>
  *   <li>任一 {@code CRITICAL} 断言失败 → {@code BLOCK}</li>
- *   <li>用例没有全部执行 → {@code BLOCK}（没有证据不等于通过）</li>
+ *   <li>用例没有全部执行（{@code SKIPPED} 也不算执行） → {@code BLOCK}（没有证据不等于通过）</li>
  *   <li>{@code SYNTHETIC} 证据 → {@code BLOCK}（不能作为验收依据）</li>
  *   <li>只有已接受豁免、或证据来自 {@code RECORDED} → {@code WARN}</li>
  *   <li>其余 → {@code PASS}</li>
@@ -84,9 +84,11 @@ public class GateEvaluator {
             }
         }
 
-        // 3. 覆盖率：没有结果的实现视为未验证
+        // 3. 覆盖率：没有结果的实现视为未验证；SKIPPED 也不算证据
         Set<String> executedUnits = new LinkedHashSet<>();
-        input.results().forEach(result -> executedUnits.add(result.caseId() + "|" + result.engine()));
+        input.results().stream()
+                .filter(result -> !"SKIPPED".equals(result.status()))
+                .forEach(result -> executedUnits.add(result.caseId() + "|" + result.engine()));
         if (input.expectedUnits() <= 0) {
             blocked = true;
             reasons.add(GateReason.blocker("NO_EVIDENCE", "套件没有用例，无法评估", Map.of()));

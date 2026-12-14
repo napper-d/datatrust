@@ -356,6 +356,17 @@ public enum RunState { PENDING, RUNNING, SUCCESS, FAILED, CANCELLED }
 - 进度 `completed/total` 单调递增。
 - M3 交付前，组装层注册一个兜底实现（`OrchestratorAutoConfiguration`）：不执行查询，直接把运行置为 `FAILED` 并写 `summary.reason=ORCHESTRATOR_NOT_IMPLEMENTED`。不伪造成功，避免产生虚假证据。
 
+**单条执行不要自己写。** 编排层遍历用例时调用组装层已交付的原子步骤：
+
+```java
+CaseOutcome run(TestRun run, TestSuite suite, QueryCase queryCase, String engine);
+```
+
+它负责：组装计划（`CasePlanner`）→ 找执行器 → 执行 → 按契约列对齐（`ResultAlignment`）→ 比较 → 写 `test_result`（`ResultRecorder`）。
+返回值 `CaseOutcome.status` 是 `PASS / FAIL / ERROR / SKIPPED`，可直接用于更新进度。
+所有失败都落成一条 `ERROR` 结果，不抛异常，所以单条失败不会中断整次运行。
+`ResultRecorder` 是 `test_result` 的唯一写入入口；编排层不要直接 save 这张表。
+
 ### 9.3 LineageService（M4）
 
 ```java

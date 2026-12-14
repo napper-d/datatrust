@@ -53,7 +53,7 @@
 | 模块 | 职责 | Owner |
 |---|---|---|
 | `catalog` | 引擎、数据集、结构快照 | M1（模型）/ M2·M3·M4（introspector） |
-| `suite` | 套件、用例、运行、结果 | M1（模型/导入）/ M3（编排） |
+| `suite` | 套件、用例、运行、结果；单条执行（Planner / Runner / Recorder） | M1（模型/导入/执行装配）/ M3（编排） |
 | `executor` | 查询执行 SPI 与适配 | M1（SPI）/ M2·M3·M4 |
 | `compare` | 归一化、哈希、比较、差异 | M2 |
 | `assertion` | 断言执行器；规则见 `rules.yaml` | M1（执行器）/ M2（24 项规则） |

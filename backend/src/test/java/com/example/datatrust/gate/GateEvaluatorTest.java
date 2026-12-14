@@ -108,6 +108,17 @@ class GateEvaluatorTest {
     }
 
     @Test
+    void skippedResultDoesNotCountAsEvidence() {
+        GateOutcome outcome = evaluator.evaluate(input(2,
+                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE"),
+                        caseResult(2, "B02", "hive", "SKIPPED", "LIVE")),
+                List.of(), Set.of()));
+
+        assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
+        assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_NOT_EXECUTED");
+    }
+
+    @Test
     void blocksWhenTheSuiteHasNoCases() {
         GateOutcome outcome = evaluator.evaluate(input(0, List.of(), List.of(), Set.of()));
 

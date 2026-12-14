@@ -80,6 +80,16 @@ RunProgress progress(long runId);
 不需要改任何调用方。约束：`submit` 幂等；单条用例 `ERROR` 不改变整体 `SUCCESS`；
 `cancel` 后 5 秒内变 `CANCELLED`。
 
+**遍历用例时不要自己执行查询**，调用组装层已经交付的原子步骤：
+
+```java
+CaseOutcome outcome = caseRunner.run(run, suite, queryCase, "postgres");
+```
+
+它串起「组装计划 → 执行 → 列对齐 → 比较 → 写 `test_result`」，失败也只会落成一条 `ERROR`，
+不会抛给编排层。`CaseOutcome.status` 可直接用于更新进度。你只需要管遍历、并发/重试、进度与收尾。
+`ResultRecorder` 是 `test_result` 的唯一写入口，不要在编排层直接 save。
+
 收尾只调一个方法：
 
 ```java
@@ -121,7 +131,7 @@ String toMermaid(long suiteId);
 
 | 命令 | 结果 |
 |---|---|
-| `mvn -o -B -f backend/pom.xml test` | 48 tests, 0 failures |
+| `mvn -o -B -f backend/pom.xml test` | 65 tests, 0 failures |
 | `cd frontend && npm run build` | 43 modules，built |
 | `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12） |
 
