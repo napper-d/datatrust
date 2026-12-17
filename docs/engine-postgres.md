@@ -1,6 +1,6 @@
 # PostgreSQL 引擎说明
 
-> Owner：M2 ｜ 更新：2026-12-17 ｜ 状态：执行器、表结构读取和 B01 抽样验证已完成
+> Owner：M2 ｜ 更新：2026-12-17 ｜ 状态：11 条 PostgreSQL 查询及 B14 多实体变体已通过抽样验收
 
 ## 连接
 
@@ -21,20 +21,29 @@ docker start datatrust-postgres
 mvn -f backend/pom.xml "-Dtest=PostgresSampleIT" test
 ```
 
-测试读取 `packs/movie-dw/engines/postgres.yaml`，校验当前数据库为 `movie_dw_sample`、schema 为 `public`，检查 10 张基础表、3 张派生表及主键，再从 `public.entity` 查询年度电影数并逐行比较 B01 Golden。
+测试先核对当前库为 `movie_dw_sample`、schema 为 `public`，检查 10 张基础表、3 张派生表及主键。随后按 `suite.yaml` 的 PostgreSQL 分配，用 CasePlanner 装配实际 SQL 与参数。每条查询均检查列名、列顺序、截断标志、多重集及返回行顺序。B14 另用 `golden/B14.series.json` 的 Rocky 参数检查多实体汇总。
+
+需要执行计划时，加上 `"-Dpostgres.explain=true"`。此选项在每次核对通过后额外执行一次只读的 `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`，计划与结果哈希见 `backend/target/surefire-reports/TEST-com.example.datatrust.executor.postgres.PostgresSampleIT.xml`。记录的 JDBC 耗时不含这次额外执行。
 
 ## 查询范围（11 条）
 
 B01、B02、B05–B09、B11–B14（共 11 条；B03/B04 按 ETL 契约只做 Hive）。
 
-## 方言与坑
+## 查询口径
+
+- B02、B08、B11 分别使用 `movie_review_year`、`genre_entity_count`、`entity_review_score`。基础表更新后应同步刷新派生统计，避免比较到旧数据。B11 按未舍入均分筛选和排序。
+- B06、B07 先精确匹配姓名，全部未命中时才匹配 name_key。同名不同 ID 保留为不同人。主演要求排序字段只含数字且数值不大于 5。
+- B06、B07、B09 的严格模式保留来源为 imdb 或 imdb,page 的人物关系。B08 严格模式只统计有 IMDb 来源的影片。B09 按影片自连接演员，用固定 ID 顺序避免重复与自身配对。
+- B12 用左连接保留没有评论的实体。B13 的分母包含全部商品。B14 按年份、标题、实体 ID 确定第一部影片，未知年份排在最后。
+
+## PostgreSQL 注意事项
 
 | 主题 | 说明 |
 |---|---|
 | NULL 排序 | PG 默认 `ASC` 时 NULLS LAST、`DESC` 时 NULLS FIRST；golden 可能依赖显式 `NULLS LAST` |
 | 浮点 | `numeric` 与 `float8` 行为不同；均分保留 3 位用 `ROUND(...::numeric, 3)` |
 | 整数除法 | 整数相除会截断；比例计算先转 `numeric` |
-| 大小写 | 片名检索用 `LOWER(...) LIKE LOWER(...)` |
+| 大小写 | B05、B14 使用 `strpos(lower(...), lower(...))` 做字面子串匹配，百分号和下划线无通配含义 |
 | 日期 | `review_date` 取年用 `EXTRACT(YEAR FROM ...)`；注意时区 |
 | 空值 | 全量库 `entity.year` 空值率约 61.78%，抽样库约 1%，不要假设年份非空 |
 | 关联 | 评论统计先 `JOIN product` 过滤 `v8_class='movie'` |
@@ -55,10 +64,29 @@ B01、B02、B05–B09、B11–B14（共 11 条；B03/B04 按 ETL 契约只做 Hi
 mvn -f backend/pom.xml test -Dtest=PostgresExecutorTest
 ```
 
+### 2026-12-17 本机抽样验证
+
+以下为最后一轮单次 JDBC 耗时，包含结果读取。12 次查询按契约校验和按行顺序校验均通过，未发生截断。样本来自本机 Amazon Movies 的 SQLite 文件，文件 SHA-256 与 runbook 记录不同，10 张基础表行数和以下查询结果均已核对。
+
+| 用例 | 行数 | 毫秒 |
+|---|---:|---:|
+| B01 | 120 | 7 |
+| B02 | 15 | 7 |
+| B05 | 7 | 33 |
+| B06 | 1 | 16 |
+| B07 | 2 | 13 |
+| B08 | 25 | 4 |
+| B09 | 20 | 361 |
+| B11 | 20 | 4 |
+| B12 | 117 | 42 |
+| B13 | 7 | 5 |
+| B14 | 1 | 15 |
+| B14.series | 1 | 14 |
+
+B09 在严格模式下读取 42,894 条演员关系，自连接产生 187,703 条同片配对记录。哈希聚合分 5 批处理，使用 7,264 kB 临时磁盘空间。重复运行时单次耗时有波动，性能对比应采用多次测量。
+
 ## 待办
 
-- [ ] 第一周补全 11 条 SQL 与文件头注释。
-- [ ] 记录每条查询的实际耗时与执行计划。
 - [ ] 与 bench 的 Python 结果做 B01/B02/B09 交叉验证。
 - [ ] 补充索引建议（只记录，不改上游 schema）。
 
