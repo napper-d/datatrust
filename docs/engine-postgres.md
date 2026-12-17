@@ -1,14 +1,27 @@
 # PostgreSQL 引擎说明
 
-> Owner：M2 ｜ 更新：2026-12-09 ｜ 状态：待第一周填写
+> Owner：M2 ｜ 更新：2026-12-17 ｜ 状态：执行器、表结构读取和 B01 抽样验证已完成
 
 ## 连接
 
-- 目标库：`movie_dw_sample`（只读，抽样库；全量 `movie_dw` 只作展示）
+- 团队默认库：`movie_dw_sample`（只读，抽样库；全量 `movie_dw` 只作展示）
 - 元数据库：`datatrust`（可写，Flyway 管理）
 - 驱动：`org.postgresql:postgresql`
 - 连接串示例：`jdbc:postgresql://localhost:5432/movie_dw_sample`
-- 建库：`python scripts/load_sample_pg.py --sqlite <sample.sqlite>`（见 `runbook.md` §2.1）
+- 数据库密码由后端进程环境变量 `POSTGRES_PASSWORD` 提供。引擎连接池首次执行时创建，修改配置后重启后端。
+- 团队独立建库见 `runbook.md` §2.1。装载脚本会重建目标库，请勿对已有 Amazon Movies 库执行。
+
+### 只读验收默认抽样库
+
+从仓库根目录运行。已装载数据时只需启动原容器，不要重复执行建库脚本。
+
+```powershell
+docker start datatrust-postgres
+# 在已设置 POSTGRES_PASSWORD 的终端中执行。密码不要写进 YAML 或 Git。
+mvn -f backend/pom.xml "-Dtest=PostgresSampleIT" test
+```
+
+测试读取 `packs/movie-dw/engines/postgres.yaml`，校验当前数据库为 `movie_dw_sample`、schema 为 `public`，检查 10 张基础表、3 张派生表及主键，再从 `public.entity` 查询年度电影数并逐行比较 B01 Golden。
 
 ## 查询范围（11 条）
 
@@ -23,15 +36,17 @@ B01、B02、B05–B09、B11–B14（共 11 条；B03/B04 按 ETL 契约只做 Hi
 | 整数除法 | 整数相除会截断；比例计算先转 `numeric` |
 | 大小写 | 片名检索用 `LOWER(...) LIKE LOWER(...)` |
 | 日期 | `review_date` 取年用 `EXTRACT(YEAR FROM ...)`；注意时区 |
-| 空值 | `entity.year` 空值率约 61.78%，不要用 `NOT NULL` 假设 |
+| 空值 | 全量库 `entity.year` 空值率约 61.78%，抽样库约 1%，不要假设年份非空 |
 | 关联 | 评论统计先 `JOIN product` 过滤 `v8_class='movie'` |
 | 复合键 | `entity_genre(entity_id, genre_id, source)`；`entity_product(asin)` 单列 |
 
 ## 只读与保护
 
-- 连接设置 `readOnly=true`。
-- `statement_timeout` 与 `QueryRequest.timeoutMs` 对齐。
-- 最大行数由平台截断，不在 SQL 里加 `LIMIT` 伪装。
+- HikariCP 使用独立连接池，最多 4 个连接。每次读取开启只读事务，完成或异常后均回滚。
+- 仅支持受信任 pack 中的单条 SELECT 或 WITH 查询。SQL 正文只允许末尾出现分号。通过命名参数绑定用户值。
+- 事务内使用 `SET LOCAL statement_timeout` 设置毫秒超时。超时或 SQL 错误统一抛出 `QueryExecutionException`。
+- JDBC 最多读取上限加一行，额外一行仅用于判断 `truncated`。请求未指定超时或行数时使用平台默认值。
+- 结构读取使用 `current_schema()`，按声明顺序返回列、类型、可空性和主键。现有 TableSchema 接口不包含外键和行数。
 
 ## 验证
 
