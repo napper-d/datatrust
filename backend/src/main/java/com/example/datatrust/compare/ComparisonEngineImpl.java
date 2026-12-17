@@ -5,10 +5,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntFunction;
 import org.springframework.stereotype.Component;
 
 /** 无状态比较器。所有匹配状态都属于单次调用，可供不同引擎并行使用。 */
@@ -140,25 +142,100 @@ public final class ComparisonEngineImpl implements KeyedComparisonEngine {
             for (int j = 0; j < actual.size(); j++) {
                 candidates.computeIfAbsent(actual.get(j).key, k -> new ArrayList<>()).add(j);
             }
+            Map<List<String>, IntFunction<List<Integer>>> indexes = new HashMap<>();
             int[] visited = new int[actual.size()];
             int[] previous = new int[actual.size()];
             for (int i = 0; i < expected.size(); i++) {
                 if (partner[i] < 0) {
                     var group = candidates.get(expected.get(i).key);
                     if (group != null) {
-                        augment(i, group, visited, previous);
+                        var index = indexes.computeIfAbsent(expected.get(i).key, k -> buildIndex(group));
+                        augment(i, index, visited, previous);
                     }
                 }
             }
         }
 
+        /** 只对大组建立索引。选取样本中区分度较高的一列，不假定第一列是主键。 */
+        private IntFunction<List<Integer>> buildIndex(List<Integer> group) {
+            if (group.size() < 32 || tolerance >= 1) {
+                return i -> group;
+            }
+            int best = -1;
+            int distinct = 1;
+            for (int k = 0; k < actual.get(group.getFirst()).values.size(); k++) {
+                var sample = new HashSet<Object>();
+                for (int j : group.subList(0, 32)) {
+                    sample.add(actual.get(j).values.get(k));
+                }
+                if (sample.size() > distinct) {
+                    best = k;
+                    distinct = sample.size();
+                }
+            }
+            if (best < 0) {
+                return i -> group;
+            }
+            int column = best;
+            IntFunction<Object> value = j -> actual.get(j).values.get(column);
+            if (group.stream().noneMatch(j -> value.apply(j) instanceof Number)) {
+                Map<String, List<Integer>> byText = new HashMap<>();
+                for (int j : group) {
+                    byText.computeIfAbsent(Normalizer.cell(value.apply(j)), key -> new ArrayList<>()).add(j);
+                }
+                return i -> {
+                    Object left = expected.get(i).values.get(column);
+                    String key = left == null ? null : Normalizer.text(left);
+                    return byText.getOrDefault(key, List.of());
+                };
+            }
+            if (!group.stream().allMatch(j -> finiteNumber(value.apply(j)))) {
+                return i -> group;
+            }
+            var sorted = new ArrayList<>(group);
+            sorted.sort(Comparator.comparing(j -> Normalizer.decimal((Number) value.apply(j))));
+            return i -> {
+                Object left = expected.get(i).values.get(column);
+                if (!finiteNumber(left)) {
+                    return group;
+                }
+                // 固定左值且 0 <= tolerance < 1 时，满足相对容差的有限数值构成连续区间。
+                // 用原有判等函数定位区间两端，避免自行计算边界产生舍入误差。
+                int from = bound(sorted, column, (Number) left, false);
+                int to = bound(sorted, column, (Number) left, true);
+                return sorted.subList(from, to);
+            };
+        }
+
+        private static boolean finiteNumber(Object value) {
+            return value instanceof Number n && !Normalizer.isInfinite(n) && !Normalizer.isNaN(n);
+        }
+
+        private int bound(List<Integer> sorted, int column, Number left, boolean upper) {
+            int lo = 0;
+            int hi = sorted.size();
+            var center = Normalizer.decimal(left);
+            while (lo < hi) {
+                int mid = (lo + hi) >>> 1;
+                Number right = (Number) actual.get(sorted.get(mid)).values.get(column);
+                boolean advance = ValueEquality.equal(left, right, tolerance)
+                        ? upper : Normalizer.decimal(right).compareTo(center) < 0;
+                if (advance) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            return lo;
+        }
+
         /** 广度优先寻找增广路，找到空位后反向重排，每个实际行最多使用一次。 */
-        private void augment(int start, List<Integer> group, int[] visited, int[] previous) {
+        private void augment(int start, IntFunction<List<Integer>> candidates, int[] visited, int[] previous) {
             var queue = new ArrayDeque<Integer>();
             queue.add(start);
             while (!queue.isEmpty()) {
                 int i = queue.remove();
-                for (int j : group) {
+                for (int j : candidates.apply(i)) {
                     if (visited[j] == start + 1 || !equal(i, j)) {
                         continue;
                     }

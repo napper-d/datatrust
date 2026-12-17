@@ -1,11 +1,15 @@
 -- B09 | M2 | golden/B09.json
 -- 按全部类型统计。entity_person 主键保证同一演员在同一影片只有一条 actor 边。
 -- 先用固定 ID 顺序排除自身和反向组合，再对入榜的演员对查询姓名。
-WITH actors AS (
-    SELECT entity_id, person_id COLLATE "C" AS id
+-- 任意两人合作次数不超过其中任一人的参演数，先排除不可能达到门槛的演员。
+WITH appearances AS (
+    SELECT entity_id, person_id COLLATE "C" AS id,
+           count(*) OVER (PARTITION BY person_id) AS film_count
     FROM public.entity_person
     WHERE role = 'actor'
       AND (NOT :strict OR sources IN ('imdb', 'imdb,page'))
+), actors AS (
+    SELECT entity_id, id FROM appearances WHERE film_count >= :min_collaborations
 ), ranked AS (
     SELECT a.id AS person1_id, b.id AS person2_id, count(*) AS collaboration_count
     FROM actors a

@@ -24,6 +24,7 @@ import com.example.datatrust.suite.SuiteYamlParser;
 import com.example.datatrust.suite.TestSuite;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -141,6 +142,26 @@ class PostgresSampleIT {
         var byPosition = new ComparisonInput(query.queryId(), result.columns(), golden.rows(), result.rows(), ordered);
         var orderCheck = engine.compare(byPosition, query.key());
         assertThat(orderCheck.pass()).as("%s 排序: %s", file, orderCheck.diff()).isTrue();
+
+        if (Boolean.getBoolean("postgres.benchmark")) {
+            // 前面的首次验收和此处再执行一次作为预热。只计 execute 调用，逐轮校验放在计时区间外。
+            var samples = new ArrayList<Long>();
+            for (int round = 0; round <= 7; round++) {
+                long start = System.nanoTime();
+                var repeated = executor.execute(plan.request());
+                long nanos = System.nanoTime() - start;
+                assertThat(repeated.truncated()).isFalse();
+                assertThat(repeated.columns()).isEqualTo(result.columns());
+                assertThat(repeated.rows()).isEqualTo(result.rows());
+                if (round > 0) {
+                    samples.add(nanos);
+                }
+            }
+            var output = Files.createDirectories(Path.of("target/m2-benchmark/java"));
+            json.writeValue(output.resolve(Path.of(file).getFileName()).toFile(), Map.of(
+                    "columns", result.columns(), "rows", result.rows(), "elapsedNs", samples,
+                    "resultHash", outcome.resultHash(), "params", params, "goldenVersion", golden.goldenVersion()));
+        }
 
         if (Boolean.getBoolean("postgres.explain")) {
             var lines = connections.read(query.queryId(), plan.request().timeoutMs(), connection ->
