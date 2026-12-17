@@ -1,6 +1,8 @@
 package com.example.datatrust.suite;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -27,7 +29,8 @@ public record GoldenCase(
     public GoldenCase {
         columns = columns == null ? List.of() : List.copyOf(columns);
         rows = rows == null ? List.of() : List.copyOf(rows);
-        params = params == null ? Map.of() : Map.copyOf(params);
+        // 可选过滤条件在 golden 中保留显式 null，例如 B06 的 person_id。
+        params = params == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(params));
     }
 
     public int actualRowCount() {
