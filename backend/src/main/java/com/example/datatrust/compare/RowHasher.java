@@ -25,6 +25,16 @@ final class RowHasher {
         return HexFormat.of().formatHex(digest.digest());
     }
 
+    /** 每个行指纹都参与摘要，保留重复次数。空结果也包含列定义。 */
+    static String resultHash(List<String> columns, List<String> hashes, boolean ignoreOrder) {
+        MessageDigest digest = sha256();
+        append(digest, Integer.toString(columns.size()));
+        columns.forEach(column -> append(digest, column));
+        var stream = hashes.stream();
+        (ignoreOrder ? stream.sorted() : stream).forEach(hash -> append(digest, hash));
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
     // 以 UTF-8 字节数划定边界，-1 表示 SQL NULL。值内可包含任意分隔符。
     private static void append(MessageDigest digest, String text) {
         byte[] bytes = text == null ? null : text.getBytes(StandardCharsets.UTF_8);
