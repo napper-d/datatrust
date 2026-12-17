@@ -151,6 +151,27 @@ class PostgresExecutorTest {
     }
 
     @Test
+    void detectsBadRowsWithoutWritingToTheSampleDatabase() throws Exception {
+        // 仅当前语句可见的测试行。两种合法来源不能误判成重复，NULL 评分单独判空。
+        String fixture = """
+                WITH entity_genre(entity_id, genre_id, source) AS (
+                    VALUES (1, 1, 'imdb'), (1, 1, 'amazon'), (1, 1, 'imdb'), (1, 1, NULL), (1, 1, NULL)
+                ), product(asin, v8_class) AS (VALUES (1, 'movie'), (2, 'unknown')),
+                review(asin, rating) AS (VALUES (1, 1), (2, 5), (3, 6), (NULL, NULL)),
+                entity_person(role) AS (VALUES ('actor'), ('director'), ('invalid'))
+                """;
+        var expected = List.of("PK_entity_genre", "FK_review_asin", "null_review_rating",
+                "rating_range", "v8_class_enum", "role_enum");
+        var rules = PostgresRulePackTest.rules().stream().filter(r -> expected.contains(r.id())).toList();
+        assertThat(rules).hasSize(expected.size());
+        for (var rule : rules) {
+            var measurement = rule.measure(executor, fixture);
+            assertThat(measurement.observed()).as(rule.id()).isEqualTo(1);
+            assertThat(rule.passes(measurement)).as(rule.id()).isFalse();
+        }
+    }
+
+    @Test
     void readsColumnsAndCompositeKeyInDeclaredOrder() {
         var tables = new PostgresSchemaIntrospector(connections).introspect();
         assertThat(tables).hasSize(2);

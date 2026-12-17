@@ -1,14 +1,13 @@
-# 数据质量规则包 v0.1
-# 完整 24 项由 M2 从 ETL docs/05_数据治理.md 导入并核对字段名。
-# 本文件先放已确认的 8 条，作为规则引擎的输入样例。
-
+# 与上游 warehouse/relational/quality/quality_report.example.json 的 24 个 ID 对齐。
+# 只对规范库执行一次。movie_dw_sample 的结果仅用于 smoke 验证。
 pack:
   id: movie-dw
   version: 1.0.0
   source: docs/05_数据治理.md（上游 ETL 项目）
-  note: 字段名以 docs/01_数据字典与口径.md 为准；M2 负责逐条核对。
+  note: 主键以 docs/01_数据字典与口径.md 为准。空值率按整表计算，不过滤电影商品。
 
 rules:
+  # 10 个业务表的完整主键。两张类型关联表均保留来源列 source。
   - id: PK_product_asin
     type: UNIQUENESS
     target: product
@@ -27,10 +26,22 @@ rules:
     params: { columns: [entity_id] }
     severity: CRITICAL
 
-  - id: PK_person_person_id
+  - id: PK_entity_product_asin
     type: UNIQUENESS
-    target: person
-    params: { columns: [person_id] }
+    target: entity_product
+    params: { columns: [asin] }
+    severity: CRITICAL
+
+  - id: PK_genre_dim_genre_id
+    type: UNIQUENESS
+    target: genre_dim
+    params: { columns: [genre_id] }
+    severity: CRITICAL
+
+  - id: PK_product_genre
+    type: UNIQUENESS
+    target: product_genre
+    params: { columns: [asin, genre_id, source] }
     severity: CRITICAL
 
   - id: PK_entity_genre
@@ -39,11 +50,85 @@ rules:
     params: { columns: [entity_id, genre_id, source] }
     severity: CRITICAL
 
-  - id: PK_entity_product
+  - id: PK_person_person_id
     type: UNIQUENESS
-    target: entity_product
-    params: { columns: [asin] }
+    target: person
+    params: { columns: [person_id] }
     severity: CRITICAL
+
+  - id: PK_person_alias
+    type: UNIQUENESS
+    target: person_alias
+    params: { columns: [person_id, raw_name] }
+    severity: CRITICAL
+
+  - id: PK_entity_person
+    type: UNIQUENESS
+    target: entity_person
+    params: { columns: [entity_id, person_id, role] }
+    severity: CRITICAL
+
+  # 上游跨库模板选定的 7 条关系。只检查非空子键。
+  - id: FK_review_asin
+    type: FOREIGN_KEY
+    target: review
+    params: { childColumns: [asin], parentTable: product, parentColumns: [asin] }
+    severity: HIGH
+
+  - id: FK_entity_product_asin
+    type: FOREIGN_KEY
+    target: entity_product
+    params: { childColumns: [asin], parentTable: product, parentColumns: [asin] }
+    severity: HIGH
+
+  - id: FK_entity_product_entity
+    type: FOREIGN_KEY
+    target: entity_product
+    params: { childColumns: [entity_id], parentTable: entity, parentColumns: [entity_id] }
+    severity: HIGH
+
+  - id: FK_product_genre_genre
+    type: FOREIGN_KEY
+    target: product_genre
+    params: { childColumns: [genre_id], parentTable: genre_dim, parentColumns: [genre_id] }
+    severity: HIGH
+
+  - id: FK_entity_genre_genre
+    type: FOREIGN_KEY
+    target: entity_genre
+    params: { childColumns: [genre_id], parentTable: genre_dim, parentColumns: [genre_id] }
+    severity: HIGH
+
+  - id: FK_person_alias_person
+    type: FOREIGN_KEY
+    target: person_alias
+    params: { childColumns: [person_id], parentTable: person, parentColumns: [person_id] }
+    severity: HIGH
+
+  - id: FK_entity_person_person
+    type: FOREIGN_KEY
+    target: entity_person
+    params: { childColumns: [person_id], parentTable: person, parentColumns: [person_id] }
+    severity: HIGH
+
+  # 4 项空值率。实体年份允许缺失，其他三个字段要求全覆盖。
+  - id: null_review_rating
+    type: NULL_RATE
+    target: review.rating
+    params: { maxRate: 0.0 }
+    severity: HIGH
+
+  - id: null_review_date
+    type: NULL_RATE
+    target: review.review_date
+    params: { maxRate: 0.0 }
+    severity: HIGH
+
+  - id: null_product_v8_class
+    type: NULL_RATE
+    target: product.v8_class
+    params: { maxRate: 0.0 }
+    severity: HIGH
 
   - id: null_entity_year
     type: NULL_RATE
@@ -51,14 +136,21 @@ rules:
     params: { maxRate: 0.65 }
     severity: MEDIUM
 
-  - id: range_review_rating
+  # 3 项非空值的范围或枚举。评分缺失单独由 null_review_rating 检查。
+  - id: rating_range
     type: VALUE_RANGE
     target: review.rating
     params: { min: 1, max: 5 }
     severity: HIGH
 
-# TODO(M2): 补齐剩余 16 项
-# - 4 项主键唯一
-# - 7 项外键孤儿
-# - 3 项空值率
-# - 2 项值域/枚举
+  - id: v8_class_enum
+    type: VALUE_RANGE
+    target: product.v8_class
+    params: { allowed: [movie, not_applicable, non_movie, series, concert_or_other, collection, uncertain] }
+    severity: HIGH
+
+  - id: role_enum
+    type: VALUE_RANGE
+    target: entity_person.role
+    params: { allowed: [actor, director] }
+    severity: HIGH

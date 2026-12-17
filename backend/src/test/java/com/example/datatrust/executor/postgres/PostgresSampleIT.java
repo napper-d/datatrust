@@ -47,6 +47,7 @@ class PostgresSampleIT {
     private PostgresConnections connections;
     private PostgresQueryExecutor executor;
     private CasePlanner planner;
+    private List<TableSchema> tables;
 
     @BeforeAll
     void openSample() throws Exception {
@@ -65,7 +66,7 @@ class PostgresSampleIT {
         var target = executor.execute(new QueryRequest("schema", EngineType.POSTGRES, QueryLanguage.SQL,
                 "SELECT current_database(), current_schema()", Map.of(), 0, 0));
         assertThat(target.rows()).isEqualTo(List.of(List.of("movie_dw_sample", "public")));
-        var tables = new PostgresSchemaIntrospector(connections).introspect();
+        tables = new PostgresSchemaIntrospector(connections).introspect();
         assertThat(tables).extracting(TableSchema::name).containsExactlyInAnyOrder("entity", "entity_genre",
                 "entity_person", "entity_product", "entity_review_score", "genre_dim", "genre_entity_count",
                 "movie_review_year", "person", "person_alias", "product", "product_genre", "review");
@@ -77,6 +78,22 @@ class PostgresSampleIT {
         if (connections != null) {
             connections.close();
         }
+    }
+
+    @TestFactory
+    List<DynamicTest> verifyMovieRules() throws Exception {
+        return PostgresRulePackTest.rules().stream().map(rule -> DynamicTest.dynamicTest(rule.id(), () -> {
+            if (rule.type().equals("UNIQUENESS")) {
+                var table = tables.stream().filter(t -> t.name().equals(rule.table())).findFirst().orElseThrow();
+                assertThat(rule.params().columns()).isEqualTo(table.primaryKey());
+            }
+            var m = rule.measure(executor, "");
+            String metric = rule.type().equals("NULL_RATE") ? "nulls" : "violations";
+            System.out.printf("scope=sample rule=%s rows=%d %s=%d status=%s%n",
+                    rule.id(), m.total(), metric, m.observed(), rule.passes(m) ? "PASS" : "FAIL");
+            assertThat(m.total()).as("%s 没有样本", rule.id()).isPositive();
+            assertThat(rule.passes(m)).as("%s: %s", rule.id(), m).isTrue();
+        })).toList();
     }
 
     @TestFactory

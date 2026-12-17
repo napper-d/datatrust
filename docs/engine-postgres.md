@@ -25,6 +25,16 @@ mvn -f backend/pom.xml "-Dtest=PostgresSampleIT" test
 
 需要执行计划时，加上 `"-Dpostgres.explain=true"`。此选项在每次核对通过后额外执行一次只读的 `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`，计划与结果哈希见 `backend/target/surefire-reports/TEST-com.example.datatrust.executor.postgres.PostgresSampleIT.xml`。记录的 JDBC 耗时不含这次额外执行。
 
+### 抽样库的 24 项规则验收
+
+同一条 `PostgresSampleIT` 命令还会从 `packs/movie-dw/rules.yaml` 读取 24 项规则，每项仅查询一次。测试侧按 `scope=sample` 输出表行数和观测值，空值率分子为 SQL NULL 的行数。空表无法提供有效证据，验收测试会失败。该测试不写入 `assertion_result`，运行时断言与 Gate 接入由 M1 负责。
+
+规则 ID 和 7 条外键关系以 Amazon Movies 的 `warehouse/relational/quality/quality_report.example.json` 为准，覆盖上游跨库检查清单中的关系。原样例中的 `PK_entity_product` 和 `range_review_rating` 已分别对齐为 `PK_entity_product_asin` 和 `rating_range`。
+
+严重级别沿用主键 CRITICAL、年份空值率 MEDIUM、评分范围 HIGH。新增外键、零空值率和枚举规则默认设为 HIGH。按当前契约，只有 CRITICAL 断言失败会直接触发 BLOCK。
+
+2026-12-17 抽样库实测 24 项均通过。5,000 部电影中有 50 部缺少年份（1%），全量数据的已知年份空值率约为 61.78%。抽样结果仅证明规则能在本样本上运行并满足阈值，不能推断全量数据质量。
+
 ## 查询范围（11 条）
 
 B01、B02、B05–B09、B11–B14（共 11 条；B03/B04 按 ETL 契约只做 Hive）。
