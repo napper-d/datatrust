@@ -1,6 +1,7 @@
 package com.example.datatrust.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -11,12 +12,14 @@ import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
 import com.example.datatrust.suite.QueryCase;
 import com.example.datatrust.suite.QueryCaseRepository;
+import com.example.datatrust.suite.SuiteYamlParser;
 import com.example.datatrust.suite.TestResult;
 import com.example.datatrust.suite.TestResultRepository;
 import com.example.datatrust.suite.TestSuiteRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -190,6 +193,13 @@ class SuiteAndRunApiTest {
 
     @Test
     void packStatusReportsWhichFilesAreStillMissing() throws Exception {
+        // 各引擎分批交付，按本次检出的契约文件核对接口，不固定缺失数。
+        Path pack = Path.of("../packs/movie-dw");
+        var suite = new SuiteYamlParser().parse(pack.resolve("suite.yaml"));
+        var missing = suite.cases().stream().flatMap(c -> c.implementations().stream())
+                .map(impl -> impl.file()).filter(file -> !Files.isRegularFile(pack.resolve(file))).toList();
+        String expected = missing.isEmpty() ? "OK"
+                : missing.size() == suite.implementationCount() ? "MISSING" : "PARTIAL";
         mvc.perform(get("/api/packs"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
@@ -197,10 +207,9 @@ class SuiteAndRunApiTest {
                 .andExpect(jsonPath("$[0].cases").value(17))
                 .andExpect(jsonPath("$[0].implementations").value(33))
                 .andExpect(jsonPath("$[0].checks[?(@.label == 'golden')].status", hasItem("OK")))
-                // 查询正文还没写，界面必须直接说清楚，而不是等运行时报 33 个 ERROR。
-                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem("MISSING")))
-                .andExpect(jsonPath("$[0].missing").isNotEmpty())
-                .andExpect(jsonPath("$[0].missingTotal").value(33));
+                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem(expected)))
+                .andExpect(jsonPath("$[0].missing", equalTo(missing.stream().distinct().limit(12).toList())))
+                .andExpect(jsonPath("$[0].missingTotal").value(missing.size()));
     }
 
     @Test
