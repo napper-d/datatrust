@@ -29,7 +29,7 @@ public record GoldenCase(
     public GoldenCase {
         columns = columns == null ? List.of() : List.copyOf(columns);
         rows = rows == null ? List.of() : List.copyOf(rows);
-        // 与 QueryRequest 保持一致：未指定的筛选条件（如 genre_id）允许显式为 null。
+        // 与 QueryRequest 保持一致：未指定的筛选条件（如 genre_id、B06 的 person_id）允许显式为 null。
         params = params == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(params));
     }
 

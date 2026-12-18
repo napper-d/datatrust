@@ -6,7 +6,7 @@
 
 | 文件 | 用例 | 说明 |
 |---|---|---|
-| `B01.cypher` | 年度电影数 | 先做 |
+| `B01.cypher` | 年度电影数 | 按实体去重 |
 | `B02.cypher` | 年度评论量与均分 | 电影过滤 |
 | `B05.cypher` | 片名检索与版本数 | 聚合 |
 | `B06.cypher` | 导演作品数 | `strict` |
@@ -21,7 +21,7 @@
 
 ## 约定
 
-- 参数：`$yearFrom`、`$limit`（与 YAML 的 snake_case 做映射）。
+- 参数沿用 YAML 的 snake_case，例如 `$year_from`、`$limit`。可选参数由执行器补 null。
 - 只读：只用 `MATCH` / `RETURN` / `WITH`，禁止写操作。
 - 返回列顺序与 `suite.yaml` 的 `output` 一致。
 - 列表/映射必须稳定排序，否则哈希不稳定。

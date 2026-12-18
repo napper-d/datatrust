@@ -193,14 +193,17 @@ class SuiteAndRunApiTest {
 
     @Test
     void packStatusReportsWhichFilesAreStillMissing() throws Exception {
-        // 其他引擎陆续交付时，接口的缺失清单必须与当前套件引用的文件一致。
+        // 各引擎分批交付，按本次检出的契约文件核对接口，不固定缺失数；
+        // 同时核对已交付的 postgres 查询文件确实存在。
         Path pack = Path.of("../packs/movie-dw");
-        var queries = new SuiteYamlParser().parse(pack.resolve("suite.yaml")).cases().stream()
-                .flatMap(query -> query.implementations().stream()).toList();
+        var suite = new SuiteYamlParser().parse(pack.resolve("suite.yaml"));
+        var queries = suite.cases().stream().flatMap(query -> query.implementations().stream()).toList();
         assertThat(queries).filteredOn(impl -> impl.engine().equals("postgres")).hasSize(11)
                 .allMatch(impl -> Files.isRegularFile(pack.resolve(impl.file())));
         var missing = queries.stream().map(impl -> impl.file())
                 .filter(file -> !Files.isRegularFile(pack.resolve(file))).toList();
+        String expected = missing.isEmpty() ? "OK"
+                : missing.size() == suite.implementationCount() ? "MISSING" : "PARTIAL";
         mvc.perform(get("/api/packs"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
@@ -208,9 +211,8 @@ class SuiteAndRunApiTest {
                 .andExpect(jsonPath("$[0].cases").value(17))
                 .andExpect(jsonPath("$[0].implementations").value(33))
                 .andExpect(jsonPath("$[0].checks[?(@.label == 'golden')].status", hasItem("OK")))
-                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status",
-                        hasItem(missing.isEmpty() ? "OK" : "PARTIAL")))
-                .andExpect(jsonPath("$[0].missing", equalTo(missing.stream().limit(12).toList())))
+                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem(expected)))
+                .andExpect(jsonPath("$[0].missing", equalTo(missing.stream().distinct().limit(12).toList())))
                 .andExpect(jsonPath("$[0].missingTotal").value(missing.size()));
     }
 
