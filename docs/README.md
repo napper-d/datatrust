@@ -28,6 +28,7 @@
 | [contracts.md](contracts.md) | SPI、YAML schema、API、错误模型、冻结流程 | M1 |
 | [workflow.md](workflow.md) | 分支、PR、会议、DoD、提交规范 | M1 |
 | [testing.md](testing.md) | 测试金字塔、Testcontainers、交叉验证、CI | M2 |
+| [compare.md](compare.md) | 一致性判定、匹配算法与差异页字段 | M2 |
 | [runbook.md](runbook.md) | 环境、命令、端口、排错 | M3 |
 | [engine-postgres.md](engine-postgres.md) | PG 方言、坑、验证 | M2 |
 | [engine-hive.md](engine-hive.md) | Hive 限制、fixture、验证 | M3 |

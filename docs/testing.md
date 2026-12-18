@@ -66,6 +66,8 @@
 
 ## 5. 与 bench 交叉验证
 
+M2 已完成 PostgreSQL 的 12 组验证。[实测数据与复现步骤](evidence/m2-stage6/README.md)保留双方原始哈希，下面的哈希比较使用同一列投影和同一编码。
+
 ```text
 同一 golden + 同一查询 + 同一引擎
   Python bench 跑一次 → hash_py

@@ -84,6 +84,18 @@ class CasePlannerTest {
     }
 
     @Test
+    void keepsExplicitNullFiltersReadOnlyInRequestAndGolden() throws IOException {
+        queryCase.setDefinition(queryCase.getDefinition().replace("\"year_from\": 1900", "\"genre_id\": null"));
+        var file = root.resolve("movie-dw/golden/B01.json");
+        Files.writeString(file, Files.readString(file).replace("\"year_from\": 1900", "\"genre_id\": null"));
+        var plan = planner.plan(suite, queryCase, "postgres");
+        assertThat(plan.request().parameters()).containsEntry("genre_id", null);
+        assertThat(plan.golden().params()).containsEntry("genre_id", null);
+        assertThatThrownBy(() -> plan.request().parameters().clear()).isInstanceOf(UnsupportedOperationException.class);
+        assertThatThrownBy(() -> plan.golden().params().clear()).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
     void assemblesRequestFromPackAndCaseSnapshot() {
         CasePlan plan = planner.plan(suite, queryCase, "postgres");
 

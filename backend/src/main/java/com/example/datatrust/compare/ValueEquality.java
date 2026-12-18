@@ -1,10 +1,12 @@
 package com.example.datatrust.compare;
 
+import static com.example.datatrust.compare.Normalizer.decimal;
+import static com.example.datatrust.compare.Normalizer.isInfinite;
+import static com.example.datatrust.compare.Normalizer.isNaN;
+
 import java.math.BigDecimal;
-import java.math.MathContext;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * 跨引擎取值比较的唯一规则。
@@ -17,15 +19,12 @@ import java.util.Locale;
  * <ul>
  *   <li>{@code null} 只与 {@code null} 相等；</li>
  *   <li>数值按 {@code |a-b| <= tolerance * max(1, |a|, |b|)} 比较，{@code -0.0} 与 {@code 0.0} 相等；</li>
- *   <li>其余类型按 {@code String.valueOf} 去首尾空白后比较（Hive 的 {@code char} 补空格、
- *       Neo4j 的 {@code Long} 与 {@code Integer} 都靠这条收敛）。</li>
+ *   <li>带时区的时间按同一瞬间比较，文本忽略首尾空白和大小写。</li>
  * </ul>
  *
  * <p>纯函数，无数据库依赖。
  */
 public final class ValueEquality {
-
-    private static final MathContext MATH = MathContext.DECIMAL64;
 
     private ValueEquality() {
     }
@@ -40,12 +39,15 @@ public final class ValueEquality {
         if (left instanceof Boolean a && right instanceof Boolean b) {
             return a.equals(b);
         }
-        return text(left).equals(text(right));
+        return Normalizer.text(left).equals(Normalizer.text(right));
     }
 
     private static boolean numbersEqual(Number left, Number right, double tolerance) {
         if (isNaN(left) || isNaN(right)) {
             return isNaN(left) && isNaN(right);
+        }
+        if (isInfinite(left) || isInfinite(right)) {
+            return isInfinite(left) && isInfinite(right) && left.doubleValue() == right.doubleValue();
         }
         BigDecimal a = decimal(left);
         BigDecimal b = decimal(right);
@@ -56,16 +58,6 @@ public final class ValueEquality {
         BigDecimal scale = a.abs().max(b.abs()).max(BigDecimal.ONE);
         BigDecimal allowed = BigDecimal.valueOf(Math.max(tolerance, 0)).multiply(scale);
         return gap.compareTo(allowed) <= 0;
-    }
-
-    private static boolean isNaN(Number number) {
-        if (number instanceof Double value) {
-            return value.isNaN();
-        }
-        if (number instanceof Float value) {
-            return value.isNaN();
-        }
-        return false;
     }
 
     /**
@@ -95,13 +87,10 @@ public final class ValueEquality {
         if (value == null) {
             return "null";
         }
-        if (value instanceof Number number) {
-            if (isNaN(number)) {
-                return "NaN";
-            }
-            return decimal(number).stripTrailingZeros().toPlainString();
+        if (value instanceof Number) {
+            return Normalizer.cell(value);
         }
-        return String.valueOf(value).trim();
+        return Normalizer.temporal(value).toString().trim();
     }
 
     private static int indexOf(List<String> columns, String column) {
@@ -113,20 +102,4 @@ public final class ValueEquality {
         return -1;
     }
 
-    private static BigDecimal decimal(Number number) {
-        if (number instanceof BigDecimal value) {
-            return value;
-        }
-        if (number instanceof Double || number instanceof Float) {
-            double value = number.doubleValue();
-            if (Double.isNaN(value) || Double.isInfinite(value)) {
-                return BigDecimal.valueOf(value);
-            }
-            return new BigDecimal(number.toString(), MATH);
-        }
-        return new BigDecimal(number.toString(), MATH);
-    }
-
-    private static String text(Object value) {
-        return String.valueOf(value).trim().toLowerCase(Locale.ROOT);
-    }}
+}
