@@ -35,7 +35,7 @@
 | [engine-neo4j.md](engine-neo4j.md) | Cypher、图归一化、验证 | M4 |
 | [decisions/](decisions/) | ADR：JMS、分工、元数据存储、Hive 策略 | 全员 |
 | [rfcs/](rfcs/) | 契约变更流程与模板 | M1 |
-| [ai4se/](ai4se/) | 阶段日志、模板、每人记录 | 全员，M1 汇总 |
+| [ai4se/](ai4se/) | 五阶段索引（`stages.md`）、阶段日志、模板、每人记录、设计输入与 commit 存档 | 全员，M1 汇总 |
 
 ## 写作约定
 
@@ -46,6 +46,8 @@
 - 每篇文档头部写 Owner 和最后更新日期。
 
 ## 上游文档
+
+> 三份设计文档的副本已归档到 [`ai4se/inputs/`](ai4se/inputs/)（源码交付包自带证据）；工作区根目录原稿仍是历史输入，口径以本目录为准。
 
 | 文档 | 用途 |
 |---|---|

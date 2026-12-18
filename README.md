@@ -122,17 +122,21 @@ datatrust/
 
 ## 当前状态
 
-- [x] 目录骨架、Maven、Spring Boot、Flyway
+> 更新：2026-12-18（M2、M4 已合入 `main`；M3 尚未交付）
+
+- [x] 目录骨架、Maven、Spring Boot、Flyway（V1–V5，14 张表）
 - [x] `QueryExecutor` SPI + 三个深度块端口（`ComparisonEngine` / `RunOrchestrator` / `LineageService`）
-- [x] Flyway V1–V4（基线 / 验收模型 / 4 态问题 / 证据来源）；14 个实体 + Repository
-- [x] Docker Compose（PostgreSQL / Neo4j / ActiveMQ；`--profile hive` 追加单机 Spark 3.5.1，已验证）
-- [x] CI 骨架；`mvn test`、`npm run build`、compose config 本地通过
-- [x] 17 条契约 / 33 个实现声明；19 个真实 golden
-- [x] 分工、契约 v1.0、流程、任务卡、开工说明、AI4SE 文档
-- [ ] `movie_dw` 导入脚本 + PG executor + B01 端到端（M2，W1）
-- [ ] 比较引擎实现 + 25 个单测（M2，W1）
-- [ ] JMS 编排 + `recorded/` 回放执行器（M3，W1）
-- [ ] Neo4j 血缘与影响分析（M4，W1）
-- [ ] 24 项断言、问题台账、Gate、报告、UI 接真实 API（W2–W3）
+- [x] 数据源注册（`EngineRegistry`）、套件导入、单条用例执行链（`CasePlanner → CaseRunner → ResultRecorder`）
+- [x] 一致性比较引擎（归一化、行哈希、容差匹配、字段级差异）与 PostgreSQL 执行器 + 11 条查询 + 24 条规则（M2，PR #2 已合入）
+- [x] Neo4j 执行器 + 12 条 Cypher + 血缘/影响分析（M4，已合入）
+- [x] 问题台账（4 态 + 自动建单/关闭）、Gate 评估、差异视图、契约包状态面板
+- [x] React 前端 6 页接真实 API
+- [x] Docker Compose（PostgreSQL / Neo4j / ActiveMQ；`--profile hive` 追加单机 Spark 3.5.1）
+- [x] CI：`mvn verify`、`npm run build`、compose config、`validate_pack.py`
+- [x] 17 条契约 / 33 个实现声明（postgres 11 / hive 10 / neo4j 12）；19 个真实 golden；`movie_dw_sample` 装载脚本
+- [x] 分工、契约 v1.1、流程、任务卡、开工说明、AI4SE 五阶段索引与 commit 存档
+- [ ] **JMS 异步编排**（`RunOrchestrator` 实现）+ Hive 执行器 + 10 条 Hive 查询（M3）——当前由 `FallbackRunOrchestrator` 兜底，运行会被标为 `FAILED`
+- [ ] 24 条断言的通用执行器（`assertion/` 目前只有实体与仓储）
+- [ ] 报告渲染（JSON + Markdown）与 `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）
 
 范围与“明确不做”清单见 `../DataTrust-项目设计.md`。

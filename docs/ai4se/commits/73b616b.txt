@@ -1,0 +1,32 @@
+commit 73b616bd891ff533b21507e38f5e7785a9421661
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Mon Dec 14 23:00:34 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Mon Dec 14 23:00:34 2026 +0800
+
+    docs(runbook): note that sample.sqlite is a generated file, absent after a fresh clone
+---
+ docs/runbook.md | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/docs/runbook.md b/docs/runbook.md
+index a43ae8e..cdb73f3 100644
+--- a/docs/runbook.md
++++ b/docs/runbook.md
+@@ -70,11 +70,15 @@ python scripts/load_sample_pg.py --sqlite "../数据存储与管理/final/data/s
+ | 数据 | 大小 | 位置 | 用途 |
+ |---|---|---|---|
+ | 交付包 `电影数据集.sqlite` | 2.29 GiB | 组员云盘（见 ETL 项目 `data/DOWNLOAD.md`） | 全量基线 |
+-| 抽样库 `sample.sqlite` | 104 MiB | ETL 项目 `data/sample.sqlite`；**没有 ETL 仓库的向 M1 要** | golden 与验收 |
++| 抽样库 `sample.sqlite` | 104 MiB | 不在任何仓库里（`*.sqlite` 被忽略）；在 ETL 项目本地 `data/sample.sqlite`，或向 R1 要 | golden 与验收 |
+ 
+ > **注意**：交付包是**全量**，不是抽样。用交付包建出来的库是 `movie_dw`（253,059 商品），
+ > 不能拿去跑验收。验收只需要上面那份 104 MiB 的 `sample.sqlite`，不需要下载 2.29 GiB。
+ 
++> `sample.sqlite` 是生成物，`git clone` 之后本地没有。要么向 R1 要那份（认 sha256），
++> 要么在 ETL 仓库用 `python scripts/make_sample.py` 生成——前提是 `MOVIE_DATA_DB` 指向
++> `20261202` 那一版交付包，否则抽出来的不是同一批行。
++
+ 抽样库校验（2026-12-10，已在本机复核一致）：
+ 
+ ```text

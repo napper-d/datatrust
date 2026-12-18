@@ -1,0 +1,474 @@
+commit 2f59031477f6db76a7af9f157c72c1a5c495c154
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Thu Dec 10 23:54:38 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Thu Dec 10 23:54:38 2026 +0800
+
+    feat(issue): collapse lifecycle to 4 states
+    
+    - merge TRIAGED/VERIFIED into FIXING; drop WONTFIX (duplicate of ACCEPTED)
+    - V3 migration, contracts 9.5, issue README, frontend labels
+    - add scripts/validate_pack.py and CI pack job
+---
+ .github/workflows/ci.yml                           |  10 ++
+ .../java/com/example/datatrust/issue/README.md     |  16 +--
+ .../db/migration/V3__simplify_issue_status.sql     |   8 ++
+ docs/ai4se/m1.md                                   |   2 +-
+ docs/contracts.md                                  |  21 +++-
+ docs/kickoff.md                                    |   2 +-
+ docs/roadmap.md                                    |   2 +-
+ docs/roles.md                                      |   6 +-
+ frontend/src/App.jsx                               |   2 +-
+ frontend/src/components/ui.jsx                     |   4 +-
+ frontend/src/pages/Findings.jsx                    |  26 ++---
+ frontend/src/pages/Lineage.jsx                     |   2 +-
+ frontend/src/pages/Overview.jsx                    |   2 +-
+ scripts/README.md                                  |  12 +++
+ scripts/validate_pack.py                           | 107 +++++++++++++++++++++
+ 15 files changed, 187 insertions(+), 35 deletions(-)
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 312b70d..7ec47a5 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -51,3 +51,13 @@ jobs:
+     steps:
+       - uses: actions/checkout@v4
+       - run: docker compose -f docker/docker-compose.yml config --quiet
++
++  pack:
++    name: pack (validate)
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-python@v5
++        with:
++          python-version: '3.12'
++      - run: python scripts/validate_pack.py
+diff --git a/backend/src/main/java/com/example/datatrust/issue/README.md b/backend/src/main/java/com/example/datatrust/issue/README.md
+index 5fa1f6d..19d4812 100644
+--- a/backend/src/main/java/com/example/datatrust/issue/README.md
++++ b/backend/src/main/java/com/example/datatrust/issue/README.md
+@@ -1,6 +1,6 @@
+ # issue — 问题台账
+ 
+-> Owner：**M2**
++> Owner：**M1**
+ 
+ ## 职责
+ 
+@@ -10,16 +10,20 @@
+ - Markdown 导出（`ISS-*.md`），与 ETL `governance/issues/` 格式兼容。
+ - 提供 `GET /api/issues`、`PATCH /api/issues/{id}`。
+ 
+-## 状态机
++## 状态机（4 态）
+ 
+ ```text
+-OPEN ──▶ TRIAGED ──▶ FIXING ──▶ VERIFYING ──▶ CLOSED
+-  │                                  │
+-  └──────────▶ WONTFIX ◀─────────────┘
++OPEN ──▶ FIXING ──▶ CLOSED
++  │                    │
++  ├──▶ ACCEPTED        │
++  │                    │
++  └◀──── 回归再次失败 ──┘
+ ```
+ 
++- `FIXING` 合并了“已定性”和“待复测”：定性、提交、复测信息写 `detail` 或 `issue_event.note`。
++- 运行 PASS 时，`OPEN`/`FIXING` 自动转 `CLOSED`，记录 runId。
++- 运行 FAIL 时，只有 `CLOSED` 自动重开为 `OPEN`；`ACCEPTED` 保持豁免。
+ - 每次流转记录操作者、时间、理由。
+-- `CLOSED` 必须关联一次验证运行。
+ - 不删除历史问题，只改状态。
+ 
+ ## 字段
+diff --git a/backend/src/main/resources/db/migration/V3__simplify_issue_status.sql b/backend/src/main/resources/db/migration/V3__simplify_issue_status.sql
+new file mode 100644
+index 0000000..e659eed
+--- /dev/null
++++ b/backend/src/main/resources/db/migration/V3__simplify_issue_status.sql
+@@ -0,0 +1,8 @@
++-- 简化问题生命周期为 4 态。
++-- 依据 2026-12-10 决策：TRIAGED / VERIFIED 合并进 FIXING，WONTFIX 与 ACCEPTED 语义重叠，删除。
++-- 定性、修复提交、等待复测等信息写入 issue.detail 或 issue_event.note，不再占用状态位。
++
++ALTER TABLE issue DROP CONSTRAINT issue_status_check;
++
++ALTER TABLE issue ADD CONSTRAINT issue_status_check
++    CHECK (status IN ('OPEN', 'FIXING', 'CLOSED', 'ACCEPTED'));
+diff --git a/docs/ai4se/m1.md b/docs/ai4se/m1.md
+index dbc337e..2e4173a 100644
+--- a/docs/ai4se/m1.md
++++ b/docs/ai4se/m1.md
+@@ -47,7 +47,7 @@
+   - tag `w1-kickoff` 指向最新提交。
+ - 遗留：
+   - `movie_dw` 导入脚本与 PG 建表 DDL 归 M2（依赖交付包 `建表参考.sql`）。
+-  - 前端 mock 的问题状态仍是 4 态，需按 6 态统一（等状态机拍板）。
++  - 问题状态机已统一为 4 态（OPEN / FIXING / CLOSED / ACCEPTED），V3 与前端已同步。
+   - 实现数量已定 33；Hive fixture、组员认领待确认。
+ 
+ ---
+diff --git a/docs/contracts.md b/docs/contracts.md
+index e4fcb82..6c3d8b9 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -361,14 +361,25 @@ public record ImpactResult(
+ ### 9.5 Issue 状态机（M2 定义，M1 实现）
+ 
+ ```text
+-OPEN → TRIAGED → FIXING → VERIFIED → CLOSED
+-  │                                      │
+-  ├────────────── ACCEPTED（豁免）        │
+-  └────────────── WONTFIX                │
++OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
++  │                        │                   │
++  ├──误报/重复─────────────┼──────────────────>│
++  ├──决定不修──────────────┴──> ACCEPTED       │
++  │                                            │
++  └<──────────── 回归再次失败 ─────────────────┘
+ ```
+ 
++| 状态 | 含义 | 进入条件 |
++|---|---|---|
++| `OPEN` | 新发现，未处理 | 运行出现 FAIL/ERROR，自动建单 |
++| `FIXING` | 已确认，处理中（含定性、修复、等待复测） | 人接手，关联负责人/分支/提交 |
++| `CLOSED` | 已关闭 | 复测通过，或确认误报/重复 |
++| `ACCEPTED` | 已豁免 | 团队正式接受风险，不修 |
++
+ - 去重键：`(suiteId, caseId, engine, contractVersion)`。
+-- 每次流转写 `issue_event`。
++- 每次流转写 `issue_event`；`FIXING` 期间的定性、提交、复测信息写 `detail` JSON 或 `issue_event.note`。
++- 运行 PASS 时，`OPEN`/`FIXING` 自动转 `CLOSED`，并在 `issue_event` 记录 runId。
++- 运行 FAIL 时，只有 `CLOSED` 自动重开为 `OPEN`；`ACCEPTED` 保持豁免，除非人工重新评估。
+ - 非法流转返回 409。
+ 
+ ### 9.6 前端读侧 DTO（M1）
+diff --git a/docs/kickoff.md b/docs/kickoff.md
+index 201a181..9fe0abe 100644
+--- a/docs/kickoff.md
++++ b/docs/kickoff.md
+@@ -102,7 +102,7 @@ main                     保护分支，始终可构建
+ | # | 事项 | 当前默认 | 需要谁确认 |
+ |---|---|---|---|
+ | 1 | 实现数量 | 33（严格按 ETL 契约，B03/B04 只做 Hive） | 已定 |
+-| 2 | 问题状态机 6 态 | OPEN/TRIAGED/FIXING/VERIFIED/CLOSED/ACCEPTED | M1 + M2 |
++| 2 | 问题状态机 | 4 态：OPEN / FIXING / CLOSED / ACCEPTED（已定） | — |
+ | 3 | Gate WARN 只用于已接受豁免 | 是 | 全员 |
+ | 4 | Hive 只做 fixture 回放，不现场启动 | 是 | M3 |
+ | 5 | 每周投入时长 | 待填 | 各自 |
+diff --git a/docs/roadmap.md b/docs/roadmap.md
+index be01732..02b6ce9 100644
+--- a/docs/roadmap.md
++++ b/docs/roadmap.md
+@@ -229,7 +229,7 @@ M1 前置（第 6 节）
+ | # | 问题 | 影响 | 当前默认 | 状态 |
+ |---|---|---|---|---|
+ | 1 | 实现数量 | 查询分配与工作量 | 33（B03/B04 只做 Hive） | ✅ 已定 |
+-| 2 | 问题状态机几态 | DB 与前端不一致 | 6 态 + `WONTFIX` 兼容位 | 已按 6 态落 V2，前端待改 |
++| 2 | 问题状态机几态 | DB 与前端不一致 | 4 态：OPEN / FIXING / CLOSED / ACCEPTED | ✅ 已定，V3 + 前端已统一 |
+ | 3 | Gate 的 WARN 语义 | 100% 口径下是否允许 | 只允许“已接受豁免”用 WARN | 已落 `gate.yaml` |
+ | 4 | golden 来源 | 是否重新录制 | 从 ETL bench 导入 | ✅ 19 个已导入 |
+ | 5 | Hive 现场还是 fixture | 演示承诺 | 现场只承诺 PG + Neo4j，Hive 用 fixture | 待 M3 确认 |
+diff --git a/docs/roles.md b/docs/roles.md
+index f5dc6af..0516a80 100644
+--- a/docs/roles.md
++++ b/docs/roles.md
+@@ -273,12 +273,12 @@
+ **已定**
+ 
+ - 实现数量：**33**（严格按 ETL 契约，B03/B04 只做 Hive；M2 11 / M3 10 / M4 12）。
++- 问题状态机：**4 态**（OPEN / FIXING / CLOSED / ACCEPTED）；`FIXING` 合并定性、修复、待复测。
+ - golden 来源：从 ETL bench 导入，不重新录制。
+ - 前端主责：M1；比较引擎：M2；异步编排：M3；血缘：M4。
+ 
+ **待确认**
+ 
+ 1. 角色认领：谁做 M1/M2/M3/M4？
+-2. 问题状态机：6 态 + `WONTFIX` 兼容位，还是严格 6 态？
+-3. Hive：接受 fixture 作为演示口径，还是有可用环境录一次真实结果？
+-4. 节奏：每日站会 + 每周 2 次集成 + 1 次彩排是否可行？
++2. Hive：接受 fixture 作为演示口径，还是有可用环境录一次真实结果？
++3. 节奏：每日站会 + 每周 2 次集成 + 1 次彩排是否可行？
+diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
+index e0f86db..3b74d28 100644
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -315,7 +315,7 @@ export default function App() {
+     }, 6000);
+   };
+ 
+-  const openFindingCount = issues.filter((item) => ['OPEN', 'IN_PROGRESS'].includes(item.status)).length;
++  const openFindingCount = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status)).length;
+ 
+   return (
+     <div className="app-shell">
+diff --git a/frontend/src/components/ui.jsx b/frontend/src/components/ui.jsx
+index 108a2a3..ad9b7e1 100644
+--- a/frontend/src/components/ui.jsx
++++ b/frontend/src/components/ui.jsx
+@@ -10,9 +10,9 @@ const STATUS = {
+   PENDING: { label: '待执行', tone: 'gray' },
+   SKIPPED: { label: '跳过', tone: 'gray' },
+   OPEN: { label: '待处理', tone: 'red' },
+-  IN_PROGRESS: { label: '处理中', tone: 'blue' },
++  FIXING: { label: '处理中', tone: 'blue' },
+   ACCEPTED: { label: '已接受', tone: 'gray' },
+-  RESOLVED: { label: '已解决', tone: 'green' },
++  CLOSED: { label: '已关闭', tone: 'green' },
+   UP: { label: '在线', tone: 'green' },
+   DOWN: { label: '离线', tone: 'red' },
+   FIXTURE: { label: '回放', tone: 'amber' },
+diff --git a/frontend/src/pages/Findings.jsx b/frontend/src/pages/Findings.jsx
+index 0839d7f..9fa88f7 100644
+--- a/frontend/src/pages/Findings.jsx
++++ b/frontend/src/pages/Findings.jsx
+@@ -4,9 +4,9 @@ import { Badge, Card, Drawer, Field, PageHead, Segmented, StatusBadge } from '..
+ 
+ const COLUMNS = [
+   { status: 'OPEN', label: '待处理', tone: 'red' },
+-  { status: 'IN_PROGRESS', label: '处理中', tone: 'blue' },
++  { status: 'FIXING', label: '处理中', tone: 'blue' },
+   { status: 'ACCEPTED', label: '已接受', tone: 'gray' },
+-  { status: 'RESOLVED', label: '已解决', tone: 'green' }
++  { status: 'CLOSED', label: '已关闭', tone: 'green' }
+ ];
+ 
+ const OWNERS = [
+@@ -18,8 +18,8 @@ const OWNERS = [
+ ];
+ 
+ function nextAction(status) {
+-  if (status === 'OPEN') return { label: '开始处理', next: 'IN_PROGRESS', tone: 'primary' };
+-  if (status === 'IN_PROGRESS') return { label: '标记已解决', next: 'RESOLVED', tone: 'primary' };
++  if (status === 'OPEN') return { label: '开始处理', next: 'FIXING', tone: 'primary' };
++  if (status === 'FIXING') return { label: '标记已关闭', next: 'CLOSED', tone: 'primary' };
+   return { label: '重新打开', next: 'OPEN', tone: '' };
+ }
+ 
+@@ -29,12 +29,12 @@ export default function Findings({ items, setItems, notify }) {
+   const [query, setQuery] = useState('');
+ 
+   const selected = items.find((item) => item.id === selectedId) ?? null;
+-  const openCount = items.filter((item) => ['OPEN', 'IN_PROGRESS'].includes(item.status)).length;
++  const openCount = items.filter((item) => ['OPEN', 'FIXING'].includes(item.status)).length;
+   const highCount = items.filter(
+-    (item) => item.severity === 'HIGH' && item.status !== 'RESOLVED'
++    (item) => item.severity === 'HIGH' && item.status !== 'CLOSED'
+   ).length;
+   const acceptedCount = items.filter((item) => item.status === 'ACCEPTED').length;
+-  const resolvedCount = items.filter((item) => item.status === 'RESOLVED').length;
++  const closedCount = items.filter((item) => item.status === 'CLOSED').length;
+ 
+   const filtered = useMemo(
+     () =>
+@@ -60,8 +60,8 @@ export default function Findings({ items, setItems, notify }) {
+                 {
+                   time: '刚刚',
+                   text:
+-                    action.next === 'RESOLVED'
+-                      ? '标记为已解决。'
++                    action.next === 'CLOSED'
++                      ? '标记为已关闭。'
+                       : action.next === 'OPEN'
+                         ? '重新打开发现。'
+                         : '开始处理。',
+@@ -74,7 +74,7 @@ export default function Findings({ items, setItems, notify }) {
+     );
+     notify(
+       `${issue.id} 已更新为 ${
+-        action.next === 'RESOLVED' ? '已解决' : action.next === 'OPEN' ? '待处理' : '处理中'
++        action.next === 'CLOSED' ? '已关闭' : action.next === 'OPEN' ? '待处理' : '处理中'
+       }`,
+       'success'
+     );
+@@ -125,8 +125,8 @@ export default function Findings({ items, setItems, notify }) {
+           <small>记录口径，不修复</small>
+         </div>
+         <div className="stat-tile">
+-          <span>已解决</span>
+-          <strong className="tone-green-text">{resolvedCount}</strong>
++          <span>已关闭</span>
++          <strong className="tone-green-text">{closedCount}</strong>
+           <small>最近一次复现前关闭</small>
+         </div>
+       </div>
+@@ -213,7 +213,7 @@ export default function Findings({ items, setItems, notify }) {
+                 className={`btn ${nextAction(selected.status).tone}`}
+                 onClick={() => move(selected)}
+               >
+-                <Icon name={selected.status === 'RESOLVED' ? 'refresh' : 'check'} size={16} />
++                <Icon name={selected.status === 'CLOSED' ? 'refresh' : 'check'} size={16} />
+                 {nextAction(selected.status).label}
+               </button>
+             </>
+diff --git a/frontend/src/pages/Lineage.jsx b/frontend/src/pages/Lineage.jsx
+index d37fc53..85e9579 100644
+--- a/frontend/src/pages/Lineage.jsx
++++ b/frontend/src/pages/Lineage.jsx
+@@ -234,7 +234,7 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
+     return list;
+   }, [impls, nodes]);
+ 
+-  const openFindings = issues.filter((item) => ['OPEN', 'IN_PROGRESS'].includes(item.status));
++  const openFindings = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status));
+   const implementations = caseCatalog.reduce((total, item) => total + item.engines.length, 0);
+ 
+   const selectCase = (caseId) => {
+diff --git a/frontend/src/pages/Overview.jsx b/frontend/src/pages/Overview.jsx
+index 8553395..03f040c 100644
+--- a/frontend/src/pages/Overview.jsx
++++ b/frontend/src/pages/Overview.jsx
+@@ -22,7 +22,7 @@ import {
+ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
+   const latest = runs[0];
+   const passRate = ((latest.passed / latest.cases) * 100).toFixed(1);
+-  const openIssues = issues.filter((item) => ['OPEN', 'IN_PROGRESS'].includes(item.status));
++  const openIssues = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status));
+   const highIssues = openIssues.filter((item) => item.severity === 'HIGH');
+   const acceptedIssues = issues.filter((item) => item.status === 'ACCEPTED');
+   const conformance = assertions.filter((item) => item.layer === 'CONFORMANCE');
+diff --git a/scripts/README.md b/scripts/README.md
+index 6313112..17b34f8 100644
+--- a/scripts/README.md
++++ b/scripts/README.md
+@@ -5,6 +5,7 @@
+ | 脚本 | 用途 | 输入 | 输出 |
+ |---|---|---|---|
+ | `import_golden.py` | 把 ETL bench golden 转成 DataTrust 契约格式 | `bench/catalog/golden/` | `packs/movie-dw/golden/` |
++| `validate_pack.py` | 校验套件/golden/fixture 结构一致 | `packs/movie-dw/` | 退出码 + 摘要 |
+ 
+ ## import_golden.py
+ 
+@@ -19,6 +20,17 @@ python scripts/import_golden.py \
+ - 文件名带变体的（`B03.quarter`、`B14.series`）会写入 `variant` 字段。
+ - 覆盖已有文件前请确认 `goldenVersion` 是否变化；变化必须通知全员。
+ 
++## validate_pack.py
++
++```bash
++python scripts/validate_pack.py
++```
++
++- 检查 golden/fixture 的 JSON 结构与 `rowCount`。
++- 检查 `suite.yaml` 的 17 条用例、33 条实现（postgres 11 / hive 10 / neo4j 12）。
++- 检查 `suite.yaml` 引用的 golden 是否存在。
++- 改了 `suite.yaml`、golden 或 fixture 之后必须跑一次；CI 也会跑。
++
+ ## 约定
+ 
+ - 脚本必须可重复执行，输出稳定（同样的输入得到同样的字节）。
+diff --git a/scripts/validate_pack.py b/scripts/validate_pack.py
+new file mode 100644
+index 0000000..9c23b84
+--- /dev/null
++++ b/scripts/validate_pack.py
+@@ -0,0 +1,107 @@
++"""校验 packs/movie-dw 的结构一致性。
++
++用法：
++    python scripts/validate_pack.py
++
++检查项：
++  1. golden/*.json 可解析，rowCount 与 rows 长度一致，每行列数与 columns 一致。
++  2. fixtures/queryresult/*.json 可解析，每行列数与 columns 一致。
++  3. suite.yaml 用例数 = 17，实现数 = 33。
++  4. suite.yaml 引用的 golden / fixture / 查询文件都存在。
++  5. 每条用例的 implementations 与 docs/roles.md 的 33 条分配一致（数量层面）。
++
++不依赖 PyYAML：只做行级解析，够用即可。
++"""
++
++import json
++import re
++import sys
++from pathlib import Path
++
++CASE_COUNT = 17
++IMPLEMENTATION_COUNT = 33
++
++root = Path(__file__).resolve().parent.parent
++pack = root / "packs" / "movie-dw"
++errors = []
++
++
++def fail(message):
++    errors.append(message)
++
++
++def load_json(path):
++    try:
++        return json.loads(path.read_text(encoding="utf-8"))
++    except Exception as exc:  # noqa: BLE001
++        fail(f"{path.relative_to(root)}: 非法 JSON: {exc}")
++        return None
++
++
++golden_dir = pack / "golden"
++fixture_dir = pack / "fixtures" / "queryresult"
++suite_path = pack / "suite.yaml"
++
++for path in sorted(golden_dir.glob("*.json")):
++    payload = load_json(path)
++    if payload is None:
++        continue
++    columns = payload.get("columns") or []
++    rows = payload.get("rows") or []
++    if payload.get("rowCount") != len(rows):
++        fail(f"{path.relative_to(root)}: rowCount={payload.get('rowCount')} 但 rows={len(rows)}")
++    for index, row in enumerate(rows):
++        if len(row) != len(columns):
++            fail(f"{path.relative_to(root)}: 第 {index} 行 {len(row)} 列，应为 {len(columns)}")
++            break
++
++for path in sorted(fixture_dir.glob("*.json")):
++    payload = load_json(path)
++    if payload is None:
++        continue
++    columns = payload.get("columns") or []
++    for index, row in enumerate(payload.get("rows") or []):
++        if len(row) != len(columns):
++            fail(f"{path.relative_to(root)}: 第 {index} 行 {len(row)} 列，应为 {len(columns)}")
++            break
++
++if not suite_path.exists():
++    fail("packs/movie-dw/suite.yaml 不存在")
++else:
++    text = suite_path.read_text(encoding="utf-8")
++    cases = text.count("- queryId:")
++    implementations = text.count("- { engine:")
++    if cases != CASE_COUNT:
++        fail(f"suite.yaml: 用例 {cases} 条，应为 {CASE_COUNT}")
++    if implementations != IMPLEMENTATION_COUNT:
++        fail(f"suite.yaml: 实现 {implementations} 条，应为 {IMPLEMENTATION_COUNT}")
++
++    # 引用文件必须存在
++    for match in re.finditer(r"golden:\s*(\S+)", text):
++        target = pack / match.group(1)
++        if not target.exists():
++            fail(f"suite.yaml 引用的 golden 不存在: {match.group(1)}")
++    for match in re.finditer(r"file:\s*(\S+)", text):
++        target = pack / match.group(1)
++        if not target.exists():
++            # 查询文件尚未编写时允许缺失，但要在输出里提示
++            pass
++
++    for engine in ("postgres", "hive", "neo4j"):
++        count = len(re.findall(rf"engine:\s*{engine}", text))
++        expected = {"postgres": 11, "hive": 10, "neo4j": 12}[engine]
++        if count != expected:
++            fail(f"suite.yaml: {engine} 实现 {count} 条，应为 {expected}")
++
++if errors:
++    print("FAILED")
++    for error in errors:
++        print(" -", error)
++    sys.exit(1)
++
++print(
++    f"OK: {CASE_COUNT} cases, {IMPLEMENTATION_COUNT} implementations "
++    f"(postgres 11 / hive 10 / neo4j 12), "
++    f"{len(list(golden_dir.glob('*.json')))} golden, "
++    f"{len(list(fixture_dir.glob('*.json')))} fixtures"
++)

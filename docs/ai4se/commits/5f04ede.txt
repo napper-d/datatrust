@@ -1,0 +1,541 @@
+commit 5f04edef1b5c906a389fd190ea1cc4d61ea65919
+Author:     huangmaojun666 <3487602092@qq.com>
+AuthorDate: Thu Dec 17 19:29:18 2026 +0800
+Commit:     huangmaojun666 <3487602092@qq.com>
+CommitDate: Thu Dec 17 19:29:18 2026 +0800
+
+    完成11条PostgreSQL基准查询，补充Golden一致性验证、API测试及相关文档
+---
+ .../executor/postgres/PostgresSampleIT.java        | 134 +++++++++++++++------
+ .../example/datatrust/web/SuiteAndRunApiTest.java  |  19 ++-
+ docs/engine-postgres.md                            |  40 +++++-
+ packs/movie-dw/queries/postgres/B01.sql            |   7 ++
+ packs/movie-dw/queries/postgres/B02.sql            |   7 ++
+ packs/movie-dw/queries/postgres/B05.sql            |  11 ++
+ packs/movie-dw/queries/postgres/B06.sql            |  17 +++
+ packs/movie-dw/queries/postgres/B07.sql            |  18 +++
+ packs/movie-dw/queries/postgres/B08.sql            |  11 ++
+ packs/movie-dw/queries/postgres/B09.sql            |  23 ++++
+ packs/movie-dw/queries/postgres/B11.sql            |   9 ++
+ packs/movie-dw/queries/postgres/B12.sql            |  12 ++
+ packs/movie-dw/queries/postgres/B13.sql            |   7 ++
+ packs/movie-dw/queries/postgres/B14.sql            |  24 ++++
+ 14 files changed, 294 insertions(+), 45 deletions(-)
+
+diff --git a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java
+index 3ae0f0f..a379ee7 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java
++++ b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java
+@@ -6,67 +6,131 @@ import static org.mockito.Mockito.when;
+ 
+ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.compare.CompareOptions;
+ import com.example.datatrust.compare.ComparisonEngineImpl;
+ import com.example.datatrust.compare.ComparisonInput;
+ import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.config.PackProperties;
+ import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryLanguage;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import com.example.datatrust.executor.spi.TableSchema;
++import com.example.datatrust.suite.CasePlanner;
+ import com.example.datatrust.suite.GoldenCase;
++import com.example.datatrust.suite.QueryCase;
++import com.example.datatrust.suite.SuiteDefinition;
++import com.example.datatrust.suite.SuiteYamlParser;
++import com.example.datatrust.suite.TestSuite;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+ import java.nio.file.Path;
++import java.util.ArrayList;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.Optional;
+-import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.AfterAll;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.DynamicTest;
++import org.junit.jupiter.api.TestFactory;
++import org.junit.jupiter.api.TestInstance;
+ import org.springframework.core.env.StandardEnvironment;
++import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
++import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+ 
+ /** 手动运行 -Dtest=PostgresSampleIT。只读连接现有抽样库，不创建或装载任何表。 */
++@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+ class PostgresSampleIT {
+-    @Test
+-    void compareExistingSampleWithB01() throws Exception {
+-        var pack = Path.of("../packs/movie-dw");
++    private final Path pack = Path.of("../packs/movie-dw");
++    private final ObjectMapper json = new ObjectMapper();
++    private final TestSuite suite = new TestSuite();
++    private PostgresConnections connections;
++    private PostgresQueryExecutor executor;
++    private CasePlanner planner;
++
++    @BeforeAll
++    void openSample() throws Exception {
+         var config = new ObjectMapper(new YAMLFactory()).readTree(pack.resolve("engines/postgres.yaml").toFile())
+                 .required("engine");
+         var profile = new EngineProfile();
+-        var json = new ObjectMapper();
+         profile.setConfig(json.writeValueAsString(Map.of("url", config.required("url").asText(),
+-                "username", config.required("username").asText(), "passwordRef", config.required("password").asText())));
++                "username", config.required("username").asText(), "passwordRef", config.required("password").asText(),
++                "timeoutMs", config.required("timeoutMs").asInt(), "maxRows", config.required("maxRows").asInt())));
+         var profiles = mock(EngineProfileRepository.class);
+         when(profiles.findByName("postgres")).thenReturn(Optional.of(profile));
++        planner = new CasePlanner(new PackLocator(new PackProperties(pack.getParent().toString())), profiles, json);
+         var defaults = new ExecutorProperties(60000, 10000);
+-        var connections = new PostgresConnections(profiles, json, new StandardEnvironment(), defaults);
+-        try {
+-            var tables = new PostgresSchemaIntrospector(connections).introspect();
+-            var names = tables.stream().map(TableSchema::name).toList();
+-            assertThat(names).containsExactlyInAnyOrder("entity", "entity_genre", "entity_person",
+-                    "entity_product", "entity_review_score", "genre_dim", "genre_entity_count",
+-                    "movie_review_year", "person", "person_alias", "product", "product_genre", "review");
+-            assertThat(tables).allMatch(table -> !table.primaryKey().isEmpty());
+-            var executor = new PostgresQueryExecutor(connections, defaults);
+-            var target = executor.execute(new QueryRequest("schema", EngineType.POSTGRES, QueryLanguage.SQL,
+-                    "SELECT current_database(), current_schema()", Map.of(), 0, 0));
+-            assertThat(target.rows()).isEqualTo(List.of(List.of("movie_dw_sample", "public")));
+-            var golden = json.readValue(pack.resolve("golden/B01.json").toFile(), GoldenCase.class);
+-            String sql = """
+-                    SELECT year, count(*) AS entity_count
+-                    FROM public.entity
+-                    WHERE year BETWEEN :year_from AND :year_to
+-                    GROUP BY year ORDER BY year
+-                    """;
+-            var result = executor.execute(new QueryRequest("B01", EngineType.POSTGRES, QueryLanguage.SQL,
+-                    sql, golden.params(), 0, 0));
+-            assertThat(result.truncated()).isFalse();
+-            assertThat(result.columns()).isEqualTo(golden.columns());
+-            var input = new ComparisonInput("B01", result.columns(), golden.rows(), result.rows(), null);
+-            var outcome = new ComparisonEngineImpl().compare(input, List.of("year"));
+-            assertThat(outcome.diff().isEmpty()).as("B01: %s", outcome.diff()).isTrue();
+-            System.out.printf("B01 PASS: movie_dw_sample.public.entity, %d tables, %d rows, %d ms, hash=%s%n",
+-                    tables.size(), result.rowCount(), result.elapsedMs(), outcome.resultHash());
+-        } finally {
++        connections = new PostgresConnections(profiles, json, new StandardEnvironment(), defaults);
++        executor = new PostgresQueryExecutor(connections, defaults);
++        var target = executor.execute(new QueryRequest("schema", EngineType.POSTGRES, QueryLanguage.SQL,
++                "SELECT current_database(), current_schema()", Map.of(), 0, 0));
++        assertThat(target.rows()).isEqualTo(List.of(List.of("movie_dw_sample", "public")));
++        var tables = new PostgresSchemaIntrospector(connections).introspect();
++        assertThat(tables).extracting(TableSchema::name).containsExactlyInAnyOrder("entity", "entity_genre",
++                "entity_person", "entity_product", "entity_review_score", "genre_dim", "genre_entity_count",
++                "movie_review_year", "person", "person_alias", "product", "product_genre", "review");
++        assertThat(tables).allMatch(table -> !table.primaryKey().isEmpty());
++    }
++
++    @AfterAll
++    void closePool() {
++        if (connections != null) {
+             connections.close();
+         }
+     }
++
++    @TestFactory
++    List<DynamicTest> verifyPostgresCases() throws Exception {
++        var definition = new SuiteYamlParser().parse(pack.resolve("suite.yaml"));
++        suite.setName(definition.id());
++        suite.setDefinition(json.writeValueAsString(Map.of("source", "packs/movie-dw", "defaults", definition.defaults())));
++        var queries = definition.cases().stream()
++                .filter(q -> q.implementations().stream().anyMatch(i -> "postgres".equals(i.engine()))).toList();
++        assertThat(queries).hasSize(11);
++        List<DynamicTest> tests = new ArrayList<>();
++        for (var query : queries) {
++            tests.add(DynamicTest.dynamicTest(query.queryId(), () -> verify(query, query.golden(), query.params())));
++            for (var entry : query.goldenVariants().entrySet()) {
++                tests.add(DynamicTest.dynamicTest(query.queryId() + "." + entry.getKey(), () -> {
++                    var variant = json.readValue(pack.resolve(entry.getValue()).toFile(), GoldenCase.class);
++                    verify(query, entry.getValue(), variant.params());
++                }));
++            }
++        }
++        return tests;
++    }
++
++    private void verify(SuiteDefinition.CaseDef query, String file, Map<String, Object> params) throws Exception {
++        QueryCase snapshot = new QueryCase();
++        snapshot.setId(1L);
++        snapshot.setQueryId(query.queryId());
++        snapshot.setDefinition(json.writeValueAsString(Map.of("params", params, "golden", file,
++                "output", query.output(), "key", query.key(), "implementations", query.implementations())));
++        var plan = planner.plan(suite, snapshot, "postgres");
++        var result = executor.execute(plan.request());
++        var golden = plan.golden();
++        assertThat(result.truncated()).isFalse();
++        assertThat(result.columns()).isEqualTo(golden.columns());
++        var engine = new ComparisonEngineImpl();
++        var input = new ComparisonInput(query.queryId(), result.columns(), golden.rows(), result.rows(), plan.options());
++        var outcome = engine.compare(input, query.key());
++        System.out.printf("%s %s rows=%d expected=%d elapsed=%dms hash=%s%n",
++                file, outcome.pass() ? "PASS" : "FAIL", result.rowCount(), golden.actualRowCount(),
++                result.elapsedMs(), outcome.resultHash());
++        assertThat(outcome.pass()).as("%s: %s", file, outcome.diff()).isTrue();
++
++        // 默认按多重集验收，再单独核对 SQL 的排序，以免漏掉同分时的顺序漂移。
++        var ordered = new CompareOptions(plan.options().tolerance(), false, true, plan.options().nullPolicy());
++        var byPosition = new ComparisonInput(query.queryId(), result.columns(), golden.rows(), result.rows(), ordered);
++        var orderCheck = engine.compare(byPosition, query.key());
++        assertThat(orderCheck.pass()).as("%s 排序: %s", file, orderCheck.diff()).isTrue();
++
++        if (Boolean.getBoolean("postgres.explain")) {
++            var lines = connections.read(query.queryId(), plan.request().timeoutMs(), connection ->
++                    new NamedParameterJdbcTemplate(new SingleConnectionDataSource(connection, true))
++                            .queryForList("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " + plan.request().body(),
++                                    plan.request().parameters(), String.class));
++            System.out.println("PLAN " + file + "\n" + String.join("\n", lines));
++        }
++    }
+ }
+diff --git a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+index dccdc76..eee6601 100644
+--- a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
++++ b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+@@ -1,6 +1,7 @@
+ package com.example.datatrust.web;
+ 
+ import static org.assertj.core.api.Assertions.assertThat;
++import static org.hamcrest.Matchers.equalTo;
+ import static org.hamcrest.Matchers.hasItem;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+@@ -11,12 +12,14 @@ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
+ import com.example.datatrust.suite.QueryCase;
+ import com.example.datatrust.suite.QueryCaseRepository;
++import com.example.datatrust.suite.SuiteYamlParser;
+ import com.example.datatrust.suite.TestResult;
+ import com.example.datatrust.suite.TestResultRepository;
+ import com.example.datatrust.suite.TestSuiteRepository;
+ import com.fasterxml.jackson.core.type.TypeReference;
+ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.ObjectMapper;
++import java.nio.file.Files;
+ import java.nio.file.Path;
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -190,6 +193,14 @@ class SuiteAndRunApiTest {
+ 
+     @Test
+     void packStatusReportsWhichFilesAreStillMissing() throws Exception {
++        // 其他引擎陆续交付时，接口的缺失清单必须与当前套件引用的文件一致。
++        Path pack = Path.of("../packs/movie-dw");
++        var queries = new SuiteYamlParser().parse(pack.resolve("suite.yaml")).cases().stream()
++                .flatMap(query -> query.implementations().stream()).toList();
++        assertThat(queries).filteredOn(impl -> impl.engine().equals("postgres")).hasSize(11)
++                .allMatch(impl -> Files.isRegularFile(pack.resolve(impl.file())));
++        var missing = queries.stream().map(impl -> impl.file())
++                .filter(file -> !Files.isRegularFile(pack.resolve(file))).toList();
+         mvc.perform(get("/api/packs"))
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$.length()").value(1))
+@@ -197,10 +208,10 @@ class SuiteAndRunApiTest {
+                 .andExpect(jsonPath("$[0].cases").value(17))
+                 .andExpect(jsonPath("$[0].implementations").value(33))
+                 .andExpect(jsonPath("$[0].checks[?(@.label == 'golden')].status", hasItem("OK")))
+-                // 查询正文还没写，界面必须直接说清楚，而不是等运行时报 33 个 ERROR。
+-                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem("MISSING")))
+-                .andExpect(jsonPath("$[0].missing").isNotEmpty())
+-                .andExpect(jsonPath("$[0].missingTotal").value(33));
++                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status",
++                        hasItem(missing.isEmpty() ? "OK" : "PARTIAL")))
++                .andExpect(jsonPath("$[0].missing", equalTo(missing.stream().limit(12).toList())))
++                .andExpect(jsonPath("$[0].missingTotal").value(missing.size()));
+     }
+ 
+     @Test
+diff --git a/docs/engine-postgres.md b/docs/engine-postgres.md
+index fc67660..acdff83 100644
+--- a/docs/engine-postgres.md
++++ b/docs/engine-postgres.md
+@@ -1,6 +1,6 @@
+ # PostgreSQL 引擎说明
+ 
+-> Owner：M2 ｜ 更新：2026-12-17 ｜ 状态：执行器、表结构读取和 B01 抽样验证已完成
++> Owner：M2 ｜ 更新：2026-12-17 ｜ 状态：11 条 PostgreSQL 查询及 B14 多实体变体已通过抽样验收
+ 
+ ## 连接
+ 
+@@ -21,20 +21,29 @@ docker start datatrust-postgres
+ mvn -f backend/pom.xml "-Dtest=PostgresSampleIT" test
+ ```
+ 
+-测试读取 `packs/movie-dw/engines/postgres.yaml`，校验当前数据库为 `movie_dw_sample`、schema 为 `public`，检查 10 张基础表、3 张派生表及主键，再从 `public.entity` 查询年度电影数并逐行比较 B01 Golden。
++测试先核对当前库为 `movie_dw_sample`、schema 为 `public`，检查 10 张基础表、3 张派生表及主键。随后按 `suite.yaml` 的 PostgreSQL 分配，用 CasePlanner 装配实际 SQL 与参数。每条查询均检查列名、列顺序、截断标志、多重集及返回行顺序。B14 另用 `golden/B14.series.json` 的 Rocky 参数检查多实体汇总。
++
++需要执行计划时，加上 `"-Dpostgres.explain=true"`。此选项在每次核对通过后额外执行一次只读的 `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`，计划与结果哈希见 `backend/target/surefire-reports/TEST-com.example.datatrust.executor.postgres.PostgresSampleIT.xml`。记录的 JDBC 耗时不含这次额外执行。
+ 
+ ## 查询范围（11 条）
+ 
+ B01、B02、B05–B09、B11–B14（共 11 条；B03/B04 按 ETL 契约只做 Hive）。
+ 
+-## 方言与坑
++## 查询口径
++
++- B02、B08、B11 分别使用 `movie_review_year`、`genre_entity_count`、`entity_review_score`。基础表更新后应同步刷新派生统计，避免比较到旧数据。B11 按未舍入均分筛选和排序。
++- B06、B07 先精确匹配姓名，全部未命中时才匹配 name_key。同名不同 ID 保留为不同人。主演要求排序字段只含数字且数值不大于 5。
++- B06、B07、B09 的严格模式保留来源为 imdb 或 imdb,page 的人物关系。B08 严格模式只统计有 IMDb 来源的影片。B09 按影片自连接演员，用固定 ID 顺序避免重复与自身配对。
++- B12 用左连接保留没有评论的实体。B13 的分母包含全部商品。B14 按年份、标题、实体 ID 确定第一部影片，未知年份排在最后。
++
++## PostgreSQL 注意事项
+ 
+ | 主题 | 说明 |
+ |---|---|
+ | NULL 排序 | PG 默认 `ASC` 时 NULLS LAST、`DESC` 时 NULLS FIRST；golden 可能依赖显式 `NULLS LAST` |
+ | 浮点 | `numeric` 与 `float8` 行为不同；均分保留 3 位用 `ROUND(...::numeric, 3)` |
+ | 整数除法 | 整数相除会截断；比例计算先转 `numeric` |
+-| 大小写 | 片名检索用 `LOWER(...) LIKE LOWER(...)` |
++| 大小写 | B05、B14 使用 `strpos(lower(...), lower(...))` 做字面子串匹配，百分号和下划线无通配含义 |
+ | 日期 | `review_date` 取年用 `EXTRACT(YEAR FROM ...)`；注意时区 |
+ | 空值 | 全量库 `entity.year` 空值率约 61.78%，抽样库约 1%，不要假设年份非空 |
+ | 关联 | 评论统计先 `JOIN product` 过滤 `v8_class='movie'` |
+@@ -55,10 +64,29 @@ B01、B02、B05–B09、B11–B14（共 11 条；B03/B04 按 ETL 契约只做 Hi
+ mvn -f backend/pom.xml test -Dtest=PostgresExecutorTest
+ ```
+ 
++### 2026-12-17 本机抽样验证
++
++以下为最后一轮单次 JDBC 耗时，包含结果读取。12 次查询按契约校验和按行顺序校验均通过，未发生截断。样本来自本机 Amazon Movies 的 SQLite 文件，文件 SHA-256 与 runbook 记录不同，10 张基础表行数和以下查询结果均已核对。
++
++| 用例 | 行数 | 毫秒 |
++|---|---:|---:|
++| B01 | 120 | 7 |
++| B02 | 15 | 7 |
++| B05 | 7 | 33 |
++| B06 | 1 | 16 |
++| B07 | 2 | 13 |
++| B08 | 25 | 4 |
++| B09 | 20 | 361 |
++| B11 | 20 | 4 |
++| B12 | 117 | 42 |
++| B13 | 7 | 5 |
++| B14 | 1 | 15 |
++| B14.series | 1 | 14 |
++
++B09 在严格模式下读取 42,894 条演员关系，自连接产生 187,703 条同片配对记录。哈希聚合分 5 批处理，使用 7,264 kB 临时磁盘空间。重复运行时单次耗时有波动，性能对比应采用多次测量。
++
+ ## 待办
+ 
+-- [ ] 第一周补全 11 条 SQL 与文件头注释。
+-- [ ] 记录每条查询的实际耗时与执行计划。
+ - [ ] 与 bench 的 Python 结果做 B01/B02/B09 交叉验证。
+ - [ ] 补充索引建议（只记录，不改上游 schema）。
+ 
+diff --git a/packs/movie-dw/queries/postgres/B01.sql b/packs/movie-dw/queries/postgres/B01.sql
+new file mode 100644
+index 0000000..0e886fc
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B01.sql
+@@ -0,0 +1,7 @@
++-- B01 | M2 | golden/B01.json
++-- 每部电影在 entity 中只有一行，年份范围包含两端，未知年份不参与统计。
++SELECT year, count(*) AS entity_count
++FROM public.entity
++WHERE year BETWEEN :year_from AND :year_to
++GROUP BY year
++ORDER BY year;
+diff --git a/packs/movie-dw/queries/postgres/B02.sql b/packs/movie-dw/queries/postgres/B02.sql
+new file mode 100644
+index 0000000..0bcd7be
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B02.sql
+@@ -0,0 +1,7 @@
++-- B02 | M2 | golden/B02.json
++-- 装载时按电影商品的评论日期汇总。均分只使用有评分的评论，计数保留全部评论。
++SELECT year, review_count,
++       round(rating_sum / nullif(rated_count, 0), 3) AS avg_rating
++FROM public.movie_review_year
++WHERE year BETWEEN :year_from AND :year_to
++ORDER BY year;
+diff --git a/packs/movie-dw/queries/postgres/B05.sql b/packs/movie-dw/queries/postgres/B05.sql
+new file mode 100644
+index 0000000..2777120
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B05.sql
+@@ -0,0 +1,11 @@
++-- B05 | M2 | golden/B05.json
++-- 按字面子串匹配，% 与 _ 不是通配符。评论连接可能重复商品，按 asin 去重。
++SELECT e.entity_id, e.display_title, e.year, e.size AS version_count,
++       count(DISTINCT ep.asin) AS product_count, count(r.review_id) AS review_count
++FROM public.entity e
++LEFT JOIN public.entity_product ep ON ep.entity_id = e.entity_id
++LEFT JOIN public.review r ON r.asin = ep.asin
++WHERE strpos(lower(e.display_title), lower(:keyword)) > 0
++GROUP BY e.entity_id
++ORDER BY review_count DESC, product_count DESC, e.entity_id COLLATE "C"
++LIMIT :limit;
+diff --git a/packs/movie-dw/queries/postgres/B06.sql b/packs/movie-dw/queries/postgres/B06.sql
+new file mode 100644
+index 0000000..8494439
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B06.sql
+@@ -0,0 +1,17 @@
++-- B06 | M2 | golden/B06.json
++-- 按姓名查询，优先保留全部精确命中，仅当无精确命中时使用 name_key。
++WITH candidates AS (
++    SELECT person_id, name, name = :person_name AS exact_match
++    FROM public.person
++    WHERE name = :person_name OR name_key = lower(:person_name)
++), chosen AS (
++    SELECT person_id, name FROM candidates
++    WHERE exact_match OR NOT EXISTS (SELECT 1 FROM candidates WHERE exact_match)
++)
++SELECT p.person_id, p.name, count(DISTINCT ep.entity_id) AS directed_count
++FROM chosen p
++JOIN public.entity_person ep USING (person_id)
++WHERE ep.role = 'director'
++  AND (NOT :strict OR ep.sources IN ('imdb', 'imdb,page'))
++GROUP BY p.person_id, p.name
++ORDER BY directed_count DESC, p.person_id COLLATE "C";
+diff --git a/packs/movie-dw/queries/postgres/B07.sql b/packs/movie-dw/queries/postgres/B07.sql
+new file mode 100644
+index 0000000..d366fe5
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B07.sql
+@@ -0,0 +1,18 @@
++-- B07 | M2 | golden/B07.json
++-- 同名演员分开计数。纯数字且数值不超过 5 的排序才计为主演，允许前导零。
++WITH candidates AS (
++    SELECT person_id, name, name = :person_name AS exact_match
++    FROM public.person
++    WHERE name = :person_name OR name_key = lower(:person_name)
++), chosen AS (
++    SELECT person_id, name FROM candidates
++    WHERE exact_match OR NOT EXISTS (SELECT 1 FROM candidates WHERE exact_match)
++)
++SELECT p.person_id, p.name, count(DISTINCT ep.entity_id) AS acted_count,
++       count(DISTINCT ep.entity_id) FILTER (WHERE ep.ordering ~ '^0*[0-5]$') AS lead_count
++FROM chosen p
++JOIN public.entity_person ep USING (person_id)
++WHERE ep.role = 'actor'
++  AND (NOT :strict OR ep.sources IN ('imdb', 'imdb,page'))
++GROUP BY p.person_id, p.name
++ORDER BY acted_count DESC, p.person_id COLLATE "C";
+diff --git a/packs/movie-dw/queries/postgres/B08.sql b/packs/movie-dw/queries/postgres/B08.sql
+new file mode 100644
+index 0000000..fba171b
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B08.sql
+@@ -0,0 +1,11 @@
++-- B08 | M2 | golden/B08.json
++-- 当前契约统计所有类型。派生表已按类型和实体去重，严格模式仅统计 IMDb 来源。
++WITH counts AS (
++    SELECT genre_id, CASE WHEN :strict THEN imdb_entity_count ELSE covered_entity_count END AS entity_count
++    FROM public.genre_entity_count
++)
++SELECT c.genre_id, g.name_zh, c.entity_count
++FROM counts c
++JOIN public.genre_dim g USING (genre_id)
++WHERE c.entity_count > 0
++ORDER BY c.entity_count DESC, c.genre_id COLLATE "C";
+diff --git a/packs/movie-dw/queries/postgres/B09.sql b/packs/movie-dw/queries/postgres/B09.sql
+new file mode 100644
+index 0000000..b1a3244
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B09.sql
+@@ -0,0 +1,23 @@
++-- B09 | M2 | golden/B09.json
++-- 按全部类型统计。entity_person 主键保证同一演员在同一影片只有一条 actor 边。
++-- 先用固定 ID 顺序排除自身和反向组合，再对入榜的演员对查询姓名。
++WITH actors AS (
++    SELECT entity_id, person_id COLLATE "C" AS id
++    FROM public.entity_person
++    WHERE role = 'actor'
++      AND (NOT :strict OR sources IN ('imdb', 'imdb,page'))
++), ranked AS (
++    SELECT a.id AS person1_id, b.id AS person2_id, count(*) AS collaboration_count
++    FROM actors a
++    JOIN actors b ON a.entity_id = b.entity_id AND a.id < b.id
++    GROUP BY a.id, b.id
++    HAVING count(*) >= :min_collaborations
++    ORDER BY collaboration_count DESC, a.id, b.id
++    LIMIT :top_n
++)
++SELECT r.person1_id, p.name AS person1_name, r.person2_id, q.name AS person2_name,
++       r.collaboration_count
++FROM ranked r
++JOIN public.person p ON p.person_id = r.person1_id
++JOIN public.person q ON q.person_id = r.person2_id
++ORDER BY r.collaboration_count DESC, r.person1_id, r.person2_id;
+diff --git a/packs/movie-dw/queries/postgres/B11.sql b/packs/movie-dw/queries/postgres/B11.sql
+new file mode 100644
+index 0000000..dddd54f
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B11.sql
+@@ -0,0 +1,9 @@
++-- B11 | M2 | golden/B11.json
++-- 使用按实体汇总的评论表，以未舍入的均分筛选和排序，最后保留三位小数。
++SELECT e.entity_id, e.display_title, e.year, s.review_count,
++       round(s.avg_rating_raw, 3) AS avg_rating
++FROM public.entity_review_score s
++JOIN public.entity e USING (entity_id)
++WHERE s.review_count >= :min_reviews AND s.avg_rating_raw >= :min_rating
++ORDER BY s.avg_rating_raw DESC, s.review_count DESC, s.entity_id COLLATE "C"
++LIMIT :top_n;
+diff --git a/packs/movie-dw/queries/postgres/B12.sql b/packs/movie-dw/queries/postgres/B12.sql
+new file mode 100644
+index 0000000..64a145f
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B12.sql
+@@ -0,0 +1,12 @@
++-- B12 | M2 | golden/B12.json
++-- 仅使用 IMDb 类型。左连接保留没有评论的电影，均分按评论而非电影加权。
++SELECT e.year, count(DISTINCT e.entity_id) AS entity_count,
++       count(r.review_id) AS review_count, round(avg(r.rating::numeric), 3) AS avg_rating
++FROM public.entity_genre g
++JOIN public.entity e USING (entity_id)
++LEFT JOIN public.entity_product ep USING (entity_id)
++LEFT JOIN public.review r USING (asin)
++WHERE g.genre_id = :genre_id AND g.source = 'imdb'
++  AND e.year BETWEEN :year_from AND :year_to
++GROUP BY e.year
++ORDER BY e.year;
+diff --git a/packs/movie-dw/queries/postgres/B13.sql b/packs/movie-dw/queries/postgres/B13.sql
+new file mode 100644
+index 0000000..a338c1d
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B13.sql
+@@ -0,0 +1,7 @@
++-- B13 | M2 | golden/B13.json
++-- 分母是所有商品，保留 movie 组。占比保留四位小数。
++SELECT v8_class, count(*) AS product_count,
++       round(count(*) / sum(count(*)) OVER (), 4) AS share
++FROM public.product
++GROUP BY v8_class
++ORDER BY product_count DESC, v8_class COLLATE "C" NULLS FIRST;
+diff --git a/packs/movie-dw/queries/postgres/B14.sql b/packs/movie-dw/queries/postgres/B14.sql
+new file mode 100644
+index 0000000..096609d
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B14.sql
+@@ -0,0 +1,24 @@
++-- B14 | M2 | golden/B14.json
++-- 另验 golden/B14.series.json。只返回一行汇总及首部影片，年份未知的排在最后。
++WITH films AS (
++    SELECT e.entity_id, e.display_title, e.year, e.size AS version_count,
++           count(DISTINCT ep.asin) AS product_count, count(r.review_id) AS review_count
++    FROM public.entity e
++    LEFT JOIN public.entity_product ep ON ep.entity_id = e.entity_id
++    LEFT JOIN public.review r ON r.asin = ep.asin
++    WHERE strpos(lower(e.display_title), lower(:keyword)) > 0
++    GROUP BY e.entity_id
++), totals AS (
++    SELECT count(*) AS entity_count, coalesce(sum(product_count), 0) AS product_count,
++           coalesce(sum(review_count), 0) AS review_count
++    FROM films
++), first_film AS (
++    SELECT * FROM films
++    ORDER BY year NULLS LAST, display_title COLLATE "C", entity_id COLLATE "C"
++    LIMIT 1
++)
++SELECT t.entity_count, t.product_count, t.review_count,
++       f.entity_id AS first_entity_id, f.display_title AS first_title, f.year AS first_year,
++       f.version_count AS first_version_count, f.product_count AS first_product_count,
++       f.review_count AS first_review_count
++FROM totals t LEFT JOIN first_film f ON true;

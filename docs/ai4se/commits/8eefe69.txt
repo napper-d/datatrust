@@ -1,0 +1,2541 @@
+commit 8eefe695b766edce45b2e11c46766c219ee2e2ac
+Author:     DataTrust <datatrust@example.com>
+AuthorDate: Fri Dec 11 14:30:06 2026 +0800
+Commit:     DataTrust <datatrust@example.com>
+CommitDate: Fri Dec 11 14:30:06 2026 +0800
+
+    feat(api): import suite.yaml, run API, issue ledger, unified errors
+    
+    SuiteYamlParser + SuiteImportService import packs/*/suite.yaml idempotently and collect every structural problem at once; a missing golden refuses the import (422) because there is no baseline to compare against.
+    
+    RunService/RunController expose POST /api/runs (202, submit after commit), run detail/results/diff and cancel. IssueService/IssueController add the read API and the 4-state manual transition (409 on illegal), with the rules centralised in IssueLifecycle for the later auto-close.
+    
+    FallbackRunOrchestrator is registered by auto-configuration only when no RunOrchestrator bean exists and marks runs FAILED instead of faking success, so the platform never emits false evidence. GlobalExceptionHandler gives every error the {code, message, details, traceId} shape.
+---
+ .../config/OrchestratorAutoConfiguration.java      |  25 ++
+ .../com/example/datatrust/config/PackLocator.java  |  70 ++++++
+ .../datatrust/config/PackNotFoundException.java    |  11 +
+ .../example/datatrust/config/PackProperties.java   |  19 ++
+ .../issue/IllegalIssueTransitionException.java     |  24 ++
+ .../example/datatrust/issue/IssueLifecycle.java    |  49 ++++
+ .../example/datatrust/issue/IssueRepository.java   |   2 +
+ .../com/example/datatrust/issue/IssueService.java  | 119 +++++++++
+ .../com/example/datatrust/issue/IssueStatus.java   |  28 +++
+ .../datatrust/suite/FallbackRunOrchestrator.java   | 101 ++++++++
+ .../datatrust/suite/InvalidSuiteException.java     |  22 ++
+ .../datatrust/suite/MissingGoldenException.java    |  26 ++
+ .../com/example/datatrust/suite/RunService.java    | 276 +++++++++++++++++++++
+ .../example/datatrust/suite/SuiteDefinition.java   |  65 +++++
+ .../datatrust/suite/SuiteImportService.java        | 188 ++++++++++++++
+ .../example/datatrust/suite/SuiteYamlParser.java   | 268 ++++++++++++++++++++
+ .../datatrust/suite/TestResultRepository.java      |   2 +
+ .../datatrust/suite/TestSuiteRepository.java       |   2 +
+ .../com/example/datatrust/web/ApiException.java    |  30 +++
+ .../java/com/example/datatrust/web/ErrorCode.java  |  27 ++
+ .../datatrust/web/GlobalExceptionHandler.java      | 107 ++++++++
+ .../com/example/datatrust/web/IssueController.java |  64 +++++
+ .../com/example/datatrust/web/RunController.java   |  77 ++++++
+ .../com/example/datatrust/web/SuiteController.java |  40 +++
+ .../datatrust/web/dto/CreateRunRequest.java        |  18 ++
+ .../example/datatrust/web/dto/ErrorResponse.java   |  12 +
+ .../com/example/datatrust/web/dto/IssueView.java   |  21 ++
+ .../datatrust/web/dto/PatchIssueRequest.java       |  11 +
+ .../example/datatrust/web/dto/ProgressView.java    |  14 ++
+ .../com/example/datatrust/web/dto/ResultDiff.java  |  14 ++
+ .../com/example/datatrust/web/dto/RunDetail.java   |  15 ++
+ .../example/datatrust/web/dto/RunResultView.java   |  19 ++
+ .../com/example/datatrust/web/dto/RunSummary.java  |  20 ++
+ .../datatrust/web/dto/SuiteImportResult.java       |  15 ++
+ .../example/datatrust/web/dto/SuiteSummary.java    |  15 ++
+ ...rk.boot.autoconfigure.AutoConfiguration.imports |   1 +
+ .../datatrust/issue/IssueLifecycleTest.java        |  51 ++++
+ .../datatrust/suite/SuiteYamlParserTest.java       | 112 +++++++++
+ .../example/datatrust/web/SuiteAndRunApiTest.java  | 141 +++++++++++
+ docs/ai4se/m1.md                                   |  27 ++
+ docs/contracts.md                                  |  10 +-
+ docs/runbook.md                                    |  26 ++
+ 42 files changed, 2182 insertions(+), 2 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/config/OrchestratorAutoConfiguration.java b/backend/src/main/java/com/example/datatrust/config/OrchestratorAutoConfiguration.java
+new file mode 100644
+index 0000000..cf09ec6
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/config/OrchestratorAutoConfiguration.java
+@@ -0,0 +1,25 @@
++package com.example.datatrust.config;
++
++import com.example.datatrust.suite.FallbackRunOrchestrator;
++import com.example.datatrust.suite.RunOrchestrator;
++import com.example.datatrust.suite.TestRunRepository;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import org.springframework.boot.autoconfigure.AutoConfiguration;
++import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
++import org.springframework.context.annotation.Bean;
++
++/**
++ * 只有在容器里没有 {@link RunOrchestrator} 实现时才注册兜底编排器。
++ *
++ * <p>写成自动配置而不是普通 {@code @Configuration}：自动配置在所有用户 bean 之后处理，
++ * {@code @ConditionalOnMissingBean} 才能可靠地看到 M3 的实现。M3 一交付，兜底自动消失。
++ */
++@AutoConfiguration
++public class OrchestratorAutoConfiguration {
++
++    @Bean
++    @ConditionalOnMissingBean(RunOrchestrator.class)
++    RunOrchestrator fallbackRunOrchestrator(TestRunRepository runs, ObjectMapper json) {
++        return new FallbackRunOrchestrator(runs, json);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/config/PackLocator.java b/backend/src/main/java/com/example/datatrust/config/PackLocator.java
+new file mode 100644
+index 0000000..f4cb525
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/config/PackLocator.java
+@@ -0,0 +1,70 @@
++package com.example.datatrust.config;
++
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Set;
++import org.springframework.stereotype.Component;
++
++/**
++ * 定位 {@code packs/{packId}/} 目录。
++ *
++ * <p>配置里的相对路径取决于启动目录，容易踩坑，所以按以下顺序尝试，取第一个存在
++ * {@code suite.yaml} 的目录：
++ * <ol>
++ *   <li>{@code datatrust.packs.root}</li>
++ *   <li>{@code <cwd>/packs}</li>
++ *   <li>从 {@code <cwd>} 逐级向上最多 6 层的 {@code packs/}</li>
++ * </ol>
++ */
++@Component
++public class PackLocator {
++
++    private static final String SUITE_FILE = "suite.yaml";
++    private static final int MAX_WALK_UP = 6;
++
++    private final Path configuredRoot;
++
++    public PackLocator(PackProperties properties) {
++        this.configuredRoot = Path.of(properties.root()).toAbsolutePath().normalize();
++    }
++
++    public Path packDir(String packId) {
++        String id = requirePackId(packId);
++        List<Path> tried = new ArrayList<>();
++        for (Path root : candidateRoots()) {
++            Path dir = root.resolve(id).normalize();
++            tried.add(dir);
++            if (Files.isRegularFile(dir.resolve(SUITE_FILE))) {
++                return dir;
++            }
++        }
++        throw new PackNotFoundException(id, tried);
++    }
++
++    public Path suiteYaml(String packId) {
++        return packDir(packId).resolve(SUITE_FILE);
++    }
++
++    public List<Path> candidateRoots() {
++        Set<Path> roots = new LinkedHashSet<>();
++        roots.add(configuredRoot);
++        Path cursor = Path.of("").toAbsolutePath().normalize();
++        roots.add(cursor.resolve("packs"));
++        for (int i = 0; i < MAX_WALK_UP && cursor.getParent() != null; i++) {
++            cursor = cursor.getParent();
++            roots.add(cursor.resolve("packs"));
++        }
++        return List.copyOf(roots);
++    }
++
++    private static String requirePackId(String packId) {
++        String id = packId == null || packId.isBlank() ? "movie-dw" : packId.trim();
++        if (id.startsWith(".") || id.contains("..") || id.contains("/") || id.contains("\\")) {
++            throw new IllegalArgumentException("非法 packId：" + packId);
++        }
++        return id;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/config/PackNotFoundException.java b/backend/src/main/java/com/example/datatrust/config/PackNotFoundException.java
+new file mode 100644
+index 0000000..a6b2296
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/config/PackNotFoundException.java
+@@ -0,0 +1,11 @@
++package com.example.datatrust.config;
++
++/**
++ * 找不到契约包目录。HTTP 404。
++ */
++public class PackNotFoundException extends RuntimeException {
++
++    public PackNotFoundException(String packId, java.util.List<java.nio.file.Path> tried) {
++        super("找不到契约包 " + packId + "，已尝试：" + tried);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/config/PackProperties.java b/backend/src/main/java/com/example/datatrust/config/PackProperties.java
+new file mode 100644
+index 0000000..d023414
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/config/PackProperties.java
+@@ -0,0 +1,19 @@
++package com.example.datatrust.config;
++
++import org.springframework.boot.context.properties.ConfigurationProperties;
++
++/**
++ * 契约包（{@code packs/}）位置。
++ *
++ * <p>{@code datatrust.packs.root} 是首选路径；找不到时 {@link PackLocator} 会按常见布局回退，
++ * 因此从仓库根目录或从 {@code backend/} 启动都能工作。
++ */
++@ConfigurationProperties(prefix = "datatrust.packs")
++public record PackProperties(String root) {
++
++    public PackProperties {
++        if (root == null || root.isBlank()) {
++            root = "../packs";
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/issue/IllegalIssueTransitionException.java b/backend/src/main/java/com/example/datatrust/issue/IllegalIssueTransitionException.java
+new file mode 100644
+index 0000000..92dc707
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/issue/IllegalIssueTransitionException.java
+@@ -0,0 +1,24 @@
++package com.example.datatrust.issue;
++
++/**
++ * 非法的状态流转。HTTP 409。
++ */
++public class IllegalIssueTransitionException extends RuntimeException {
++
++    private final String from;
++    private final String to;
++
++    public IllegalIssueTransitionException(String from, String to) {
++        super("问题状态不能从 " + from + " 变为 " + to);
++        this.from = from;
++        this.to = to;
++    }
++
++    public String getFrom() {
++        return from;
++    }
++
++    public String getTo() {
++        return to;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/issue/IssueLifecycle.java b/backend/src/main/java/com/example/datatrust/issue/IssueLifecycle.java
+new file mode 100644
+index 0000000..29e4dba
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/issue/IssueLifecycle.java
+@@ -0,0 +1,49 @@
++package com.example.datatrust.issue;
++
++import java.util.EnumMap;
++import java.util.EnumSet;
++import java.util.Map;
++import java.util.Set;
++
++/**
++ * 4 态流转规则，见 {@code docs/contracts.md} §9.5。
++ *
++ * <pre>
++ * OPEN ──▶ FIXING ──▶ CLOSED
++ *   │          │          │
++ *   ├──▶ ACCEPTED ◀───────┘
++ *   └◀── 回归再次失败 / 人工重新评估 ──┘
++ * </pre>
++ *
++ * <p>规则集中在这里，自动建单、自动关闭（第二组）也复用同一份定义，避免两套口径。
++ */
++public final class IssueLifecycle {
++
++    private static final Map<IssueStatus, Set<IssueStatus>> ALLOWED = new EnumMap<>(IssueStatus.class);
++
++    static {
++        ALLOWED.put(IssueStatus.OPEN, EnumSet.of(IssueStatus.FIXING, IssueStatus.CLOSED, IssueStatus.ACCEPTED));
++        ALLOWED.put(IssueStatus.FIXING, EnumSet.of(IssueStatus.CLOSED, IssueStatus.ACCEPTED));
++        // 复测失败重开、豁免后人工重新评估
++        ALLOWED.put(IssueStatus.CLOSED, EnumSet.of(IssueStatus.OPEN));
++        ALLOWED.put(IssueStatus.ACCEPTED, EnumSet.of(IssueStatus.OPEN));
++    }
++
++    private IssueLifecycle() {
++    }
++
++    public static boolean canTransition(IssueStatus from, IssueStatus to) {
++        return ALLOWED.getOrDefault(from, Set.of()).contains(to);
++    }
++
++    /** 非法流转抛 409。同状态视为幂等，由调用方先判断。 */
++    public static void requireTransition(IssueStatus from, IssueStatus to) {
++        if (!canTransition(from, to)) {
++            throw new IllegalIssueTransitionException(from.name(), to.name());
++        }
++    }
++
++    public static Set<IssueStatus> nextStates(IssueStatus from) {
++        return Set.copyOf(ALLOWED.getOrDefault(from, Set.of()));
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/issue/IssueRepository.java b/backend/src/main/java/com/example/datatrust/issue/IssueRepository.java
+index 3e30dd2..782a01f 100644
+--- a/backend/src/main/java/com/example/datatrust/issue/IssueRepository.java
++++ b/backend/src/main/java/com/example/datatrust/issue/IssueRepository.java
+@@ -8,6 +8,8 @@ public interface IssueRepository extends JpaRepository<Issue, Long> {
+ 
+     Optional<Issue> findByDedupKey(String dedupKey);
+ 
++    List<Issue> findAllByOrderByUpdatedAtDesc();
++
+     List<Issue> findByStatusInOrderByUpdatedAtDesc(List<String> statuses);
+ 
+     List<Issue> findByCaseIdAndEngine(String caseId, String engine);
+diff --git a/backend/src/main/java/com/example/datatrust/issue/IssueService.java b/backend/src/main/java/com/example/datatrust/issue/IssueService.java
+new file mode 100644
+index 0000000..d3b6103
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/issue/IssueService.java
+@@ -0,0 +1,119 @@
++package com.example.datatrust.issue;
++
++import com.example.datatrust.web.ApiException;
++import com.example.datatrust.web.ErrorCode;
++import com.example.datatrust.web.dto.IssueView;
++import com.example.datatrust.web.dto.PatchIssueRequest;
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.util.List;
++import java.util.Map;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * 问题台账的读与人工流转。自动建单、去重与自动关闭在第二组实现，共用 {@link IssueLifecycle}。
++ */
++@Service
++public class IssueService {
++
++    private final IssueRepository issues;
++    private final IssueEventRepository events;
++    private final ObjectMapper json;
++
++    public IssueService(IssueRepository issues, IssueEventRepository events, ObjectMapper json) {
++        this.issues = issues;
++        this.events = events;
++        this.json = json;
++    }
++
++    @Transactional(readOnly = true)
++    public List<IssueView> list(List<String> statuses, String caseId, String engine) {
++        List<Issue> found = statuses == null || statuses.isEmpty()
++                ? issues.findAllByOrderByUpdatedAtDesc()
++                : issues.findByStatusInOrderByUpdatedAtDesc(statuses);
++        return found.stream()
++                .filter(issue -> caseId == null || caseId.equalsIgnoreCase(issue.getCaseId()))
++                .filter(issue -> engine == null || engine.equalsIgnoreCase(issue.getEngine()))
++                .map(this::toView)
++                .toList();
++    }
++
++    @Transactional(readOnly = true)
++    public IssueView get(long id) {
++        return toView(require(id));
++    }
++
++    /**
++     * 人工流转。同状态视为幂等（不写事件），非法流转返回 409。
++     */
++    @Transactional
++    public IssueView patch(long id, PatchIssueRequest request) {
++        if (request == null || request.status() == null) {
++            throw new ApiException(ErrorCode.INVALID_REQUEST, "缺少 status 字段");
++        }
++        IssueStatus target = IssueStatus.parse(request.status())
++                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_REQUEST,
++                        "status 只能是 OPEN / FIXING / CLOSED / ACCEPTED，收到：" + request.status()));
++        Issue issue = require(id);
++        IssueStatus current = IssueStatus.parse(issue.getStatus())
++                .orElseThrow(() -> new ApiException(ErrorCode.INTERNAL,
++                        "库里存在非法状态：" + issue.getStatus()));
++
++        if (current == target) {
++            return toView(issue);
++        }
++        IssueLifecycle.requireTransition(current, target);
++
++        issue.setStatus(target.name());
++        issues.save(issue);
++
++        IssueEvent event = new IssueEvent();
++        event.setIssueId(issue.getId());
++        event.setFromStatus(current.name());
++        event.setToStatus(target.name());
++        event.setActor(normalizeActor(request.actor()));
++        event.setNote(request.note());
++        events.save(event);
++
++        return toView(issue);
++    }
++
++    private Issue require(long id) {
++        return issues.findById(id)
++                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "问题不存在：" + id,
++                        Map.of("issueId", id)));
++    }
++
++    private IssueView toView(Issue issue) {
++        return new IssueView(
++                issue.getId(),
++                issue.getCaseId(),
++                issue.getEngine(),
++                issue.getSeverity(),
++                issue.getStatus(),
++                issue.getTitle(),
++                issue.getContractVersion(),
++                issue.getFirstSeenRun(),
++                issue.getLastSeenRun(),
++                issue.getCreatedAt(),
++                issue.getUpdatedAt(),
++                readDetail(issue.getDetail()));
++    }
++
++    private JsonNode readDetail(String raw) {
++        if (raw == null || raw.isBlank()) {
++            return json.nullNode();
++        }
++        try {
++            return json.readTree(raw);
++        } catch (JsonProcessingException ex) {
++            return json.nullNode();
++        }
++    }
++
++    private static String normalizeActor(String actor) {
++        return actor == null || actor.isBlank() ? "unknown" : actor.trim();
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/issue/IssueStatus.java b/backend/src/main/java/com/example/datatrust/issue/IssueStatus.java
+new file mode 100644
+index 0000000..f8c4d54
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/issue/IssueStatus.java
+@@ -0,0 +1,28 @@
++package com.example.datatrust.issue;
++
++import java.util.Locale;
++import java.util.Optional;
++
++/**
++ * 问题生命周期 4 态，见 {@code docs/contracts.md} §9.5。
++ *
++ * <p>已合并的旧状态（{@code TRIAGED} / {@code VERIFIED}）和已删除的 {@code WONTFIX}
++ * 不再接受；传入时返回空，由服务层转成 400。
++ */
++public enum IssueStatus {
++    OPEN,
++    FIXING,
++    CLOSED,
++    ACCEPTED;
++
++    public static Optional<IssueStatus> parse(String raw) {
++        if (raw == null || raw.isBlank()) {
++            return Optional.empty();
++        }
++        try {
++            return Optional.of(valueOf(raw.trim().toUpperCase(Locale.ROOT)));
++        } catch (IllegalArgumentException ex) {
++            return Optional.empty();
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/FallbackRunOrchestrator.java b/backend/src/main/java/com/example/datatrust/suite/FallbackRunOrchestrator.java
+new file mode 100644
+index 0000000..529abc2
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/FallbackRunOrchestrator.java
+@@ -0,0 +1,101 @@
++package com.example.datatrust.suite;
++
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.time.Instant;
++import java.util.LinkedHashMap;
++import java.util.Map;
++import java.util.Set;
++import java.util.concurrent.atomic.AtomicBoolean;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++
++/**
++ * 编排器缺失时的兜底实现：<b>不执行任何查询</b>，只把运行置为 {@code FAILED} 并写明原因。
++ *
++ * <p>为什么不是“假装成功”：成功但没有任何结果会变成虚假证据。这里选择失败，
++ * 让 {@code GET /api/runs/{id}} 明确显示“编排未接入”，Gate 也会据此 BLOCK。
++ *
++ * <p>由 {@code OrchestratorAutoConfiguration} 在容器里不存在 {@link RunOrchestrator} 时注册；
++ * M3 交付实现后自动失效，无需改代码。
++ */
++public class FallbackRunOrchestrator implements RunOrchestrator {
++
++    private static final Logger log = LoggerFactory.getLogger(FallbackRunOrchestrator.class);
++    private static final Set<String> TERMINAL = Set.of("SUCCESS", "FAILED", "CANCELLED");
++
++    private final TestRunRepository runs;
++    private final ObjectMapper json;
++    private final AtomicBoolean warned = new AtomicBoolean();
++
++    public FallbackRunOrchestrator(TestRunRepository runs, ObjectMapper json) {
++        this.runs = runs;
++        this.json = json;
++    }
++
++    @Override
++    public void submit(long runId) {
++        TestRun run = runs.findById(runId).orElse(null);
++        if (run == null) {
++            log.warn("兜底编排器：运行 {} 不存在", runId);
++            return;
++        }
++        if (!RunState.PENDING.name().equals(run.getStatus())) {
++            return; // 幂等：已在执行或已结束
++        }
++        warnOnce();
++
++        Instant now = Instant.now();
++        run.setStartedAt(now);
++        run.setFinishedAt(now);
++        run.setStatus(RunState.FAILED.name());
++        run.setSummary(summary());
++        runs.save(run);
++    }
++
++    @Override
++    public void cancel(long runId) {
++        runs.findById(runId).ifPresent(run -> {
++            if (TERMINAL.contains(run.getStatus())) {
++                return;
++            }
++            run.setStatus(RunState.CANCELLED.name());
++            run.setFinishedAt(Instant.now());
++            runs.save(run);
++        });
++    }
++
++    @Override
++    public RunProgress progress(long runId) {
++        TestRun run = runs.findById(runId).orElseThrow(() ->
++                new IllegalArgumentException("运行不存在：" + runId));
++        Instant updatedAt = run.getFinishedAt() != null
++                ? run.getFinishedAt()
++                : run.getStartedAt() != null ? run.getStartedAt() : run.getCreatedAt();
++        return new RunProgress(
++                run.getId(),
++                RunState.valueOf(run.getStatus()),
++                run.getCompletedCases(),
++                run.getTotalCases(),
++                updatedAt);
++    }
++
++    private void warnOnce() {
++        if (warned.compareAndSet(false, true)) {
++            log.warn("未找到 RunOrchestrator 实现，启用兜底编排器：运行会被标记为 FAILED，且不执行任何查询。"
++                    + "M3 交付实现后本兜底自动停用。");
++        }
++    }
++
++    private String summary() {
++        Map<String, Object> summary = new LinkedHashMap<>();
++        summary.put("stub", true);
++        summary.put("reason", "ORCHESTRATOR_NOT_IMPLEMENTED");
++        summary.put("message", "运行编排尚未接入，本次未执行任何查询，不能作为验收证据。");
++        try {
++            return json.writeValueAsString(summary);
++        } catch (JsonProcessingException ex) {
++            return "{\"stub\":true,\"reason\":\"ORCHESTRATOR_NOT_IMPLEMENTED\"}";
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/InvalidSuiteException.java b/backend/src/main/java/com/example/datatrust/suite/InvalidSuiteException.java
+new file mode 100644
+index 0000000..d73ed9e
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/InvalidSuiteException.java
+@@ -0,0 +1,22 @@
++package com.example.datatrust.suite;
++
++import java.util.List;
++
++/**
++ * {@code suite.yaml} 结构或取值不合法。HTTP 400。
++ *
++ * <p>一次性收集全部问题，避免“改一个、再报一个”。
++ */
++public class InvalidSuiteException extends RuntimeException {
++
++    private final List<String> problems;
++
++    public InvalidSuiteException(List<String> problems) {
++        super("suite.yaml 校验失败：" + String.join("；", problems));
++        this.problems = List.copyOf(problems);
++    }
++
++    public List<String> getProblems() {
++        return problems;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/MissingGoldenException.java b/backend/src/main/java/com/example/datatrust/suite/MissingGoldenException.java
+new file mode 100644
+index 0000000..325100a
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/MissingGoldenException.java
+@@ -0,0 +1,26 @@
++package com.example.datatrust.suite;
++
++/**
++ * 用例声明的 golden 文件不存在。HTTP 422（契约不满足）。
++ *
++ * <p>golden 缺失时不允许导入：没有基线就无法判定一致性，运行结果没有意义。
++ */
++public class MissingGoldenException extends RuntimeException {
++
++    private final String caseId;
++    private final String path;
++
++    public MissingGoldenException(String caseId, String path) {
++        super("用例 " + caseId + " 的 golden 不存在：" + path);
++        this.caseId = caseId;
++        this.path = path;
++    }
++
++    public String getCaseId() {
++        return caseId;
++    }
++
++    public String getPath() {
++        return path;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/RunService.java b/backend/src/main/java/com/example/datatrust/suite/RunService.java
+new file mode 100644
+index 0000000..4ff9445
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/RunService.java
+@@ -0,0 +1,276 @@
++package com.example.datatrust.suite;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.web.ApiException;
++import com.example.datatrust.web.ErrorCode;
++import com.example.datatrust.web.dto.CreateRunRequest;
++import com.example.datatrust.web.dto.ProgressView;
++import com.example.datatrust.web.dto.ResultDiff;
++import com.example.datatrust.web.dto.RunDetail;
++import com.example.datatrust.web.dto.RunResultView;
++import com.example.datatrust.web.dto.RunSummary;
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.time.Instant;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Set;
++import java.util.stream.Collectors;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * 运行的生命周期入口。写路径只依赖 {@link RunOrchestrator} 端口，不依赖具体编排实现。
++ *
++ * <p>提交运行放在事务提交之后，避免消息消费者读不到刚写入的行。
++ */
++@Service
++public class RunService {
++
++    private static final Logger log = LoggerFactory.getLogger(RunService.class);
++    private static final Set<String> TRIGGERS = Set.of("MANUAL", "CI", "CONTRACT_CHANGE");
++    private static final List<String> RESULT_STATES =
++            List.of("PASS", "FAIL", "ERROR", "SKIPPED", "PENDING", "RUNNING");
++
++    private final TestRunRepository runs;
++    private final TestSuiteRepository suites;
++    private final QueryCaseRepository cases;
++    private final TestResultRepository results;
++    private final EngineProfileRepository engines;
++    private final RunOrchestrator orchestrator;
++    private final ObjectMapper json;
++
++    public RunService(
++            TestRunRepository runs,
++            TestSuiteRepository suites,
++            QueryCaseRepository cases,
++            TestResultRepository results,
++            EngineProfileRepository engines,
++            RunOrchestrator orchestrator,
++            ObjectMapper json) {
++        this.runs = runs;
++        this.suites = suites;
++        this.cases = cases;
++        this.results = results;
++        this.engines = engines;
++        this.orchestrator = orchestrator;
++        this.json = json;
++    }
++
++    @Transactional
++    public TestRun create(CreateRunRequest request) {
++        CreateRunRequest body = request == null
++                ? new CreateRunRequest(null, null, null, null, null)
++                : request;
++        TestSuite suite = resolveSuite(body.suiteId());
++        List<QueryCase> caseList = cases.findBySuiteIdOrderByQueryIdAsc(suite.getId());
++        if (caseList.isEmpty()) {
++            throw new ApiException(ErrorCode.CONTRACT_VIOLATION,
++                    "套件没有任何用例，请先重新导入 suite.yaml",
++                    Map.of("suiteId", suite.getId()));
++        }
++
++        TestRun run = new TestRun();
++        run.setSuiteId(suite.getId());
++        run.setStatus(RunState.PENDING.name());
++        run.setTriggeredBy(normalizeTrigger(body.trigger()));
++        run.setContractVersion(firstNonBlank(body.contractVersion(), suite.getVersion()));
++        run.setSutBuild(body.sutBuild());
++        run.setSutCommit(body.sutCommit());
++        run.setTotalCases(caseList.size());
++        run.setCompletedCases(0);
++        run.setSummary("{}");
++        return runs.save(run);
++    }
++
++    /**
++     * 提交给编排器。编排失败不回滚已创建的行，而是把运行标为 {@code FAILED} 并记录原因，
++     * 让调用方仍能通过 {@code GET /api/runs/{id}} 看到发生了什么。
++     */
++    public void submit(long runId) {
++        try {
++            orchestrator.submit(runId);
++        } catch (RuntimeException ex) {
++            log.error("提交运行 {} 失败", runId, ex);
++            markFailed(runId, ex);
++        }
++    }
++
++    public void cancel(long runId) {
++        orchestrator.cancel(runId);
++    }
++
++    @Transactional(readOnly = true)
++    public List<RunSummary> recent(int limit) {
++        int size = Math.max(1, Math.min(limit, 100));
++        return runs.findTop20ByOrderByCreatedAtDesc().stream()
++                .limit(size)
++                .map(this::toSummary)
++                .toList();
++    }
++
++    @Transactional(readOnly = true)
++    public RunSummary summary(long runId) {
++        return toSummary(requireRun(runId));
++    }
++
++    @Transactional(readOnly = true)
++    public RunDetail detail(long runId) {
++        TestRun run = requireRun(runId);
++        List<TestResult> rows = results.findByRunIdOrderByIdAsc(runId);
++        Map<String, Integer> counts = new LinkedHashMap<>();
++        RESULT_STATES.forEach(state -> counts.put(state, 0));
++        rows.forEach(row -> counts.merge(row.getStatus(), 1, Integer::sum));
++        return new RunDetail(toSummary(run), progress(run), counts);
++    }
++
++    @Transactional(readOnly = true)
++    public List<RunResultView> results(long runId) {
++        TestRun run = requireRun(runId);
++        Map<Long, String> caseIds = caseIds(run.getSuiteId());
++        Map<Long, String> engineNames = engineNames();
++        return results.findByRunIdOrderByIdAsc(runId).stream()
++                .map(row -> new RunResultView(
++                        row.getId(),
++                        caseIds.getOrDefault(row.getQueryCaseId(), "?"),
++                        engineNames.getOrDefault(row.getEngineProfileId(), "?"),
++                        row.getStatus(),
++                        row.getLayer(),
++                        row.getRowCount(),
++                        row.getElapsedMs(),
++                        row.getGoldenVersion(),
++                        row.getEvidenceSource(),
++                        row.isTruncated(),
++                        row.getErrorMessage()))
++                .toList();
++    }
++
++    @Transactional(readOnly = true)
++    public List<ResultDiff> diffs(long runId) {
++        TestRun run = requireRun(runId);
++        Map<Long, String> caseIds = caseIds(run.getSuiteId());
++        Map<Long, String> engineNames = engineNames();
++        return results.findByRunIdOrderByIdAsc(runId).stream()
++                .filter(row -> row.getDiff() != null && !row.getDiff().isBlank())
++                .map(row -> new ResultDiff(
++                        row.getId(),
++                        caseIds.getOrDefault(row.getQueryCaseId(), "?"),
++                        engineNames.getOrDefault(row.getEngineProfileId(), "?"),
++                        readJson(row.getDiff())))
++                .toList();
++    }
++
++    // ------------------------------------------------------------------
++    // 内部
++    // ------------------------------------------------------------------
++
++    private TestSuite resolveSuite(Long suiteId) {
++        if (suiteId != null) {
++            return suites.findById(suiteId).orElseThrow(() ->
++                    new ApiException(ErrorCode.NOT_FOUND, "套件不存在：" + suiteId, Map.of("suiteId", suiteId)));
++        }
++        return suites.findTopByOrderByCreatedAtDesc().orElseThrow(() ->
++                new ApiException(ErrorCode.NOT_FOUND,
++                        "还没有导入任何套件，请先调用 POST /api/suites/import"));
++    }
++
++    private TestRun requireRun(long runId) {
++        return runs.findById(runId).orElseThrow(() ->
++                new ApiException(ErrorCode.NOT_FOUND, "运行不存在：" + runId, Map.of("runId", runId)));
++    }
++
++    private void markFailed(long runId, RuntimeException ex) {
++        runs.findById(runId).ifPresent(run -> {
++            run.setStatus(RunState.FAILED.name());
++            run.setFinishedAt(Instant.now());
++            Map<String, Object> summary = new LinkedHashMap<>();
++            summary.put("error", String.valueOf(ex.getMessage()));
++            run.setSummary(writeJson(summary));
++            runs.save(run);
++        });
++    }
++
++    private ProgressView progress(TestRun run) {
++        try {
++            RunProgress progress = orchestrator.progress(run.getId());
++            if (progress != null) {
++                return new ProgressView(
++                        progress.state().name(),
++                        progress.completed(),
++                        progress.total(),
++                        progress.updatedAt());
++            }
++        } catch (RuntimeException ex) {
++            log.warn("读取运行 {} 进度失败，回退到数据库状态", run.getId(), ex);
++        }
++        return new ProgressView(
++                run.getStatus(),
++                run.getCompletedCases(),
++                run.getTotalCases(),
++                run.getFinishedAt() != null ? run.getFinishedAt() : run.getCreatedAt());
++    }
++
++    private RunSummary toSummary(TestRun run) {
++        return new RunSummary(
++                run.getId(),
++                run.getSuiteId(),
++                run.getStatus(),
++                run.getTriggeredBy(),
++                run.getContractVersion(),
++                run.getSutBuild(),
++                run.getSutCommit(),
++                run.getTotalCases(),
++                run.getCompletedCases(),
++                run.getCreatedAt(),
++                run.getStartedAt(),
++                run.getFinishedAt());
++    }
++
++    private Map<Long, String> caseIds(Long suiteId) {
++        return cases.findBySuiteIdOrderByQueryIdAsc(suiteId).stream()
++                .collect(Collectors.toMap(QueryCase::getId, QueryCase::getQueryId, (a, b) -> a));
++    }
++
++    private Map<Long, String> engineNames() {
++        return engines.findAll().stream()
++                .collect(Collectors.toMap(EngineProfile::getId, EngineProfile::getName, (a, b) -> a));
++    }
++
++    private static String normalizeTrigger(String trigger) {
++        if (trigger == null || trigger.isBlank()) {
++            return "MANUAL";
++        }
++        String normalized = trigger.trim().toUpperCase(Locale.ROOT);
++        if (!TRIGGERS.contains(normalized)) {
++            throw new ApiException(ErrorCode.INVALID_REQUEST,
++                    "trigger 只能是 MANUAL / CI / CONTRACT_CHANGE，收到：" + trigger);
++        }
++        return normalized;
++    }
++
++    private static String firstNonBlank(String value, String fallback) {
++        return value == null || value.isBlank() ? fallback : value.trim();
++    }
++
++    private String writeJson(Object value) {
++        try {
++            return json.writeValueAsString(value);
++        } catch (JsonProcessingException ex) {
++            throw new IllegalStateException("运行摘要序列化失败", ex);
++        }
++    }
++
++    private JsonNode readJson(String raw) {
++        try {
++            return json.readTree(raw);
++        } catch (JsonProcessingException ex) {
++            return json.nullNode();
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/SuiteDefinition.java b/backend/src/main/java/com/example/datatrust/suite/SuiteDefinition.java
+new file mode 100644
+index 0000000..7b6322d
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/SuiteDefinition.java
+@@ -0,0 +1,65 @@
++package com.example.datatrust.suite;
++
++import java.util.List;
++import java.util.Map;
++
++/**
++ * {@code suite.yaml} 的解析结果。只描述契约，不接触数据库。
++ *
++ * <p>字段含义见 {@code docs/contracts.md} §3。解析与校验由 {@link SuiteYamlParser} 完成，
++ * 落库由 {@link SuiteImportService} 完成。
++ */
++public record SuiteDefinition(
++        String id,
++        String dataset,
++        String version,
++        String description,
++        Defaults defaults,
++        List<CaseDef> cases,
++        String rawYaml
++) {
++
++    /** 全部用例的实现总数，例如 33。 */
++    public int implementationCount() {
++        return cases.stream().mapToInt(c -> c.implementations().size()).sum();
++    }
++
++    public record Defaults(double tolerance, String severity, int timeoutMs, int maxRows) {
++
++        public static Defaults standard() {
++            return new Defaults(1e-6, "HIGH", 60_000, 10_000);
++        }
++    }
++
++    /**
++     * 一条查询契约。
++     *
++     * @param params         查询参数，原样保存，比较层不解释
++     * @param output         输出列名，顺序有意义
++     * @param golden         相对 pack 目录的 golden 路径
++     * @param goldenVariants 同一用例的其它 golden，例如 {@code {quarter: golden/B03.quarter.json}}
++     */
++    public record CaseDef(
++            String queryId,
++            String title,
++            String tier,
++            String severity,
++            List<String> owners,
++            Map<String, Object> params,
++            List<String> output,
++            String golden,
++            Map<String, String> goldenVariants,
++            List<Implementation> implementations
++    ) {
++    }
++
++    /**
++     * 一条引擎实现。
++     *
++     * @param engine   postgres / hive / neo4j
++     * @param language SQL / CYPHER
++     * @param file     相对 pack 目录的查询文件路径
++     */
++    public record Implementation(String engine, String language, String file) {
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java b/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
+new file mode 100644
+index 0000000..0d8d8f8
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
+@@ -0,0 +1,188 @@
++package com.example.datatrust.suite;
++
++import com.example.datatrust.catalog.Dataset;
++import com.example.datatrust.catalog.DatasetRepository;
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.web.ApiException;
++import com.example.datatrust.web.ErrorCode;
++import com.example.datatrust.web.dto.SuiteImportResult;
++import com.example.datatrust.web.dto.SuiteSummary;
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import org.springframework.data.domain.Sort;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * 把 {@code packs/{packId}/suite.yaml} 导入元数据库。
++ *
++ * <p>幂等规则：同一 {@code dataset + name + version} 视为同一个套件，重复导入只更新结构；
++ * 版本变化会新建一行，历史运行仍指向旧版本。
++ */
++@Service
++public class SuiteImportService {
++
++    private final SuiteYamlParser parser;
++    private final PackLocator packs;
++    private final DatasetRepository datasets;
++    private final TestSuiteRepository suites;
++    private final QueryCaseRepository cases;
++    private final ObjectMapper json;
++
++    public SuiteImportService(
++            SuiteYamlParser parser,
++            PackLocator packs,
++            DatasetRepository datasets,
++            TestSuiteRepository suites,
++            QueryCaseRepository cases,
++            ObjectMapper json) {
++        this.parser = parser;
++        this.packs = packs;
++        this.datasets = datasets;
++        this.suites = suites;
++        this.cases = cases;
++        this.json = json;
++    }
++
++    @Transactional
++    public SuiteImportResult importPack(String packId) {
++        Path dir = packs.packDir(packId);
++        SuiteDefinition definition = parser.parse(dir.resolve("suite.yaml"));
++        requireGolden(dir, definition);
++
++        Dataset dataset = datasets.findByName(definition.dataset()).orElseGet(() -> {
++            Dataset created = new Dataset();
++            created.setName(definition.dataset());
++            created.setVersion(definition.version());
++            created.setManifest(writeJson(Map.of("source", "packs/" + packId)));
++            return datasets.save(created);
++        });
++
++        TestSuite suite = suites
++                .findByDatasetIdAndNameAndVersion(dataset.getId(), definition.id(), definition.version())
++                .orElse(null);
++        boolean created = suite == null;
++        if (created) {
++            suite = new TestSuite();
++            suite.setDatasetId(dataset.getId());
++            suite.setName(definition.id());
++            suite.setVersion(definition.version());
++        }
++        suite.setDefinition(writeJson(suiteDefinition(packId, definition)));
++        suite = suites.save(suite);
++
++        for (SuiteDefinition.CaseDef caseDef : definition.cases()) {
++            QueryCase entity = cases.findBySuiteIdAndQueryId(suite.getId(), caseDef.queryId())
++                    .orElseGet(QueryCase::new);
++            entity.setSuiteId(suite.getId());
++            entity.setQueryId(caseDef.queryId());
++            entity.setTitle(caseDef.title());
++            entity.setTier(caseDef.tier());
++            entity.setSeverity(caseDef.severity());
++            entity.setDefinition(writeJson(caseDefinition(caseDef)));
++            cases.save(entity);
++        }
++
++        return new SuiteImportResult(
++                suite.getId(),
++                suite.getName(),
++                suite.getVersion(),
++                dataset.getId(),
++                definition.cases().size(),
++                definition.implementationCount(),
++                created);
++    }
++
++    @Transactional(readOnly = true)
++    public List<SuiteSummary> list() {
++        return suites.findAll(Sort.by(Sort.Direction.DESC, "createdAt")).stream()
++                .map(this::toSummary)
++                .toList();
++    }
++
++    @Transactional(readOnly = true)
++    public TestSuite require(long suiteId) {
++        return suites.findById(suiteId).orElseThrow(() ->
++                new ApiException(ErrorCode.NOT_FOUND, "套件不存在：" + suiteId, Map.of("suiteId", suiteId)));
++    }
++
++    private SuiteSummary toSummary(TestSuite suite) {
++        JsonNode definition = readJson(suite.getDefinition());
++        String datasetName = datasets.findById(suite.getDatasetId())
++                .map(Dataset::getName)
++                .orElse("unknown");
++        return new SuiteSummary(
++                suite.getId(),
++                suite.getName(),
++                suite.getVersion(),
++                datasetName,
++                definition.path("caseCount").asInt(0),
++                definition.path("implementationCount").asInt(0),
++                suite.getCreatedAt());
++    }
++
++    private void requireGolden(Path packDir, SuiteDefinition definition) {
++        for (SuiteDefinition.CaseDef caseDef : definition.cases()) {
++            requireFile(packDir, caseDef.queryId(), caseDef.golden());
++            caseDef.goldenVariants().forEach((variant, path) ->
++                    requireFile(packDir, caseDef.queryId() + "." + variant, path));
++        }
++    }
++
++    private void requireFile(Path packDir, String label, String relative) {
++        Path resolved = packDir.resolve(relative).normalize();
++        if (!Files.isRegularFile(resolved)) {
++            throw new MissingGoldenException(label, resolved.toString());
++        }
++    }
++
++    private Map<String, Object> suiteDefinition(String packId, SuiteDefinition definition) {
++        Map<String, Object> defaults = new LinkedHashMap<>();
++        defaults.put("tolerance", definition.defaults().tolerance());
++        defaults.put("severity", definition.defaults().severity());
++        defaults.put("timeoutMs", definition.defaults().timeoutMs());
++        defaults.put("maxRows", definition.defaults().maxRows());
++
++        Map<String, Object> snapshot = new LinkedHashMap<>();
++        snapshot.put("source", "packs/" + packId);
++        snapshot.put("dataset", definition.dataset());
++        snapshot.put("description", definition.description());
++        snapshot.put("defaults", defaults);
++        snapshot.put("caseCount", definition.cases().size());
++        snapshot.put("implementationCount", definition.implementationCount());
++        return snapshot;
++    }
++
++    private Map<String, Object> caseDefinition(SuiteDefinition.CaseDef caseDef) {
++        Map<String, Object> snapshot = new LinkedHashMap<>();
++        snapshot.put("owners", caseDef.owners());
++        snapshot.put("params", caseDef.params());
++        snapshot.put("output", caseDef.output());
++        snapshot.put("golden", caseDef.golden());
++        snapshot.put("goldenVariants", caseDef.goldenVariants());
++        snapshot.put("implementations", caseDef.implementations());
++        return snapshot;
++    }
++
++    private String writeJson(Object value) {
++        try {
++            return json.writeValueAsString(value);
++        } catch (JsonProcessingException ex) {
++            throw new IllegalStateException("套件定义序列化失败", ex);
++        }
++    }
++
++    private JsonNode readJson(String raw) {
++        try {
++            return raw == null || raw.isBlank() ? json.nullNode() : json.readTree(raw);
++        } catch (JsonProcessingException ex) {
++            return json.nullNode();
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/SuiteYamlParser.java b/backend/src/main/java/com/example/datatrust/suite/SuiteYamlParser.java
+new file mode 100644
+index 0000000..d4238f1
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/SuiteYamlParser.java
+@@ -0,0 +1,268 @@
++package com.example.datatrust.suite;
++
++import com.fasterxml.jackson.databind.DeserializationFeature;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Set;
++import org.springframework.stereotype.Component;
++
++/**
++ * 解析并校验 {@code suite.yaml}。
++ *
++ * <p>只做结构与取值校验，不检查查询文件是否存在（实现文件由各引擎 owner 补齐，
++ * 缺失时运行会得到 {@code ERROR}，而不是导入失败）。
++ */
++@Component
++public class SuiteYamlParser {
++
++    private static final Set<String> TIERS = Set.of("core", "coverage", "showcase");
++    private static final Set<String> SEVERITIES = Set.of("CRITICAL", "HIGH", "MEDIUM", "LOW");
++    private static final Set<String> ENGINES = Set.of("postgres", "hive", "neo4j");
++    private static final Set<String> LANGUAGES = Set.of("SQL", "CYPHER");
++
++    private final ObjectMapper yaml = new ObjectMapper(new YAMLFactory())
++            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
++
++    public SuiteDefinition parse(Path suiteYaml) {
++        String text;
++        try {
++            text = Files.readString(suiteYaml);
++        } catch (IOException ex) {
++            throw new InvalidSuiteException(List.of("无法读取 " + suiteYaml + "：" + ex.getMessage()));
++        }
++        return parse(text);
++    }
++
++    public SuiteDefinition parse(String yamlText) {
++        RawSuiteFile file;
++        try {
++            file = yaml.readValue(yamlText, RawSuiteFile.class);
++        } catch (IOException ex) {
++            throw new InvalidSuiteException(List.of("YAML 语法错误：" + message(ex)));
++        }
++        if (file == null || file.suite() == null) {
++            throw new InvalidSuiteException(List.of("缺少顶层 suite 节点"));
++        }
++
++        List<String> problems = new ArrayList<>();
++        RawSuite raw = file.suite();
++        requireText(raw.id(), "suite.id", problems);
++        requireText(raw.dataset(), "suite.dataset", problems);
++        requireText(raw.version(), "suite.version", problems);
++        if (raw.cases() == null || raw.cases().isEmpty()) {
++            problems.add("suite.cases 不能为空");
++        }
++
++        SuiteDefinition.Defaults defaults = defaults(raw.defaults(), problems);
++        List<SuiteDefinition.CaseDef> cases = new ArrayList<>();
++        Set<String> seen = new LinkedHashSet<>();
++
++        if (raw.cases() != null) {
++            for (int i = 0; i < raw.cases().size(); i++) {
++                cases.add(caseDef(raw.cases().get(i), i, defaults, seen, problems));
++            }
++        }
++
++        if (!problems.isEmpty()) {
++            throw new InvalidSuiteException(problems);
++        }
++        return new SuiteDefinition(
++                raw.id().trim(),
++                raw.dataset().trim(),
++                raw.version().trim(),
++                raw.description(),
++                defaults,
++                List.copyOf(cases),
++                yamlText);
++    }
++
++    private SuiteDefinition.Defaults defaults(RawDefaults raw, List<String> problems) {
++        if (raw == null) {
++            return SuiteDefinition.Defaults.standard();
++        }
++        double tolerance = toDouble(raw.tolerance(), 1e-6, "suite.defaults.tolerance", problems);
++        String severity = upper(raw.severity(), "HIGH");
++        if (!SEVERITIES.contains(severity)) {
++            problems.add("suite.defaults.severity 取值非法：" + severity);
++        }
++        int timeoutMs = positive(raw.timeoutMs(), 60_000);
++        int maxRows = positive(raw.maxRows(), 10_000);
++        return new SuiteDefinition.Defaults(tolerance, severity, timeoutMs, maxRows);
++    }
++
++    private SuiteDefinition.CaseDef caseDef(
++            RawCase raw,
++            int index,
++            SuiteDefinition.Defaults defaults,
++            Set<String> seen,
++            List<String> problems) {
++
++        String where = "cases[" + index + "]";
++        if (raw == null) {
++            problems.add(where + " 为空");
++            return new SuiteDefinition.CaseDef("?", null, "core", defaults.severity(),
++                    List.of(), Map.of(), List.of(), null, Map.of(), List.of());
++        }
++
++        String queryId = raw.queryId() == null ? null : raw.queryId().trim();
++        if (queryId == null || queryId.isEmpty()) {
++            problems.add(where + ".queryId 不能为空");
++        } else {
++            where = "用例 " + queryId;
++            if (!seen.add(queryId)) {
++                problems.add(where + " 重复定义");
++            }
++        }
++
++        String tier = lower(raw.tier(), "core");
++        if (!TIERS.contains(tier)) {
++            problems.add(where + " 的 tier 取值非法：" + tier + "（允许 core / coverage / showcase）");
++        }
++
++        String severity = upper(raw.severity(), defaults.severity());
++        if (!SEVERITIES.contains(severity)) {
++            problems.add(where + " 的 severity 取值非法：" + severity);
++        }
++
++        if (raw.output() == null || raw.output().isEmpty()) {
++            problems.add(where + " 缺少 output 列定义");
++        }
++        if (raw.golden() == null || raw.golden().isBlank()) {
++            problems.add(where + " 缺少 golden");
++        }
++        if (raw.implementations() == null || raw.implementations().isEmpty()) {
++            problems.add(where + " 至少需要一个 implementations 条目");
++        }
++
++        List<SuiteDefinition.Implementation> implementations = new ArrayList<>();
++        Set<String> engines = new LinkedHashSet<>();
++        if (raw.implementations() != null) {
++            for (RawImplementation impl : raw.implementations()) {
++                if (impl == null) {
++                    problems.add(where + " 存在空的 implementation");
++                    continue;
++                }
++                String engine = lower(impl.engine(), null);
++                String language = upper(impl.language(), "SQL");
++                if (engine == null || !ENGINES.contains(engine)) {
++                    problems.add(where + " 的 engine 取值非法：" + impl.engine());
++                } else if (!engines.add(engine)) {
++                    problems.add(where + " 重复声明引擎 " + engine);
++                }
++                if (!LANGUAGES.contains(language)) {
++                    problems.add(where + " 的 language 取值非法：" + impl.language());
++                }
++                if (impl.file() == null || impl.file().isBlank()) {
++                    problems.add(where + " 的 implementation 缺少 file");
++                }
++                implementations.add(new SuiteDefinition.Implementation(engine, language, impl.file()));
++            }
++        }
++
++        Map<String, Object> params = raw.params() == null ? Map.of() : new LinkedHashMap<>(raw.params());
++        Map<String, String> variants = raw.goldenVariants() == null
++                ? Map.of()
++                : new LinkedHashMap<>(raw.goldenVariants());
++
++        return new SuiteDefinition.CaseDef(
++                queryId,
++                raw.title(),
++                tier,
++                severity,
++                raw.owners() == null ? List.of() : List.copyOf(raw.owners()),
++                params,
++                raw.output() == null ? List.of() : List.copyOf(raw.output()),
++                raw.golden(),
++                variants,
++                List.copyOf(implementations));
++    }
++
++    private static void requireText(String value, String field, List<String> problems) {
++        if (value == null || value.isBlank()) {
++            problems.add(field + " 不能为空");
++        }
++    }
++
++    private static String message(IOException ex) {
++        return ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage().split("\n")[0];
++    }
++
++    private static double toDouble(Object value, double fallback, String field, List<String> problems) {
++        if (value == null) {
++            return fallback;
++        }
++        if (value instanceof Number number) {
++            return number.doubleValue();
++        }
++        try {
++            return Double.parseDouble(value.toString().trim());
++        } catch (NumberFormatException ex) {
++            problems.add(field + " 不是合法数字：" + value);
++            return fallback;
++        }
++    }
++
++    private static int positive(Integer value, int fallback) {
++        return value == null || value <= 0 ? fallback : value;
++    }
++
++    private static String upper(String value, String fallback) {
++        if (value == null || value.isBlank()) {
++            return fallback;
++        }
++        return value.trim().toUpperCase(Locale.ROOT);
++    }
++
++    private static String lower(String value, String fallback) {
++        if (value == null || value.isBlank()) {
++            return fallback;
++        }
++        return value.trim().toLowerCase(Locale.ROOT);
++    }
++
++    // ---------------------------------------------------------------------
++    // 原始结构：只用于反序列化，字段名与 suite.yaml 一一对应。
++    // ---------------------------------------------------------------------
++
++    record RawSuiteFile(RawSuite suite) {
++    }
++
++    record RawSuite(
++            String id,
++            String dataset,
++            String version,
++            String description,
++            RawDefaults defaults,
++            List<RawCase> cases
++    ) {
++    }
++
++    record RawDefaults(Object tolerance, String severity, Integer timeoutMs, Integer maxRows) {
++    }
++
++    record RawCase(
++            String queryId,
++            String title,
++            String tier,
++            String severity,
++            List<String> owners,
++            Map<String, Object> params,
++            List<String> output,
++            String golden,
++            Map<String, String> goldenVariants,
++            List<RawImplementation> implementations
++    ) {
++    }
++
++    record RawImplementation(String engine, String language, String file) {
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/TestResultRepository.java b/backend/src/main/java/com/example/datatrust/suite/TestResultRepository.java
+index e75b68e..d777f59 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/TestResultRepository.java
++++ b/backend/src/main/java/com/example/datatrust/suite/TestResultRepository.java
+@@ -7,5 +7,7 @@ public interface TestResultRepository extends JpaRepository<TestResult, Long> {
+ 
+     List<TestResult> findByRunId(Long runId);
+ 
++    List<TestResult> findByRunIdOrderByIdAsc(Long runId);
++
+     long countByRunIdAndStatus(Long runId, String status);
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/suite/TestSuiteRepository.java b/backend/src/main/java/com/example/datatrust/suite/TestSuiteRepository.java
+index d2ecd9b..d16f39b 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/TestSuiteRepository.java
++++ b/backend/src/main/java/com/example/datatrust/suite/TestSuiteRepository.java
+@@ -8,5 +8,7 @@ public interface TestSuiteRepository extends JpaRepository<TestSuite, Long> {
+ 
+     Optional<TestSuite> findByDatasetIdAndNameAndVersion(Long datasetId, String name, String version);
+ 
++    Optional<TestSuite> findTopByOrderByCreatedAtDesc();
++
+     List<TestSuite> findByDatasetIdOrderByCreatedAtDesc(Long datasetId);
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/ApiException.java b/backend/src/main/java/com/example/datatrust/web/ApiException.java
+new file mode 100644
+index 0000000..8ff8d41
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/ApiException.java
+@@ -0,0 +1,30 @@
++package com.example.datatrust.web;
++
++import java.util.Map;
++
++/**
++ * 业务异常。由 {@link GlobalExceptionHandler} 统一转换成 {@code ErrorResponse}。
++ */
++public class ApiException extends RuntimeException {
++
++    private final ErrorCode code;
++    private final Map<String, Object> details;
++
++    public ApiException(ErrorCode code, String message) {
++        this(code, message, Map.of());
++    }
++
++    public ApiException(ErrorCode code, String message, Map<String, Object> details) {
++        super(message);
++        this.code = code;
++        this.details = details == null ? Map.of() : Map.copyOf(details);
++    }
++
++    public ErrorCode getCode() {
++        return code;
++    }
++
++    public Map<String, Object> getDetails() {
++        return details;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/ErrorCode.java b/backend/src/main/java/com/example/datatrust/web/ErrorCode.java
+new file mode 100644
+index 0000000..9f9c20c
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/ErrorCode.java
+@@ -0,0 +1,27 @@
++package com.example.datatrust.web;
++
++import org.springframework.http.HttpStatus;
++
++/**
++ * 错误码与 HTTP 状态的唯一映射。新增错误码时同步 {@code docs/contracts.md} §7。
++ */
++public enum ErrorCode {
++
++    INVALID_REQUEST(HttpStatus.BAD_REQUEST),
++    INVALID_SUITE(HttpStatus.BAD_REQUEST),
++    NOT_FOUND(HttpStatus.NOT_FOUND),
++    PACK_NOT_FOUND(HttpStatus.NOT_FOUND),
++    STATE_CONFLICT(HttpStatus.CONFLICT),
++    CONTRACT_VIOLATION(HttpStatus.UNPROCESSABLE_ENTITY),
++    INTERNAL(HttpStatus.INTERNAL_SERVER_ERROR);
++
++    private final HttpStatus status;
++
++    ErrorCode(HttpStatus status) {
++        this.status = status;
++    }
++
++    public HttpStatus status() {
++        return status;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/GlobalExceptionHandler.java b/backend/src/main/java/com/example/datatrust/web/GlobalExceptionHandler.java
+new file mode 100644
+index 0000000..029e5b0
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/GlobalExceptionHandler.java
+@@ -0,0 +1,107 @@
++package com.example.datatrust.web;
++
++import com.example.datatrust.config.PackNotFoundException;
++import com.example.datatrust.issue.IllegalIssueTransitionException;
++import com.example.datatrust.suite.InvalidSuiteException;
++import com.example.datatrust.suite.MissingGoldenException;
++import com.example.datatrust.web.dto.ErrorResponse;
++import jakarta.servlet.http.HttpServletRequest;
++import java.util.LinkedHashMap;
++import java.util.Map;
++import java.util.UUID;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.http.HttpStatus;
++import org.springframework.http.ResponseEntity;
++import org.springframework.http.converter.HttpMessageNotReadableException;
++import org.springframework.web.bind.MethodArgumentNotValidException;
++import org.springframework.web.bind.annotation.ExceptionHandler;
++import org.springframework.web.bind.annotation.RestControllerAdvice;
++import org.springframework.web.servlet.resource.NoResourceFoundException;
++
++/**
++ * 统一错误出口。所有错误都是 {@link ErrorResponse} 形状，前端不需要为每个接口写分支。
++ */
++@RestControllerAdvice
++public class GlobalExceptionHandler {
++
++    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
++    private static final String TRACE_HEADER = "X-Request-Id";
++
++    @ExceptionHandler(ApiException.class)
++    public ResponseEntity<ErrorResponse> handleApi(ApiException ex, HttpServletRequest request) {
++        return build(ex.getCode(), ex.getMessage(), ex.getDetails(), request);
++    }
++
++    @ExceptionHandler(InvalidSuiteException.class)
++    public ResponseEntity<ErrorResponse> handleSuite(InvalidSuiteException ex, HttpServletRequest request) {
++        return build(ErrorCode.INVALID_SUITE, ex.getMessage(), Map.of("problems", ex.getProblems()), request);
++    }
++
++    @ExceptionHandler(MissingGoldenException.class)
++    public ResponseEntity<ErrorResponse> handleGolden(MissingGoldenException ex, HttpServletRequest request) {
++        Map<String, Object> details = new LinkedHashMap<>();
++        details.put("caseId", ex.getCaseId());
++        details.put("path", ex.getPath());
++        return build(ErrorCode.CONTRACT_VIOLATION, ex.getMessage(), details, request);
++    }
++
++    @ExceptionHandler(PackNotFoundException.class)
++    public ResponseEntity<ErrorResponse> handlePack(PackNotFoundException ex, HttpServletRequest request) {
++        return build(ErrorCode.PACK_NOT_FOUND, ex.getMessage(), Map.of(), request);
++    }
++
++    @ExceptionHandler(IllegalIssueTransitionException.class)
++    public ResponseEntity<ErrorResponse> handleTransition(
++            IllegalIssueTransitionException ex, HttpServletRequest request) {
++        Map<String, Object> details = new LinkedHashMap<>();
++        details.put("from", ex.getFrom());
++        details.put("to", ex.getTo());
++        return build(ErrorCode.STATE_CONFLICT, ex.getMessage(), details, request);
++    }
++
++    @ExceptionHandler(MethodArgumentNotValidException.class)
++    public ResponseEntity<ErrorResponse> handleValidation(
++            MethodArgumentNotValidException ex, HttpServletRequest request) {
++        Map<String, Object> fields = new LinkedHashMap<>();
++        ex.getBindingResult().getFieldErrors()
++                .forEach(error -> fields.put(error.getField(), error.getDefaultMessage()));
++        return build(ErrorCode.INVALID_REQUEST, "请求参数校验失败", Map.of("fields", fields), request);
++    }
++
++    @ExceptionHandler({HttpMessageNotReadableException.class, IllegalArgumentException.class})
++    public ResponseEntity<ErrorResponse> handleBadInput(Exception ex, HttpServletRequest request) {
++        return build(ErrorCode.INVALID_REQUEST, ex.getMessage(), Map.of(), request);
++    }
++
++    @ExceptionHandler(NoResourceFoundException.class)
++    public ResponseEntity<ErrorResponse> handleNoRoute(NoResourceFoundException ex, HttpServletRequest request) {
++        return build(ErrorCode.NOT_FOUND, "接口不存在：" + ex.getResourcePath(), Map.of(), request);
++    }
++
++    @ExceptionHandler(Exception.class)
++    public ResponseEntity<ErrorResponse> handleUnexpected(Exception ex, HttpServletRequest request) {
++        log.error("未预期错误 {}", request.getRequestURI(), ex);
++        return build(ErrorCode.INTERNAL, "服务内部错误", Map.of(), request);
++    }
++
++    private ResponseEntity<ErrorResponse> build(
++            ErrorCode code, String message, Map<String, Object> details, HttpServletRequest request) {
++        String traceId = traceId(request);
++        ErrorResponse body = new ErrorResponse(code.name(), message, details, traceId);
++        return ResponseEntity.status(code.status()).body(body);
++    }
++
++    private static String traceId(HttpServletRequest request) {
++        String header = request.getHeader(TRACE_HEADER);
++        if (header != null && !header.isBlank()) {
++            return header.trim();
++        }
++        return UUID.randomUUID().toString().substring(0, 8);
++    }
++
++    /** 供测试断言使用。 */
++    static HttpStatus statusOf(ErrorCode code) {
++        return code.status();
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/IssueController.java b/backend/src/main/java/com/example/datatrust/web/IssueController.java
+new file mode 100644
+index 0000000..a42e935
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/IssueController.java
+@@ -0,0 +1,64 @@
++package com.example.datatrust.web;
++
++import com.example.datatrust.issue.IssueService;
++import com.example.datatrust.issue.IssueStatus;
++import com.example.datatrust.web.dto.IssueView;
++import com.example.datatrust.web.dto.PatchIssueRequest;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import java.util.List;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PatchMapping;
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RequestParam;
++import org.springframework.web.bind.annotation.RestController;
++
++/**
++ * 问题台账。只读列表 + 人工状态流转；自动建单在第二组实现。
++ */
++@Tag(name = "issues")
++@RestController
++@RequestMapping("/api/issues")
++public class IssueController {
++
++    private final IssueService issues;
++
++    public IssueController(IssueService issues) {
++        this.issues = issues;
++    }
++
++    @Operation(summary = "问题列表，可按状态/用例/引擎过滤")
++    @GetMapping
++    public List<IssueView> list(
++            @RequestParam(required = false) List<String> status,
++            @RequestParam(required = false) String caseId,
++            @RequestParam(required = false) String engine) {
++        return issues.list(normalizeStatuses(status), caseId, engine);
++    }
++
++    @Operation(summary = "问题详情")
++    @GetMapping("/{id}")
++    public IssueView get(@PathVariable long id) {
++        return issues.get(id);
++    }
++
++    @Operation(summary = "状态流转：OPEN / FIXING / CLOSED / ACCEPTED")
++    @PatchMapping("/{id}")
++    public IssueView patch(@PathVariable long id, @RequestBody PatchIssueRequest request) {
++        return issues.patch(id, request);
++    }
++
++    private static List<String> normalizeStatuses(List<String> status) {
++        if (status == null || status.isEmpty()) {
++            return List.of();
++        }
++        return status.stream()
++                .map(raw -> IssueStatus.parse(raw)
++                        .orElseThrow(() -> new ApiException(ErrorCode.INVALID_REQUEST,
++                                "status 只能是 OPEN / FIXING / CLOSED / ACCEPTED，收到：" + raw))
++                        .name())
++                .toList();
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/RunController.java b/backend/src/main/java/com/example/datatrust/web/RunController.java
+new file mode 100644
+index 0000000..f60e20e
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/RunController.java
+@@ -0,0 +1,77 @@
++package com.example.datatrust.web;
++
++import com.example.datatrust.suite.RunService;
++import com.example.datatrust.suite.TestRun;
++import com.example.datatrust.web.dto.CreateRunRequest;
++import com.example.datatrust.web.dto.ResultDiff;
++import com.example.datatrust.web.dto.RunDetail;
++import com.example.datatrust.web.dto.RunResultView;
++import com.example.datatrust.web.dto.RunSummary;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import java.net.URI;
++import java.util.List;
++import org.springframework.http.ResponseEntity;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.PostMapping;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RequestParam;
++import org.springframework.web.bind.annotation.RestController;
++
++/**
++ * 运行触发与查询。触发立即返回 202，执行由 {@code RunOrchestrator} 异步完成。
++ */
++@Tag(name = "runs")
++@RestController
++@RequestMapping("/api/runs")
++public class RunController {
++
++    private final RunService runs;
++
++    public RunController(RunService runs) {
++        this.runs = runs;
++    }
++
++    @Operation(summary = "触发一次运行（202）")
++    @PostMapping
++    public ResponseEntity<RunSummary> create(@RequestBody(required = false) CreateRunRequest request) {
++        TestRun run = runs.create(request);
++        runs.submit(run.getId());
++        return ResponseEntity.accepted()
++                .location(URI.create("/api/runs/" + run.getId()))
++                .body(runs.summary(run.getId()));
++    }
++
++    @Operation(summary = "最近的运行")
++    @GetMapping
++    public List<RunSummary> list(@RequestParam(defaultValue = "20") int limit) {
++        return runs.recent(limit);
++    }
++
++    @Operation(summary = "运行详情：摘要 + 进度 + 结果计数")
++    @GetMapping("/{id}")
++    public RunDetail detail(@PathVariable long id) {
++        return runs.detail(id);
++    }
++
++    @Operation(summary = "运行的全部结果")
++    @GetMapping("/{id}/results")
++    public List<RunResultView> results(@PathVariable long id) {
++        return runs.results(id);
++    }
++
++    @Operation(summary = "运行中失败结果的差异")
++    @GetMapping("/{id}/diff")
++    public List<ResultDiff> diff(@PathVariable long id) {
++        return runs.diffs(id);
++    }
++
++    @Operation(summary = "取消运行")
++    @PostMapping("/{id}/cancel")
++    public RunSummary cancel(@PathVariable long id) {
++        runs.cancel(id);
++        return runs.summary(id);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/SuiteController.java b/backend/src/main/java/com/example/datatrust/web/SuiteController.java
+new file mode 100644
+index 0000000..19cd9ec
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/SuiteController.java
+@@ -0,0 +1,40 @@
++package com.example.datatrust.web;
++
++import com.example.datatrust.suite.SuiteImportService;
++import com.example.datatrust.web.dto.SuiteImportResult;
++import com.example.datatrust.web.dto.SuiteSummary;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import java.util.List;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PostMapping;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RequestParam;
++import org.springframework.web.bind.annotation.RestController;
++
++/**
++ * 套件导入与查询。导入是幂等的：同一 {@code dataset + name + version} 只更新结构。
++ */
++@Tag(name = "suites")
++@RestController
++@RequestMapping("/api/suites")
++public class SuiteController {
++
++    private final SuiteImportService suites;
++
++    public SuiteController(SuiteImportService suites) {
++        this.suites = suites;
++    }
++
++    @Operation(summary = "从 packs/{packId}/suite.yaml 导入套件")
++    @PostMapping("/import")
++    public SuiteImportResult importPack(@RequestParam(required = false) String packId) {
++        return suites.importPack(packId);
++    }
++
++    @Operation(summary = "已导入的套件列表，按导入时间倒序")
++    @GetMapping
++    public List<SuiteSummary> list() {
++        return suites.list();
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/CreateRunRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/CreateRunRequest.java
+new file mode 100644
+index 0000000..496223a
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/CreateRunRequest.java
+@@ -0,0 +1,18 @@
++package com.example.datatrust.web.dto;
++
++/**
++ * 触发一次运行。所有字段可选：
++ * <ul>
++ *   <li>{@code suiteId} 缺省时取最近导入的套件</li>
++ *   <li>{@code trigger} 缺省 {@code MANUAL}，允许 {@code MANUAL / CI / CONTRACT_CHANGE}</li>
++ *   <li>{@code contractVersion} 缺省取套件版本</li>
++ * </ul>
++ */
++public record CreateRunRequest(
++        Long suiteId,
++        String trigger,
++        String contractVersion,
++        String sutBuild,
++        String sutCommit
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/ErrorResponse.java b/backend/src/main/java/com/example/datatrust/web/dto/ErrorResponse.java
+new file mode 100644
+index 0000000..6bbe3fb
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/ErrorResponse.java
+@@ -0,0 +1,12 @@
++package com.example.datatrust.web.dto;
++
++import java.util.Map;
++
++/** 统一错误模型，见 {@code docs/contracts.md} §7。 */
++public record ErrorResponse(
++        String code,
++        String message,
++        Map<String, Object> details,
++        String traceId
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/IssueView.java b/backend/src/main/java/com/example/datatrust/web/dto/IssueView.java
+new file mode 100644
+index 0000000..f36237b
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/IssueView.java
+@@ -0,0 +1,21 @@
++package com.example.datatrust.web.dto;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import java.time.Instant;
++
++/** 问题台账视图。{@code detail} 原样返回 JSON，前端按需渲染。 */
++public record IssueView(
++        Long id,
++        String caseId,
++        String engine,
++        String severity,
++        String status,
++        String title,
++        String contractVersion,
++        Long firstSeenRun,
++        Long lastSeenRun,
++        Instant createdAt,
++        Instant updatedAt,
++        JsonNode detail
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/PatchIssueRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/PatchIssueRequest.java
+new file mode 100644
+index 0000000..bb7e2ff
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/PatchIssueRequest.java
+@@ -0,0 +1,11 @@
++package com.example.datatrust.web.dto;
++
++/**
++ * 问题状态流转请求。
++ *
++ * @param status 目标状态：OPEN / FIXING / CLOSED / ACCEPTED
++ * @param actor  操作者，写入 {@code issue_event.actor}
++ * @param note   流转理由，写入 {@code issue_event.note}
++ */
++public record PatchIssueRequest(String status, String actor, String note) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/ProgressView.java b/backend/src/main/java/com/example/datatrust/web/dto/ProgressView.java
+new file mode 100644
+index 0000000..cee31ab
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/ProgressView.java
+@@ -0,0 +1,14 @@
++package com.example.datatrust.web.dto;
++
++import java.time.Instant;
++
++/**
++ * 运行进度视图。与 {@code RunProgress} 一致，但用字符串状态，避免前端依赖 Java 枚举名。
++ */
++public record ProgressView(
++        String state,
++        int completed,
++        int total,
++        Instant updatedAt
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/ResultDiff.java b/backend/src/main/java/com/example/datatrust/web/dto/ResultDiff.java
+new file mode 100644
+index 0000000..7b8db92
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/ResultDiff.java
+@@ -0,0 +1,14 @@
++package com.example.datatrust.web.dto;
++
++import com.fasterxml.jackson.databind.JsonNode;
++
++/**
++ * 一条失败结果的差异，用于差异页定位。{@code diff} 原样返回比较层写入的 JSON。
++ */
++public record ResultDiff(
++        Long resultId,
++        String caseId,
++        String engine,
++        JsonNode diff
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/RunDetail.java b/backend/src/main/java/com/example/datatrust/web/dto/RunDetail.java
+new file mode 100644
+index 0000000..00baafc
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/RunDetail.java
+@@ -0,0 +1,15 @@
++package com.example.datatrust.web.dto;
++
++import java.util.Map;
++
++/**
++ * 运行详情：摘要 + 进度 + 结果计数。
++ *
++ * @param counts 结果状态 → 条数，例如 {@code {PASS: 12, FAIL: 2}}
++ */
++public record RunDetail(
++        RunSummary run,
++        ProgressView progress,
++        Map<String, Integer> counts
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/RunResultView.java b/backend/src/main/java/com/example/datatrust/web/dto/RunResultView.java
+new file mode 100644
+index 0000000..6c1db1a
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/RunResultView.java
+@@ -0,0 +1,19 @@
++package com.example.datatrust.web.dto;
++
++/**
++ * 一条用例在一个引擎上的结果。{@code caseId} / {@code engine} 已由服务层解析成可读值。
++ */
++public record RunResultView(
++        Long id,
++        String caseId,
++        String engine,
++        String status,
++        String layer,
++        Integer rowCount,
++        Long elapsedMs,
++        String goldenVersion,
++        String evidenceSource,
++        boolean truncated,
++        String errorMessage
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java b/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java
+new file mode 100644
+index 0000000..bd416e7
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java
+@@ -0,0 +1,20 @@
++package com.example.datatrust.web.dto;
++
++import java.time.Instant;
++
++/** 运行摘要，用于列表与创建后的响应。 */
++public record RunSummary(
++        Long id,
++        Long suiteId,
++        String status,
++        String trigger,
++        String contractVersion,
++        String sutBuild,
++        String sutCommit,
++        int totalCases,
++        int completedCases,
++        Instant createdAt,
++        Instant startedAt,
++        Instant finishedAt
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/SuiteImportResult.java b/backend/src/main/java/com/example/datatrust/web/dto/SuiteImportResult.java
+new file mode 100644
+index 0000000..b2d81dd
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/SuiteImportResult.java
+@@ -0,0 +1,15 @@
++package com.example.datatrust.web.dto;
++
++/**
++ * 导入结果。重复导入同一版本时 {@code created=false}，其余字段反映最新结构。
++ */
++public record SuiteImportResult(
++        Long suiteId,
++        String name,
++        String version,
++        Long datasetId,
++        int cases,
++        int implementations,
++        boolean created
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/SuiteSummary.java b/backend/src/main/java/com/example/datatrust/web/dto/SuiteSummary.java
+new file mode 100644
+index 0000000..67bf589
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/SuiteSummary.java
+@@ -0,0 +1,15 @@
++package com.example.datatrust.web.dto;
++
++import java.time.Instant;
++
++/** 套件列表项。 */
++public record SuiteSummary(
++        Long id,
++        String name,
++        String version,
++        String dataset,
++        int cases,
++        int implementations,
++        Instant createdAt
++) {
++}
+diff --git a/backend/src/main/resources/META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports b/backend/src/main/resources/META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
+new file mode 100644
+index 0000000..aa082dd
+--- /dev/null
++++ b/backend/src/main/resources/META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
+@@ -0,0 +1 @@
++com.example.datatrust.config.OrchestratorAutoConfiguration
+diff --git a/backend/src/test/java/com/example/datatrust/issue/IssueLifecycleTest.java b/backend/src/test/java/com/example/datatrust/issue/IssueLifecycleTest.java
+new file mode 100644
+index 0000000..b236249
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/issue/IssueLifecycleTest.java
+@@ -0,0 +1,51 @@
++package com.example.datatrust.issue;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import org.junit.jupiter.api.Test;
++
++/**
++ * 4 态流转规则。规则集中在此，自动关闭（第二组）也复用同一份定义。
++ */
++class IssueLifecycleTest {
++
++    @Test
++    void allowsTheDocumentedPaths() {
++        assertThat(IssueLifecycle.canTransition(IssueStatus.OPEN, IssueStatus.FIXING)).isTrue();
++        assertThat(IssueLifecycle.canTransition(IssueStatus.OPEN, IssueStatus.CLOSED)).isTrue();
++        assertThat(IssueLifecycle.canTransition(IssueStatus.OPEN, IssueStatus.ACCEPTED)).isTrue();
++        assertThat(IssueLifecycle.canTransition(IssueStatus.FIXING, IssueStatus.CLOSED)).isTrue();
++        assertThat(IssueLifecycle.canTransition(IssueStatus.FIXING, IssueStatus.ACCEPTED)).isTrue();
++    }
++
++    @Test
++    void allowsReopenAfterRegressionOrReassessment() {
++        assertThat(IssueLifecycle.canTransition(IssueStatus.CLOSED, IssueStatus.OPEN)).isTrue();
++        assertThat(IssueLifecycle.canTransition(IssueStatus.ACCEPTED, IssueStatus.OPEN)).isTrue();
++    }
++
++    @Test
++    void rejectsSkippingFixingFromClosed() {
++        assertThat(IssueLifecycle.canTransition(IssueStatus.CLOSED, IssueStatus.FIXING)).isFalse();
++        assertThatThrownBy(() -> IssueLifecycle.requireTransition(IssueStatus.CLOSED, IssueStatus.FIXING))
++                .isInstanceOf(IllegalIssueTransitionException.class)
++                .hasMessageContaining("CLOSED")
++                .hasMessageContaining("FIXING");
++    }
++
++    @Test
++    void rejectsAcceptedBackToFixing() {
++        assertThat(IssueLifecycle.canTransition(IssueStatus.ACCEPTED, IssueStatus.FIXING)).isFalse();
++    }
++
++    @Test
++    void parsesOnlyTheFourCurrentStates() {
++        assertThat(IssueStatus.parse("open")).contains(IssueStatus.OPEN);
++        assertThat(IssueStatus.parse(" FIXING ")).contains(IssueStatus.FIXING);
++        assertThat(IssueStatus.parse("TRIAGED")).isEmpty();
++        assertThat(IssueStatus.parse("VERIFIED")).isEmpty();
++        assertThat(IssueStatus.parse("WONTFIX")).isEmpty();
++        assertThat(IssueStatus.parse(null)).isEmpty();
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java b/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java
+new file mode 100644
+index 0000000..e2cf752
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java
+@@ -0,0 +1,112 @@
++package com.example.datatrust.suite;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import java.nio.file.Path;
++import java.util.List;
++import org.junit.jupiter.api.Test;
++
++/**
++ * {@code suite.yaml} 解析与校验。纯单元测试，不启动 Spring、不连数据库。
++ */
++class SuiteYamlParserTest {
++
++    private final SuiteYamlParser parser = new SuiteYamlParser();
++
++    @Test
++    void parsesTheMovieDwPack() {
++        SuiteDefinition definition = parser.parse(Path.of("../packs/movie-dw/suite.yaml"));
++
++        assertThat(definition.id()).isEqualTo("movie-dw");
++        assertThat(definition.dataset()).isEqualTo("movie_dw");
++        assertThat(definition.version()).isEqualTo("20261202");
++        assertThat(definition.cases()).hasSize(17);
++        assertThat(definition.implementationCount()).isEqualTo(33);
++        assertThat(definition.defaults().tolerance()).isEqualTo(1e-6);
++        assertThat(definition.defaults().severity()).isEqualTo("HIGH");
++        assertThat(definition.defaults().timeoutMs()).isEqualTo(60_000);
++        assertThat(definition.defaults().maxRows()).isEqualTo(10_000);
++    }
++
++    @Test
++    void keepsEngineSpecificImplementations() {
++        SuiteDefinition definition = parser.parse(Path.of("../packs/movie-dw/suite.yaml"));
++
++        SuiteDefinition.CaseDef b03 = caseOf(definition, "B03");
++        assertThat(b03.implementations()).extracting(SuiteDefinition.Implementation::engine)
++                .containsExactly("hive");
++        assertThat(b03.goldenVariants()).containsKey("quarter");
++
++        SuiteDefinition.CaseDef b05 = caseOf(definition, "B05");
++        assertThat(b05.implementations()).extracting(SuiteDefinition.Implementation::engine)
++                .containsExactly("postgres", "hive", "neo4j");
++        assertThat(b05.params()).containsEntry("keyword", "Harry");
++        assertThat(b05.output()).containsExactly(
++                "entity_id", "display_title", "year", "version_count", "product_count", "review_count");
++    }
++
++    @Test
++    void rejectsDuplicateQueryIds() {
++        String yaml = """
++                suite:
++                  id: demo
++                  dataset: demo_dw
++                  version: "1"
++                  cases:
++                    - queryId: B01
++                      output: [a]
++                      golden: golden/B01.json
++                      implementations:
++                        - { engine: postgres, language: SQL, file: queries/postgres/B01.sql }
++                    - queryId: B01
++                      output: [a]
++                      golden: golden/B01.json
++                      implementations:
++                        - { engine: postgres, language: SQL, file: queries/postgres/B01.sql }
++                """;
++
++        assertThatThrownBy(() -> parser.parse(yaml))
++                .isInstanceOf(InvalidSuiteException.class)
++                .hasMessageContaining("重复定义");
++    }
++
++    @Test
++    void collectsEveryProblemInsteadOfFailingFast() {
++        String yaml = """
++                suite:
++                  id: demo
++                  dataset: demo_dw
++                  version: "1"
++                  cases:
++                    - queryId: B01
++                      tier: nightly
++                      output: []
++                      implementations:
++                        - { engine: mysql, language: SQL, file: x.sql }
++                """;
++
++        assertThatThrownBy(() -> parser.parse(yaml))
++                .isInstanceOfSatisfying(InvalidSuiteException.class, ex -> {
++                    assertThat(ex.getProblems())
++                            .anyMatch(p -> p.contains("tier"))
++                            .anyMatch(p -> p.contains("output"))
++                            .anyMatch(p -> p.contains("golden"))
++                            .anyMatch(p -> p.contains("engine"));
++                });
++    }
++
++    @Test
++    void rejectsMalformedYaml() {
++        assertThatThrownBy(() -> parser.parse("suite: [unclosed"))
++                .isInstanceOf(InvalidSuiteException.class)
++                .hasMessageContaining("YAML");
++    }
++
++    private static SuiteDefinition.CaseDef caseOf(SuiteDefinition definition, String queryId) {
++        return definition.cases().stream()
++                .filter(c -> c.queryId().equals(queryId))
++                .findFirst()
++                .orElseThrow();
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+new file mode 100644
+index 0000000..6209c5b
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+@@ -0,0 +1,141 @@
++package com.example.datatrust.web;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.http.MediaType;
++import org.springframework.test.context.DynamicPropertyRegistry;
++import org.springframework.test.context.DynamicPropertySource;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.MvcResult;
++import org.testcontainers.containers.PostgreSQLContainer;
++import org.testcontainers.junit.jupiter.Container;
++import org.testcontainers.junit.jupiter.Testcontainers;
++
++/**
++ * 组装层端到端：导入套件 → 触发运行 → 查询状态。
++ *
++ * <p>当前没有 {@code RunOrchestrator} 实现，兜底编排器会把运行标记为 {@code FAILED}。
++ * 这个测试同时锁定了该行为，M3 接入真实编排后应改为断言 {@code SUCCESS}。
++ */
++@SpringBootTest
++@AutoConfigureMockMvc
++@Testcontainers(disabledWithoutDocker = true)
++class SuiteAndRunApiTest {
++
++    @Container
++    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
++
++    @DynamicPropertySource
++    static void datasource(DynamicPropertyRegistry registry) {
++        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
++        registry.add("spring.datasource.username", POSTGRES::getUsername);
++        registry.add("spring.datasource.password", POSTGRES::getPassword);
++    }
++
++    @Autowired
++    MockMvc mvc;
++
++    @Autowired
++    ObjectMapper json;
++
++    @Test
++    void importsPackThenCreatesAndReadsARun() throws Exception {
++        mvc.perform(post("/api/suites/import"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.name").value("movie-dw"))
++                .andExpect(jsonPath("$.cases").value(17))
++                .andExpect(jsonPath("$.implementations").value(33));
++
++        mvc.perform(get("/api/suites"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$[0].name").value("movie-dw"))
++                .andExpect(jsonPath("$[0].cases").value(17));
++
++        MvcResult created = mvc.perform(post("/api/runs")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{}"))
++                .andExpect(status().isAccepted())
++                .andExpect(jsonPath("$.status").value("FAILED"))
++                .andExpect(jsonPath("$.totalCases").value(17))
++                .andReturn();
++
++        JsonNode body = json.readTree(created.getResponse().getContentAsString());
++        long runId = body.path("id").asLong();
++        assertThat(runId).isPositive();
++
++        mvc.perform(get("/api/runs/" + runId))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.run.status").value("FAILED"))
++                .andExpect(jsonPath("$.progress.state").value("FAILED"))
++                .andExpect(jsonPath("$.counts.PASS").value(0));
++
++        mvc.perform(get("/api/runs/" + runId + "/results"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$").isEmpty());
++
++        mvc.perform(get("/api/runs/" + runId + "/diff"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$").isEmpty());
++    }
++
++    @Test
++    void reimportingTheSameVersionIsIdempotent() throws Exception {
++        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
++        mvc.perform(post("/api/suites/import"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.created").value(false))
++                .andExpect(jsonPath("$.cases").value(17));
++
++        mvc.perform(get("/api/suites"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(1));
++    }
++
++    @Test
++    void unknownRunReturns404WithErrorModel() throws Exception {
++        mvc.perform(get("/api/runs/999999"))
++                .andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.code").value("NOT_FOUND"))
++                .andExpect(jsonPath("$.traceId").exists());
++    }
++
++    @Test
++    void unknownPackReturns404() throws Exception {
++        mvc.perform(post("/api/suites/import").param("packId", "no-such-pack"))
++                .andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.code").value("PACK_NOT_FOUND"));
++    }
++
++    @Test
++    void pathTraversalPackIdIsRejected() throws Exception {
++        mvc.perform(post("/api/suites/import").param("packId", "../.."))
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
++    }
++
++    @Test
++    void runOnUnknownSuiteReturns404() throws Exception {
++        mvc.perform(post("/api/runs")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"suiteId\":999999}"))
++                .andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
++    }
++
++    @Test
++    void issuesAreEmptyBeforeAnyFindingIsRaised() throws Exception {
++        mvc.perform(get("/api/issues"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$").isArray());
++    }
++}
+diff --git a/docs/ai4se/m1.md b/docs/ai4se/m1.md
+index e7c0196..82e9e1d 100644
+--- a/docs/ai4se/m1.md
++++ b/docs/ai4se/m1.md
+@@ -107,6 +107,33 @@
+ 
+ ---
+ 
++## 2026-12-11 · 第一组：套件导入 + 运行接口 + 统一错误模型
++
++- 目标：在没有 M2/M3/M4 实现的情况下，把「导入契约 → 触发运行 → 查询状态」这条链路打通，让队友交付时是「插入」而不是「改别人的代码」。
++- Prompt（摘要）：处理第一组任务（suite 导入器、运行 Controller、临时编排桩、统一错误处理、issues 接口），不要碰报告。
++- AI 产出：
++  - `SuiteYamlParser`：解析 + 一次性收集全部结构问题（重复 queryId、非法 tier/engine、缺 golden/output）。
++  - `SuiteImportService`：幂等导入；`dataset + name + version` 相同则更新结构；golden 缺失直接 422，不导入。
++  - `RunService` + `RunController`：`POST /api/runs` 返回 202，提交动作放在事务提交之后；查询接口组装进度与结果计数。
++  - `IssueService` + `IssueController`：只读列表 + 人工流转；4 态规则抽成 `IssueLifecycle`，第二组的自动关闭复用同一份定义。
++  - `GlobalExceptionHandler`：统一 `{code, message, details, traceId}`，覆盖 400/404/409/422/500。
++  - `FallbackRunOrchestrator` + `OrchestratorAutoConfiguration`：容器里没有 `RunOrchestrator` 时才注册，**把运行标成 FAILED 而不是假装成功**，避免产生虚假证据；M3 交付后自动失效。
++- 接受 / 修改 / 拒绝：
++  - 接受：兜底用自动配置而不是 `@Profile`，因为 `@ConditionalOnMissingBean` 在普通 `@Configuration` 里不可靠。
++  - 修改：兜底初版想标 SUCCESS，改成 FAILED —— 没有结果的成功就是假证据。
++  - 拒绝：为了让页面好看而伪造 `test_result` 行。
++- 验证（命令 + 结果）：
++  - `mvn -o -B -f backend/pom.xml test` → 18 tests, 0 failures（含 Testcontainers 集成测试）。
++  - 本机实跑：`POST /api/suites/import` → 17 cases / 33 implementations；`POST /api/runs` → 202 且 `status=FAILED`（兜底）；`GET /api/runs/1` → 计数全 0；`GET /api/runs/999999` → 404 + 统一错误体。
++  - 库里核对：`test_suite=1`、`query_case=17`、`jsonb_array_length(definition->'implementations')` 合计 33。
++- 证据（文件 + commit）：
++  - `backend/src/main/java/com/example/datatrust/{suite,issue,web,config}/`；`docs/contracts.md` §7。
++- 遗留：
++  - `POST /api/runs` 在 M3 接入前必然 FAILED，属预期。
++  - 套件重复导入不删除已移除的用例（有历史结果时删除会破坏外键），等第二组处理。
++
++---
++
+ ## 记录模板
+ 
+ ```text
+diff --git a/docs/contracts.md b/docs/contracts.md
+index 2ef458d..350ec6e 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -190,20 +190,25 @@ gate:
+ | POST | `/api/engines/{id}/test` | 测试连接 |
+ | POST | `/api/datasets/import` | 导入数据集 |
+ | GET | `/api/datasets/{id}/schema` | 表/字段 |
+-| POST | `/api/suites/import` | 导入套件 |
++| POST | `/api/suites/import?packId=movie-dw` | 导入套件（幂等；`packId` 缺省 `movie-dw`） |
+ | GET | `/api/suites` | 套件列表 |
+ | POST | `/api/runs` | 触发运行（202） |
+-| GET | `/api/runs/{id}` | 运行状态 |
++| GET | `/api/runs` | 最近运行 |
++| GET | `/api/runs/{id}` | 运行状态（摘要 + 进度 + 结果计数） |
+ | GET | `/api/runs/{id}/results` | 结果 |
+ | GET | `/api/runs/{id}/diff` | 差异 |
++| POST | `/api/runs/{id}/cancel` | 取消运行 |
+ | GET | `/api/reports/{runId}` | 导出报告 |
+ | GET | `/api/issues` | 问题列表 |
++| GET | `/api/issues/{id}` | 问题详情 |
+ | PATCH | `/api/issues/{id}` | 状态流转 |
+ | GET | `/api/lineage/{nodeId}/impact` | 影响分析 |
+ | POST | `/api/gates/evaluate` | Gate 评估 |
+ | POST | `/api/observations/import` | 导入性能数据 |
+ | GET | `/api/compare` | 质量/性能对比 |
+ 
++> 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues` 三组。其余端点等对应模块交付。
++
+ ### 错误模型
+ 
+ ```json
+@@ -311,6 +316,7 @@ public enum RunState { PENDING, RUNNING, SUCCESS, FAILED, CANCELLED }
+ - 重试 2 次后进 DLQ，`state=FAILED`。
+ - `cancel` 后 5 秒内 `state=CANCELLED`。
+ - 进度 `completed/total` 单调递增。
++- M3 交付前，组装层注册一个兜底实现（`OrchestratorAutoConfiguration`）：不执行查询，直接把运行置为 `FAILED` 并写 `summary.reason=ORCHESTRATOR_NOT_IMPLEMENTED`。不伪造成功，避免产生虚假证据。
+ 
+ ### 9.3 LineageService（M4）
+ 
+diff --git a/docs/runbook.md b/docs/runbook.md
+index dca2b2e..b6f8a37 100644
+--- a/docs/runbook.md
++++ b/docs/runbook.md
+@@ -90,6 +90,32 @@ M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可
+ | Hive / Spark Thrift | `jdbc:hive2://localhost:10000` | 无认证（本地） |
+ | Spark UI | <http://localhost:4040> | 仅 `--profile hive` 时 |
+ 
++### 3.1 接口自检（第一组已实现）
++
++后端起来后，按顺序跑一遍，确认组装层是通的：
++
++```bash
++# 1) 导入套件：期望 cases=17, implementations=33
++curl -s -X POST "http://localhost:8080/api/suites/import" | jq .
++
++# 2) 套件列表：期望 1 条
++curl -s "http://localhost:8080/api/suites" | jq .
++
++# 3) 触发运行：期望 202，返回体里 status=FAILED
++curl -s -i -X POST "http://localhost:8080/api/runs" \
++  -H "Content-Type: application/json" -d '{}'
++
++# 4) 查运行：期望 progress.state=FAILED，counts 全 0
++curl -s "http://localhost:8080/api/runs/1" | jq .
++
++# 5) 错误模型：期望 404 + {code, message, details, traceId}
++curl -s "http://localhost:8080/api/runs/999999" | jq .
++```
++
++> **`status=FAILED` 是预期行为**，不是 bug：M3 的 `RunOrchestrator` 还没交付，兜底编排器不会执行任何查询，并把原因写进 `test_run.summary`。M3 一接入真实实现，这个兜底会自动失效（`OrchestratorAutoConfiguration`）。
++>
++> 不想装 `jq` 就去 Swagger UI：<http://localhost:8080/swagger-ui.html>。
++
+ ## 4. 环境变量
+ 
+ | 变量 | 默认值 | 说明 |

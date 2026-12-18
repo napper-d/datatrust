@@ -1,0 +1,721 @@
+commit 61bb255c89c6dd0d1225f8fcaafa7a4f28c3f2ed
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Mon Dec 14 20:28:26 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Mon Dec 14 20:28:26 2026 +0800
+
+    docs: align the task cards with the code before the team starts
+    
+    The cards still described a 12-12 skeleton: V1-V4, an empty target database, one test, and two classes that were never created. Teammates following them would have rebuilt RunStateMachine/ExecutorRegistry next to CaseRunner, loaded the full database instead of the sample, and been surprised by 87 tests. Also splits the two target databases in the runbook and adds the missing M1 card.
+---
+ docs/README.md   |   2 +-
+ docs/ai4se/m1.md |  22 ++++++++++
+ docs/kickoff.md  |  48 ++++++++++++++++------
+ docs/roadmap.md  |  20 ++++++----
+ docs/roles.md    |   9 +++--
+ docs/runbook.md  |  36 ++++++++++++++---
+ docs/share.md    |   7 ++--
+ docs/tasks/m1.md | 119 +++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ docs/tasks/m2.md |  40 ++++++++++++++-----
+ docs/tasks/m3.md |  41 +++++++++++++++----
+ docs/tasks/m4.md |  17 ++++++--
+ 11 files changed, 306 insertions(+), 55 deletions(-)
+
+diff --git a/docs/README.md b/docs/README.md
+index 66b36c3..4ae6dbc 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -24,7 +24,7 @@
+ | [kickoff.md](kickoff.md) | 开工说明：现状、首次运行、分支、各自第一件事、节奏 | M1 |
+ | [share.md](share.md) | 仓库现状、已就绪接口、三个深度块的接入点、已知坑 | M1 |
+ | [../packs/README.md](../packs/README.md) | 契约包目录结构与新增 pack 的步骤 | M1 |
+-| [tasks/](tasks/) | M2/M3/M4 任务卡（目标、接口、验收、DoD） | 全员 |
++| [tasks/](tasks/) | M1/M2/M3/M4 任务卡（目标、接口、验收、DoD） | 全员 |
+ | [contracts.md](contracts.md) | SPI、YAML schema、API、错误模型、冻结流程 | M1 |
+ | [workflow.md](workflow.md) | 分支、PR、会议、DoD、提交规范 | M1 |
+ | [testing.md](testing.md) | 测试金字塔、Testcontainers、交叉验证、CI | M2 |
+diff --git a/docs/ai4se/m1.md b/docs/ai4se/m1.md
+index fc6155b..de6a550 100644
+--- a/docs/ai4se/m1.md
++++ b/docs/ai4se/m1.md
+@@ -286,6 +286,28 @@
+ 
+ ---
+ 
++## 2026-12-14 · 第八组：文档与代码对齐（组员开工前的一次全面复查）
++
++- 目标：用户问「有没有文档指引组员」「状态变了要不要调整」「不推送有什么风险」。
++  检查结果是文档存在但任务卡落后代码 7 个提交，且 `runbook.md` 与已定的抽样库决策冲突。
++- Prompt（摘要）：把文档改到与当前代码一致，并给出一份可自查的清单。
++- AI 产出：
++  - `tasks/m2/m3/m4.md` 契约版本 v1.0 → v1.1；每张卡加「你的起点不是空目录」段落，说明哪些类型已存在、哪些是你要写的实现。
++  - `tasks/m3.md` 删掉不存在的 `RunStateMachine` / `ExecutorRegistry` 指引，改为「复用 `CaseRunner` 的查找，不建第二套注册表」，并补 `acceptanceService.onRunFinished`。
++  - `tasks/m2.md` 补数据口径（`movie_dw` 全量只展示 / `movie_dw_sample` 验收用），以及「与 golden 一致」才是通过标准。
++  - 新增 `tasks/m1.md`：已完成 / 剩余 / 明确不做三段，补上 M1 自己的 DoD。
++  - `kickoff.md` 测试数 1 → 87、迁移 V1–V5、数据口径改抽样库、三人第一件事按现状重写。
++  - `runbook.md` 拆成两个库、补 `CREATE DATABASE movie_dw_sample`、标注 `engines/postgres.yaml` 仍指向全量库这个待改项。
++  - `roadmap.md` / `roles.md` 的 V1–V4、`RunStateMachine` / `ExecutorRegistry` 同步修正。
++- 接受 / 修改 / 拒绝：
++  - 接受：任务卡加「起点」段落，而不是重写整张卡（历史排期仍然有效）。
++  - 修改：`Set-Content -Encoding UTF8` 改坏过一次 `roadmap.md`（PS 5.1 按 ANSI 读 UTF-8），已 `git checkout` 恢复，改用编辑工具逐处改。
++  - 拒绝：把 `engines/postgres.yaml` 直接改成 `movie_dw_sample`——那是配置决策，属于 M2 与 M1 的接口边界，先记在文档里等人拍板。
++- 验证：`git status` 只含文档改动；重新 grep 确认无**误导性**残留（`RunStateMachine` 等仅保留解释性说明与历史日志）。
++- 证据：`docs/tasks/*.md`、`docs/kickoff.md`、`docs/runbook.md`、`docs/share.md`。
++
++---
++
+ ## 记录模板
+ 
+ ```text
+diff --git a/docs/kickoff.md b/docs/kickoff.md
+index 646a9d7..23c5a2c 100644
+--- a/docs/kickoff.md
++++ b/docs/kickoff.md
+@@ -1,23 +1,28 @@
+ # 开工说明（W1 目录发布）
+ 
+-> 发布：2026-12-10（2026-12-11 更新）｜ tag：`w1-kickoff` ｜ 负责人：M1
++> 发布：2026-12-10 ｜ 最后更新：2026-12-14 ｜ tag：`w1-kickoff` ｜ 负责人：M1
+ > 收件人：M2、M3、M4
+ > 目的：让三个人**不看历史聊天记录**也能独立开工。
++>
++> **2026-12-14 变更摘要**：迁移到 V5；组装层已交付 `CasePlanner` / `CaseRunner` / `ResultRecorder`
++> （见 [share.md](share.md) §3），编排和比较的起点不再是空骨架；测试数从 1 个变成 87 个；
++> 验收数据口径改为**抽样库**，不再是空库。开工前请以本文件 + [share.md](share.md) 为准。
+ 
+ ## 1. 现在有什么
+ 
+ | 产出 | 位置 | 状态 |
+ |---|---|---|
+ | 仓库 + 首提交 + tag | `datatrust/`，`git tag w1-kickoff` | ✅ |
+-| 元数据迁移 V1–V4 | `backend/src/main/resources/db/migration/` | ✅ |
++| 元数据迁移 V1–V5 | `backend/src/main/resources/db/migration/` | ✅ |
+ | 14 张表实体 + Repository | `backend/src/main/java/.../{catalog,suite,assertion,issue,gate,lineage,observation,report}/` | ✅ |
+ | 三个深度块端口 | `compare/ComparisonEngine.java`、`suite/RunOrchestrator.java`、`lineage/LineageService.java` | ✅ 冻结 |
+-| 契约 v1.0 | [`contracts.md`](contracts.md) | ✅ 冻结 |
++| 契约 v1.1 | [`contracts.md`](contracts.md) | ✅ 冻结（v1.0 起，v1.1 仅加法） |
+ | 17 条契约 / 33 个实现 | `packs/movie-dw/suite.yaml` | ✅ |
+ | 真实 golden（19 个） | `packs/movie-dw/golden/` | ✅ 来自 ETL bench |
+ | 测试替身 | `backend/src/test/java/.../testsupport/FakeQueryExecutor.java` | ✅ |
+ | Hive/Spark 环境 | `docker/docker-compose.yml`（`--profile hive`） | ✅ 单机 Spark 3.5.1，已冒烟通过 |
+-| 任务卡 | [`tasks/m2.md`](tasks/m2.md)、[`tasks/m3.md`](tasks/m3.md)、[`tasks/m4.md`](tasks/m4.md) | ✅ |
++| 任务卡 | [`tasks/m1.md`](tasks/m1.md)、[`tasks/m2.md`](tasks/m2.md)、[`tasks/m3.md`](tasks/m3.md)、[`tasks/m4.md`](tasks/m4.md) | ✅ |
++| 单用例执行链 | `suite/CasePlanner`、`CaseRunner`、`ResultRecorder`（见 [share.md](share.md) §3.3） | ✅ 已交付 |
+ | 运行手册 | [`runbook.md`](runbook.md) | ✅ |
+ | CI | `.github/workflows/ci.yml` | ✅ 本地等价命令通过 |
+ 
+@@ -40,13 +45,27 @@ cd frontend && npm install && npm run dev
+ 验收：
+ 
+ ```bash
+-mvn -B -f backend/pom.xml test          # 期望：BUILD SUCCESS，1 个上下文测试通过
++mvn -B -f backend/pom.xml test          # 期望：BUILD SUCCESS，87 tests / 0 failures（需 Docker）
+ cd frontend && npm ci && npm run build   # 期望：built in ...
+ curl http://localhost:8080/actuator/health
++curl http://localhost:8080/api/packs     # 期望：能看到 movie-dw，以及还缺哪些文件
+ ```
+ 
+-目标库 `movie_dw` 当前是**空库**，数据导入归 M2（见 [`runbook.md`](runbook.md) §2.1）。
+-没有数据也能开发：比较引擎和编排都可以先用 golden + `FakeQueryExecutor` 跑通，不需要先导入数据。
++**测试数会继续涨**，以 `mvn test` 的输出为准；上面是 2026-12-14 的基线，不是上限。
++
++### 数据从哪来
++
++| 库 | 内容 | 用途 |
++|---|---|---|
++| `movie_dw` | 全量（product 253,059 / review 1,916,021） | **只能展示**，不要拿来跑验收 |
++| `movie_dw_sample` | 抽样（product 10,228 / review 63,740） | **验收运行必须连它** |
++
++原因：19 份 golden 全部是 `20261202-sample`，从 `sample.sqlite` 生成。golden 和数据必须同源，
++否则计数类查询（B01 的 `entity_count` 等）会全部误报不一致。
++
++建库与装载见 [`runbook.md`](runbook.md) §2.1。**没有数据也能开发**：比较引擎和编排都可以先用
++golden + `FakeQueryExecutor` 跑通，不需要等数据。查询文件缺失时运行会把该实现记成 `ERROR`，
++不会伪造 PASS——所以缺文件不会被误认为通过。
+ 
+ ## 3. 分支与提交
+ 
+@@ -68,23 +87,26 @@ main                     保护分支，始终可构建
+ 1. 读 [`tasks/m2.md`](tasks/m2.md) 与 `ComparisonEngine`。
+ 2. 先写比较引擎单测（NULL、`-0.0`、浮点容差、行序、重复行），再写实现。
+ 3. 用 `golden/B01.json` + `FakeQueryExecutor` 构造的“三份相同结果”跑通“三引擎一致”路径。
+-4. 再做 `movie_dw` 导入脚本与 B01/B02 的 PG 查询。
++4. 再做 `movie_dw_sample` 的装载脚本与 B01/B02 的 PG 查询。
+ 
+ **第一周交付**：`ComparisonEngine` 实现 + 25 个单测绿 + B01 在 PG 上返回 120 行。
+ 
+ ### M3
+ 
+ 1. 读 [`tasks/m3.md`](tasks/m3.md) 与 `RunOrchestrator`。
+-2. 先用 `FakeQueryExecutor` 把状态机跑通：`PENDING → RUNNING → SUCCESS/FAILED/CANCELLED`。
+-3. 补幂等、部分失败、取消、死信、进度五个场景的测试。
+-4. 再做 `recorded/` 回放执行器与 Hive 查询文件。
++2. **不要自己执行查询**：单用例的「组装 → 执行 → 对齐 → 比较 → 落库」已由 `CaseRunner` 交付，
++   你只写遍历、并发/重试、进度和收尾（见 [share.md](share.md) §3.3）。
++3. 先用 `FakeQueryExecutor` 把状态机跑通：`PENDING → RUNNING → SUCCESS/FAILED/CANCELLED`。
++4. 补幂等、部分失败、取消、死信、进度五个场景的测试。
++5. 再做 `recorded/` 回放执行器与 Hive 查询文件。
+ 
+ **第一周交付**：编排能在 Fake 上跑完一次 17 条用例的运行，进度单调递增，取消 5 秒内生效。
+ 
+ ### M4
+ 
+-1. 读 [`tasks/m4.md`](tasks/m4.md) 与 `LineageService`。
+-2. 先定图模型：`CONTRACT / IMPL / RUN / DIFF / FINDING / GATE / TABLE` 七类节点。
++1. 读 [`tasks/m4.md`](tasks/m4.md) 与 `LineageService`（接口已存在，你交付实现）。
++2. 先定图模型：`CONTRACT / IMPL / RUN / DIFF / FINDING / GATE / TABLE` 七类节点；
++   `lineage_node` / `lineage_edge` 两张表已经在 V1 里建好。
+ 3. 用内存图实现 `coverage()` 与 `impact()`，再换 Neo4j。
+ 4. 覆盖矩阵先覆盖 B01/B02/B05/B09，再扩到全部。
+ 
+diff --git a/docs/roadmap.md b/docs/roadmap.md
+index 5023570..1819ab7 100644
+--- a/docs/roadmap.md
++++ b/docs/roadmap.md
+@@ -78,13 +78,17 @@ mvn -Dtest='Comparison*Test' test        # 全绿
+ 
+ | 文件 | 内容 |
+ |---|---|
+-| `suite/RunOrchestrator.java` | 提交、执行、取消 |
+-| `suite/RunListener.java` | `@JmsListener` 消费 |
+-| `suite/RunStateMachine.java` | 状态流转与非法流转保护 |
+-| `suite/ExecutorRegistry.java` | 引擎 → 执行器 |
++| `suite/RunOrchestrator.java` | 接口（已冻结）；提交、执行、取消 |
++| `suite/<实现>.java` | 你要交付的编排器实现（类名自定） |
++| `suite/RunProgress.java` | 已存在：进度 DTO |
++| `suite/RunState.java` | 已存在：状态枚举 |
++| `suite/RunListener.java` | 可选：`@JmsListener` 消费，按需新建 |
+ | `suite/*Test.java` | 幂等、重试、部分失败、取消 |
+ | `docs/orchestration.md` | 时序图 + 失败处理 |
+ 
++> 原计划的 `RunStateMachine` / `ExecutorRegistry` 不再单独建类：状态校验用
++> `IllegalRunTransitionException`，执行器查找已在 `CaseRunner` 里。见 [tasks/m3.md](tasks/m3.md) §3。
++
+ **接口**（见 `contracts.md` §9.2）
+ 
+ ```java
+@@ -106,7 +110,7 @@ mvn -Dtest='Run*Test' test
+ - 取消后 5 秒内状态变 `CANCELLED`；
+ - DLQ 有消息时 `test_run.status=FAILED`。
+ 
+-**依赖**：M1 的 V1–V4 迁移 + 实体（`test_run` / `test_result`）、`FakeQueryExecutor`。
++**依赖**：M1 的 V1–V5 迁移 + 实体（`test_run` / `test_result`）、`FakeQueryExecutor`。
+ **人日**：2.5（不含 Hive/Spark）。
+ 
+ ---
+@@ -155,7 +159,7 @@ mvn -Dtest='Lineage*Test' test
+ - 有环的图不会死循环；
+ - Mermaid 文本能被 `mmdc` 渲染。
+ 
+-**依赖**：M1 的 V1–V4 迁移 + `lineage_node/edge` 实体；M1 的导入结果。
++**依赖**：M1 的 V1–V5 迁移 + `lineage_node/edge` 实体；M1 的导入结果。
+ **人日**：2.5（不含 Neo4j 适配器）。
+ 
+ ---
+@@ -164,7 +168,7 @@ mvn -Dtest='Lineage*Test' test
+ 
+ | 模块 | 内容 | 人日 |
+ |---|---|---:|
+-| `catalog` / `suite` | V1–V4 迁移、实体、仓储、套件导入、golden 加载 | 2.5 |
++| `catalog` / `suite` | V1–V5 迁移、实体、仓储、套件导入、golden 加载 | 2.5 |
+ | `assertion` | 4 类规则的通用执行器 + 规则加载（24 条 YAML 由 M2 提供） | 2.0 |
+ | `issue` | 去重、状态机、流转记录 | 1.5 |
+ | `gate` | 100% 口径求值 + 原因列表 | 0.5 |
+@@ -191,7 +195,7 @@ M1 前置（第 6 节）
+ ```
+ 
+ - 三人之间**没有代码依赖**，只依赖 M1 的契约、迁移、样例数据。
+-- 唯一串行点是 M1 的“V1–V4 + 实体 + 端口接口”，必须在发布目录前完成。
++- 唯一串行点是 M1 的“V1–V5 + 实体 + 端口接口”，必须在发布目录前完成。
+ 
+ ## 5. 检查点
+ 
+diff --git a/docs/roles.md b/docs/roles.md
+index 9a1374a..c1bfab1 100644
+--- a/docs/roles.md
++++ b/docs/roles.md
+@@ -1,6 +1,6 @@
+ # 分工与所有权
+ 
+-> Owner：M1 ｜ 更新：2026-12-11 ｜ 状态：待组员认领
++> Owner：M1 ｜ 更新：2026-12-14 ｜ 状态：待组员认领
+ > 路线图：[roadmap.md](roadmap.md) ｜ 任务卡：[tasks/](tasks/) ｜ 讨论稿：`../../DataTrust-项目结构与分工.md`
+ > **本文为仓库内权威版本。**
+ 
+@@ -97,12 +97,15 @@
+ 
+ ### M1 — 平台组装、API、前端
+ 
++> 任务卡：[tasks/m1.md](tasks/m1.md)（含已完成 / 剩余 / 明确不做三段）
++
+ **主责目录**：`suite/`（模型与导入）、`assertion/`、`issue/`、`gate/`、`report/`、`web/`、`config/`、`common/`、`catalog/` 模型、`frontend/`、`docs/`。
+ 
+ **核心交付**
+ 
+-- V1–V4 迁移、14 张表的实体与仓储。
++- V1–V5 迁移、14 张表的实体与仓储。
+ - 套件导入（`suite.yaml` + 查询文件 + golden）。
++- 契约包就绪检查（`GET /api/packs` + 界面面板）。
+ - 断言通用执行器与规则加载（24 条规则由 M2 提供）；问题台账状态机。
+ - Gate 100% 口径求值；报告 SPI 与渲染。
+ - REST API、DTO、错误模型、OpenAPI。
+@@ -158,7 +161,7 @@
+ - 幂等：同一 runId 只执行一次。
+ - 部分失败：单条 `ERROR` 不拖垮整体。
+ - 重试 2 次后进 DLQ。
+-- `ExecutorRegistry`：按引擎取执行器。
++- 执行器查找复用 `CaseRunner` 内部的 `EngineType` 映射，不另建 `ExecutorRegistry`。
+ 
+ **其余交付**
+ 
+diff --git a/docs/runbook.md b/docs/runbook.md
+index 13177b1..1163492 100644
+--- a/docs/runbook.md
++++ b/docs/runbook.md
+@@ -31,12 +31,29 @@ npm install
+ npm run dev
+ ```
+ 
+-首次启动时 Flyway 会自动执行 `V1`–`V4` 四个迁移（基线 / 验收模型 / 4 态问题 / 证据来源）。
++首次启动时 Flyway 会自动执行 `V1`–`V5` 五个迁移（基线 / 验收模型 / 4 态问题 / 证据来源 / 结果实际行）。
+ 
+-### 2.1 目标库数据（movie_dw）
++### 2.1 目标库数据
+ 
+ `movie_dw` 的数据**不在本仓库**。仓库只保留契约、golden 与回放数据。
+ 
++#### 两个库，别搞混
++
++| 库 | 内容 | 用途 | 谁建 |
++|---|---|---|---|
++| `movie_dw` | 全量（product 253,059 / review 1,916,021） | **只能展示** | 手工，见下 |
++| `movie_dw_sample` | 抽样（product 10,228 / review 63,740） | **验收运行必须连它** | 手工，见下 |
++
++19 份 golden 全部是 `20261202-sample`，从 `sample.sqlite` 生成。**golden 和被测数据必须同源**，
++否则 B01 这类计数查询会全部误报不一致。
++
++> `docker/initdb/01-databases.sql` 目前只 `CREATE DATABASE movie_dw`，
++> **没有建 `movie_dw_sample`**。首次使用要手工建一次：
++>
++> ```bash
++> docker exec datatrust-postgres psql -U datatrust -d datatrust -c "CREATE DATABASE movie_dw_sample;"
++> ```
++
+ #### 数据源
+ 
+ | 数据 | 大小 | 位置 | 用途 |
+@@ -60,15 +77,19 @@ product_genre: 25612  review: 63740
+ 
+ #### 导入 PostgreSQL（M2 负责）
+ 
+-当前 `docker/initdb/01-databases.sql` 只创建空库 `movie_dw`，**没有表和数据**。
+-M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可重复的导入脚本，
+-把 `sample.sqlite` 的 11 张表装载进 `movie_dw`，并保证：
++`movie_dw_sample` 现在**没有表和数据**。M2 的第一项任务是提供
++`packs/movie-dw/queries/postgres/` 与一个可重复的导入脚本，
++把 `sample.sqlite` 的 11 张表装载进 `movie_dw_sample`，并保证：
+ 
+ - 建表 DDL 以交付包内的 `建表参考.sql` 为准，**不要**从 SQLite 类型直接猜 PG 类型；
+ - 导入后行数与上表一致；
+ - 重复执行不产生重复数据（先 `TRUNCATE` 或幂等 upsert）；
+ - 导入脚本与查询实现分开，golden 不因导入方式改变。
+ 
++> **注意**：`packs/movie-dw/engines/postgres.yaml` 现在写的是
++> `jdbc:postgresql://localhost:5432/movie_dw`（全量库）。验收前要改成 `movie_dw_sample`，
++> 否则 33 个实现会因数据范围不同全部误报。改哪个库属于配置决定，见 `docs/share.md` §4。
++
+ #### 没有目标库数据时
+ 
+ - 单元测试用 `FakeQueryExecutor`（结果在代码里构造），不依赖数据库，也不读 `recorded/` 文件；
+@@ -80,7 +101,7 @@ M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可
+ 
+ | 服务 | 地址 | 凭据 |
+ |---|---|---|
+-| 前端 | <http://localhost:5173> | - |
++| 前端 | <http://localhost:5173>（被占用时 Vite 自动 +1，本机是 **5174**） | - |
+ | 后端 API | <http://localhost:8080/api> | - |
+ | Swagger UI | <http://localhost:8080/swagger-ui.html> | - |
+ | 健康检查 | <http://localhost:8080/actuator/health> | - |
+@@ -95,6 +116,9 @@ M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可
+ 后端起来后，按顺序跑一遍，确认组装层是通的：
+ 
+ ```bash
++# 0) 契约包就绪检查：期望能看到 movie-dw，以及「查询实现 0/33」
++curl -s "http://localhost:8080/api/packs" | jq .
++
+ # 1) 导入套件：期望 cases=17, implementations=33
+ curl -s -X POST "http://localhost:8080/api/suites/import" | jq .
+ 
+diff --git a/docs/share.md b/docs/share.md
+index 1eb7f0e..cf44bd9 100644
+--- a/docs/share.md
++++ b/docs/share.md
+@@ -1,6 +1,6 @@
+ # 共享说明 · 仓库现状与接入点
+ 
+-> Owner：M1 ｜ 最后更新：2026-12-14 ｜ 对应 `main` @ `30bf253`
++> Owner：M1 ｜ 最后更新：2026-12-14 ｜ 对应 `main` @ `9f5a710`
+ > 这篇只回答一件事：**现在仓库里什么已经能用、怎么接、什么还是空的**。
+ > 任务分配看 [tasks/](tasks/)，接口定义看 [contracts.md](contracts.md)，跑起来看 [runbook.md](runbook.md)。
+ 
+@@ -125,12 +125,13 @@ String toMermaid(long suiteId);
+ 
+ ## 4. 数据库现状
+ 
+-- Flyway V1–V4 已应用，14 张表。
++- Flyway V1–V5 已应用，14 张表（V5 只给 `test_result` 加了 `actual` 列）。
+ - `engine_profile` 在启动时从 `packs/*/engines/*.yaml` 幂等 upsert（`postgres` / `hive` / `neo4j`），
+   不需要再手工插行；密码只存 `${ENV}` 占位符，明文不入库。`GET /api/engines` 可核对。
+ - 目标库：验收运行必须连**抽样库** `movie_dw_sample`（与 golden 的 `20261202-sample` 对齐）。
+   本机 `movie_dw` 是全量数据，只能用于展示，不能用来跑验收，否则 33 个实现会因数据范围不同全部误报。
+-- `test_suite=1`、`query_case=17`；运行 / 结果 / 问题 / Gate 表为空。
++- `test_suite=1`、`query_case=17`、`engine_profile=3` 是导入后的正常基线。
++  运行 / 结果 / 问题 / Gate 表在空库上应为空；本地若跑过演示种子，按下面的顺序清理。
+ - 表之间没有级联删除。手工清理顺序：
+   `issue_event → issue → gate_result → assertion_result → test_result → test_run`。
+ 
+diff --git a/docs/tasks/m1.md b/docs/tasks/m1.md
+new file mode 100644
+index 0000000..c1639a2
+--- /dev/null
++++ b/docs/tasks/m1.md
+@@ -0,0 +1,119 @@
++# M1 任务卡 · 平台组装 / API / 前端 / 文档
++
++> 认领人：M1（组装层）｜ 发布：2026-12-12 ｜ 更新：2026-12-14 ｜ 契约：`docs/contracts.md` v1.1
++> 你的深度块：**API 文档**。这是本项目 3 个工程亮点之一。
++> 其余两块（JMS → M3、全面测试 → M2）不是你的。
++
++## 1. 定位
++
++M1 不做深度算法，做**组装**：把契约、元数据、执行、比较、问题、Gate、报告串成一条能演示的闭环。
++判断标准只有一句：**别人交付的东西，能不能通过你的组装被看见、被验证、被解释。**
++
++这也是最容易失控的角色——"什么都做一点、什么都没收口"。所以本卡把工作分成
++「已完成 / 剩余 / 明确不做」三段，而不是一张从零开始的清单。
++
++## 2. 你拥有的目录
++
++```text
++backend/src/main/java/com/example/datatrust/
++├─ config/           # PackLocator、引擎注册、属性
++├─ suite/            # 模型、导入、规划、执行、落库、差异组装（编排除外）
++├─ assertion/        # 规则加载与通用执行器
++├─ issue/            # 问题台账、状态机、自动建单、同步
++├─ gate/             # PASS / WARN / BLOCK
++├─ report/           # 报告 SPI 与渲染
++├─ catalog/          # 引擎、数据集、schema（introspector 归各引擎 owner）
++├─ web/              # REST、DTO、错误模型、OpenAPI
++└─ common/
++frontend/            # React SPA，6 页
++packs/movie-dw/suite.yaml、gate.yaml
++docs/                # 全部文档与 AI4SE 汇总
++```
++
++**不是你的**：`compare/`（M2）、`executor/{postgres,hive,neo4j}/`（各 owner）、
++`suite/RunOrchestrator` 的实现（M3）、`lineage/` 的实现（M4）。
++
++## 3. 已完成（2026-12-14 基线）
++
++| 项 | 状态 | 证据 |
++|---|---|---|
++| V1–V5 迁移、14 张表 | ✅ | `db/migration/` |
++| 套件导入（`suite.yaml` + 查询文件 + golden） | ✅ | `SuiteImportService`、17 用例 / 33 实现 |
++| 契约包就绪检查 | ✅ | `GET /api/packs`、界面「数据集与契约」面板 |
++| 单用例执行链 | ✅ | `CasePlanner` → `CaseRunner` → `ResultRecorder` |
++| 差异视图（golden 与各引擎并排） | ✅ | `CaseDiffComposer`、`GET /api/runs/{id}/diff` |
++| 问题台账 4 态状态机 + 自动建单 | ✅ | `issue/`、`PATCH /api/issues/{id}` |
++| Gate 100% 口径 | ✅ | `GateEvaluator`、`POST /api/gates/evaluate` |
++| REST API + 统一错误模型 | ✅ | `web/`、`GlobalExceptionHandler` |
++| 前端 6 页接真实 API | ✅ | 概览 / 运行 / 差异 / 证据 / 发现 / 覆盖 |
++| 引擎注册（从 pack 读，密码只存 `${ENV}`） | ✅ | `EngineRegistry`、`GET /api/engines` |
++| 契约包多 pack 支持（不写死名字） | ✅ | `PackLocator`、`PackLocatorTest` |
++
++## 4. 剩余（按优先级）
++
++| # | 项 | 说明 | 依赖 |
++|---|---|---|---|
++| 1 | **OpenAPI 文档收口** | 你的亮点。每个端点有 summary、错误码有说明、`/api-docs` 能走通主流程 | 无 |
++| 2 | 报告渲染（JSON + Markdown） | 粒度**仅一次运行**；只这两种格式，不做 PDF | 真实运行数据 |
++| 3 | 覆盖率页数据源切换 | 现在由「套件 + 运行 + 问题」推导，M4 的 `coverage()` 就绪后替换 | M4 |
++| 4 | 集成彩排 | 6 页无 mock、Gate 结论与证据页一致、演示脚本可重复 | M2/M3/M4 |
++| 5 | AI4SE 汇总 | 汇总四人日志，补齐每阶段「接受 / 修改 / 拒绝」 | 全员 |
++| 6 | 文档刷新 | 每次接口变动同步 `contracts.md` §7、`share.md` §2 | 全员 |
++
++**已拍板延后**（不做，除非时间富余）：
++
++- 证据包 / 差异 / 报告的导出下载
++- `GateService` 读取 `gate.yaml`（现在 Gate 口径写在代码里）
++- 用例与 SQL 的在线编辑器（契约走 git + YAML，不做表单）
++
++## 5. 必须回答的 4 个问题
++
++答辩时会被问到，先想清楚：
++
++| # | 问题 | 期望答案的要点 |
++|---|---|---|
++| 1 | 为什么契约是文件而不是数据库表？ | 能评审、能 diff、能回滚；平台只做校验和执行，不做编辑器 |
++| 2 | 「一致」到底和谁比？ | 判定是 `实现 vs golden`；跨引擎一致是**诊断**，不是判定 |
++| 3 | Gate 为什么是 100%，不是 95%？ | 验收要么可信要么不可信；`ACCEPTED` 豁免是唯一出口，且留痕 |
++| 4 | 没有执行器的引擎怎么办？ | 记 `ERROR`/`SKIPPED`，不伪造 PASS；缺证据就不给通过 |
++
++## 6. 验收命令
++
++```bash
++mvn -o -B -f backend/pom.xml test          # 需 Docker（Testcontainers）
++cd frontend && npm run build
++python scripts/validate_pack.py
++curl http://localhost:8080/api/packs
++```
++
++浏览器主流程（每次改动后至少走一遍）：
++
++1. 左侧数据集按钮 → 面板显示检查项与缺失文件
++2. 概览 → 运行 → 差异 → 证据 → 发现 → 覆盖，六页无 console error
++3. 新建运行 → 状态从「等待」到终态，不冒充 Gate 结论
++4. `POST /api/gates/evaluate` → 结论与证据页一致
++
++## 7. DoD
++
++- [ ] `/api-docs` 覆盖全部端点，错误码有说明
++- [ ] 6 页无 mock，空态与错误态都有
++- [ ] Gate 结论与证据页、差异页数据一致（不出现「PASS 但差异页有 MISMATCH」）
++- [ ] 报告可按单次运行导出 JSON + Markdown
++- [ ] `docs/share.md`、`docs/contracts.md`、`docs/kickoff.md` 与 `main` 同步
++- [ ] AI4SE 汇总完成，四人的日志都有内容
++- [ ] 演示脚本可重复执行，不依赖临时手工数据
++
++## 8. 不要做
++
++- 不做登录、RBAC、多租户（L4 减法，已定）。
++- 不做用例 / SQL 在线编辑器。
++- 不做导出下载（已拍板延后）。
++- 不替 M2/M3/M4 写他们的实现。
++- 不在前端伪造数据：后端没给的字段显示 `—` 或空态。
++
++## 9. 相关
++
++- [roles.md](../roles.md) §6
++- [contracts.md](../contracts.md) §7（API）、§9（SPI）
++- [share.md](../share.md)（现状与接入点）
++- [workflow.md](../workflow.md)（分支、PR、DoD）
+diff --git a/docs/tasks/m2.md b/docs/tasks/m2.md
+index 1183343..bdfdeb1 100644
+--- a/docs/tasks/m2.md
++++ b/docs/tasks/m2.md
+@@ -1,7 +1,13 @@
+ # M2 任务卡 · 一致性比较引擎 + PostgreSQL
+ 
+-> 认领人：待填 ｜ 发布：2026-12-12 ｜ 契约：`docs/contracts.md` v1.0
++> 认领人：待填 ｜ 发布：2026-12-12 ｜ 更新：2026-12-14 ｜ 契约：`docs/contracts.md` v1.1
+ > 你的深度块：**“一致”到底怎么定义**。这是全项目的判定核心，不是 CRUD。
++>
++> **你的起点不是空目录**：`compare/` 里已经有接口 `ComparisonEngine` 和全部 DTO
++> （`ComparisonInput` / `ComparisonOutcome` / `Diff` / `RowDiff` / `FieldDiff` / `CompareOptions` /
++> `NullPolicy`），以及差异页和 Gate 共用的 `ValueEquality`。你要交付的是**实现**：
++> 类名自定（如 `ComparisonEngineImpl`），**接口和 DTO 不要改**（要改走 RFC）。
++> `ValueEquality` 是唯一判定口径，差异页也用它；自己再写一套会出现「Gate 说 PASS、差异页说 MISMATCH」。
+ 
+ ## 1. 目标
+ 
+@@ -21,14 +27,27 @@
+ 
+ ```text
+ backend/src/main/java/com/example/datatrust/
+-├─ compare/                 # 你的主战场
+-└─ executor/postgres/       # 你的适配器
++├─ compare/                 # 你的主战场（接口与 DTO 已就位，你写实现）
++└─ executor/postgres/       # 你的适配器（现在只有 README）
+ packs/movie-dw/queries/postgres/   # 11 个 .sql
+-packs/movie-dw/rules.yaml          # 24 项规则（你补齐并核对）
++packs/movie-dw/rules.yaml          # 24 项规则（你补齐并核对；当前只有 8 条样例）
+ docs/compare.md                    # 你写
+ docs/engine-postgres.md            # 你维护
+ ```
+ 
++## 3.1 数据口径（重要）
++
++| 库 | 内容 | 用途 |
++|---|---|---|
++| `movie_dw` | 全量（product 253,059 / review 1,916,021） | **只能展示**，不要拿来跑验收 |
++| `movie_dw_sample` | 抽样（product 10,228 / review 63,740 / entity 5,000） | **验收运行必须连它** |
++
++19 份 golden 全部是 `20261202-sample`，从 `sample.sqlite` 生成。**golden 和数据必须同源**，
++否则 B01 这类计数查询会全部误报不一致（本机已验证：B01 2002 年 golden 71 vs 全量 1,327）。
++
++另外：抽样库 `entity.year` 空值率 1.00%，全量是 61.78%。所以 24 项规则在抽样上只能算
++**smoke 验证**，不能据此下「数据质量合格」的结论——这条要写进 `docs/compare.md`。
++
+ ## 4. 冻结接口
+ 
+ 见 `docs/contracts.md` §9.1。核心方法：
+@@ -69,21 +88,24 @@ ComparisonOutcome compare(ComparisonInput input);
+ 
+ ```bash
+ mvn -Dtest='Comparison*Test' test
+-mvn -Dtest='Postgres*Test' test      # 需要 Docker
++mvn -Dtest='Postgres*Test' test      # 需要 Docker（Testcontainers）
+ ```
+ 
+ - 8 类边界全绿；
+ - 1 万行 < 1 秒；
+-- 11 条查询结果与 golden 一致（B01 先跑通）。
++- 11 条查询结果与 golden 一致（B01 先跑通）。**通过标准是「与 golden 一致」**，
++  不是「和另外两个引擎一致」——跨引擎一致是诊断，不是判定；
++- 跑之前确认连的是 `movie_dw_sample`，不是 `movie_dw`。
+ 
+ ## 8. DoD
+ 
+ - [ ] 接口实现 + 单测 ≥ 25 个
+-- [ ] 差异 JSON 字段与前端差异页对齐
++- [ ] 相等判断复用 `compare/ValueEquality`，没有第二套规则
++- [ ] 差异 JSON 字段与前端差异页对齐（`docs/contracts.md` §9.1）
+ - [ ] PG 执行器只读、超时、行数上限
+-- [ ] 11 条 `.sql` 可执行
++- [ ] 11 条 `.sql` 可执行，且在 `movie_dw_sample` 上与 golden 一致
+ - [ ] `rules.yaml` 24 项齐全（10 主键 / 7 外键 / 4 空值率 / 3 值域枚举），字段名与 ETL 文档一致
+-- [ ] `docs/compare.md` 写清“为什么不选另一种规则”
++- [ ] `docs/compare.md` 写清“为什么不选另一种规则”，并注明抽样库结论只算 smoke
+ - [ ] PR 至少 1 人评审（M1）
+ 
+ ## 9. 不要做
+diff --git a/docs/tasks/m3.md b/docs/tasks/m3.md
+index 07b9798..6a94e96 100644
+--- a/docs/tasks/m3.md
++++ b/docs/tasks/m3.md
+@@ -1,7 +1,15 @@
+ # M3 任务卡 · 异步运行编排 + Hive/Spark
+ 
+-> 认领人：待填 ｜ 发布：2026-12-12 ｜ 契约：`docs/contracts.md` v1.0
++> 认领人：待填 ｜ 发布：2026-12-12 ｜ 更新：2026-12-14 ｜ 契约：`docs/contracts.md` v1.1
+ > 你的深度块：**JMS 异步编排**。这是本项目 3 个工程亮点之一。
++>
++> **你的起点不是空目录**：`suite/RunOrchestrator` 是已冻结的接口，`RunProgress` / `RunState` /
++> `IllegalRunTransitionException` 都在；容器里没有实现时由 `FallbackRunOrchestrator` 兜底
++> （把运行置成 `FAILED`，`summary.reason=ORCHESTRATOR_NOT_IMPLEMENTED`，不伪造结果）。
++> 你注册一个 `RunOrchestrator` Bean，兜底自动失效，**不需要改任何调用方**。
++>
++> **单条用例的执行链已经交付**：`CasePlanner → CaseRunner → ResultRecorder`。你只写遍历、
++> 并发/重试、进度和收尾，不要自己执行查询或直接写 `test_result`。
+ 
+ ## 1. 目标
+ 
+@@ -24,10 +32,14 @@
+ 
+ ```text
+ backend/src/main/java/com/example/datatrust/
+-├─ suite/RunOrchestrator.java、RunListener.java、RunStateMachine.java
+-├─ suite/ExecutorRegistry.java
+-├─ executor/hive/
+-├─ executor/fixture/
++├─ suite/RunOrchestrator.java           # 已冻结的接口，你实现它
++├─ suite/RunProgress.java               # 已存在：runId / state / completed / total / updatedAt
++├─ suite/RunState.java                  # 已存在：PENDING / RUNNING / SUCCESS / FAILED / CANCELLED
++├─ suite/FallbackRunOrchestrator.java   # 兜底实现，别改；你的 Bean 一出现它自动失效
++├─ suite/<你的实现>.java                # 你要新建的编排器（类名自定）
++├─ suite/RunListener.java               # 可选：需要回调时再建，目前不存在
++├─ executor/hive/                       # 现在只有 README
++├─ executor/fixture/                    # 现在只有 README
+ └─ observation/
+ packs/movie-dw/queries/hive/        # 10 个 .sql
+ packs/movie-dw/fixtures/            # 回放数据
+@@ -35,6 +47,11 @@ docker/、.github/workflows/
+ docs/orchestration.md、docs/engine-hive.md
+ ```
+ 
++> **关于 `ExecutorRegistry`**：任务卡早期版本让你新建 `suite/ExecutorRegistry.java`，但它现在不存在，
++> 而且 `CaseRunner` 内部已经按 `EngineType` 找执行器了。**不要建第二套注册表**——
++> 要么直接复用 `CaseRunner` 的查找，要么把 `CaseRunner` 的查找抽出来共用，二选一。
++> 两套并存会出现「注册表里有、执行时找不到」这种最难查的 bug。
++
+ ## 4. 冻结接口
+ 
+ 见 `docs/contracts.md` §9.2：
+@@ -52,7 +69,10 @@ public interface RunOrchestrator {
+ 
+ **单条执行已经交付**：`CaseRunner.run(run, suite, queryCase, engine)` 负责组装、执行、列对齐、比较与落库，
+ 返回 `CaseOutcome`。你的编排循环只需遍历实现项、调它、按返回值更新进度；不要自己执行查询或直接写 `test_result`。
+-`ExecutorRegistry` 若与 `CaseRunner` 内部按 `EngineType` 找执行器的逻辑重复，可以保留一个，不要两套并存。
++执行器查找已经在 `CaseRunner` 里，见 §3 关于 `ExecutorRegistry` 的说明。
++
++**收尾只调一个方法**：`acceptanceService.onRunFinished(runId)`。顺序固定为「先同步问题台账，再判 Gate」，
++这样 Gate 能看到本次失败刚建的 `OPEN` 问题。`POST /api/gates/evaluate` 走的是同一个入口。
+ 
+ ## 5. 必须处理的 5 个问题
+ 
+@@ -68,8 +88,8 @@ public interface RunOrchestrator {
+ 
+ | 天 | 任务 |
+ |---|---|
+-| D1 | 状态机 + `ExecutorRegistry` + `FakeQueryExecutor` 联调 |
+-| D2 | `RunListener` + 幂等 + 重试/DLQ |
++| D1 | 状态机 + `FakeQueryExecutor` 联调（`CaseRunner` 已就位，直接接） |
++| D2 | `RunListener`（按需）+ 幂等 + 重试/DLQ |
+ | D3 | `HiveQueryExecutor` + `FixtureQueryExecutor`；接上已验证的 `localhost:10000` |
+ | D4 | Hive DDL + 装载脚本 + 10 条 Hive 查询 |
+ | D5 | Docker/CI 收尾 + `docs/orchestration.md` |
+@@ -93,6 +113,9 @@ docker compose -f docker/docker-compose.yml config --quiet
+ 
+ - [ ] 状态机有非法流转测试
+ - [ ] 幂等、重试、取消、进度都有测试
++- [ ] 编排层**不直接写 `test_result`**，全部经 `CaseRunner` / `ResultRecorder`
++- [ ] 运行收尾调用 `acceptanceService.onRunFinished(runId)`
++- [ ] 注册实现后 `FallbackRunOrchestrator` 不再生效（有测试或手工确认）
+ - [ ] `FixtureQueryExecutor` 可回放 JSON，并设置 `QueryResult.evidenceSource = RECORDED`
+ - [ ] 10 条 Hive SQL 有文件、有文件头注释、与 `suite.yaml` 的 `params`/`output` 一致
+ - [ ] Hive DDL 与装载脚本可重复执行（环境已验证，直接接 `localhost:10000`）
+@@ -107,6 +130,8 @@ docker compose -f docker/docker-compose.yml config --quiet
+ - 不在编排层做归一化或比较。
+ - 不改 `QueryExecutor` 接口。
+ - 不做前端页面。
++- **不伪造证据**：没有 Hive 环境时该条记 `SKIPPED` 或 `RECORDED`，不得用 golden 副本冒充 `LIVE` 通过。
++  `SYNTHETIC` 不得进入验收运行（`docs/contracts.md` §4）。
+ 
+ ## 10. 相关
+ 
+diff --git a/docs/tasks/m4.md b/docs/tasks/m4.md
+index f424446..fbad778 100644
+--- a/docs/tasks/m4.md
++++ b/docs/tasks/m4.md
+@@ -1,7 +1,11 @@
+ # M4 任务卡 · 血缘与影响分析 + Neo4j
+ 
+-> 认领人：待填 ｜ 发布：2026-12-12 ｜ 契约：`docs/contracts.md` v1.0
++> 认领人：待填 ｜ 发布：2026-12-12 ｜ 更新：2026-12-14 ｜ 契约：`docs/contracts.md` v1.1
+ > 你的深度块：**从证据链回答“改动会影响谁”**。不是画图。
++>
++> **你的起点不是空目录**：`lineage/` 里已经有接口 `LineageService`、实体 `LineageNode` /
++> `LineageEdge`、对应 Repository 与 View DTO，`lineage_node` / `lineage_edge` 两张表也已在 V1 建好。
++> 你要交付的是**实现**（类名自定，接口不改）＋ Neo4j 执行器 ＋ 12 条 Cypher。
+ 
+ ## 1. 目标
+ 
+@@ -19,12 +23,17 @@
+ 
+ ```text
+ backend/src/main/java/com/example/datatrust/
+-├─ lineage/
+-└─ executor/neo4j/
++├─ lineage/            # 接口 + 实体 + Repository + DTO 已就位，你写实现
++└─ executor/neo4j/     # 现在只有 README
+ packs/movie-dw/queries/neo4j/       # 12 个 .cypher
+ docs/lineage.md、docs/engine-neo4j.md
+ ```
+ 
++现有文件：`LineageService.java`（接口）、`LineageNode` / `LineageEdge` / `LineageEdgeKind` /
++`LineageNodeKind`、`LineageNodeRepository` / `LineageEdgeRepository`、`CoverageMatrix` /
++`CoverageCell` / `ImpactResult` / `LineageNodeView` / `LineageEdgeView`。
++**不要重建这些类型**，缺字段走 RFC。
++
+ ## 4. 冻结接口
+ 
+ 见 `docs/contracts.md` §9.3：
+@@ -53,7 +62,7 @@ public interface LineageService {
+ 
+ | 天 | 任务 |
+ |---|---|
+-| D1 | 节点/边模型 + `LineageGraphBuilder` |
++| D1 | 核对现有节点/边模型 + `LineageGraphBuilder` |
+ | D2 | `ImpactAnalyzer`（BFS、环、深度）+ 单测 |
+ | D3 | `MermaidExporter` + `coverage()` |
+ | D4 | Neo4j 执行器 + `GraphNormalizer` |

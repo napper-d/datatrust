@@ -1,0 +1,123 @@
+# 项目级 AI4SE 记录：五阶段索引
+
+> Owner：M1（汇总）｜ 更新：2026-12-18 ｜ 对应 Assignment B「Project-wide AI4SE Record」
+>
+> 个人日志：[m1.md](m1.md) · [m2.md](m2.md) · [m3.md](m3.md)（待 M3 补）· [m4.md](m4.md)
+> 阶段 1 细节：[phase-1-scaffold.md](phase-1-scaffold.md) ｜ 设计输入：[inputs/](inputs/) ｜ commit 存档：[commits/](commits/)
+
+本文件把分散在个人日志与提交历史里的记录，按作业要求的五个阶段汇总。每个阶段写清：
+**目标 / 让 AI 做了哪些步骤 / 团队产出 / 如何检查 / 证据路径 / Git commit**。
+被引用的每个 commit 的 `git show` 输出保存在 [`commits/`](commits/)，由
+`scripts/export_ai4se_commits.py` 生成；交付前重新运行一次即可补齐新提交。
+
+**当前进度一览**
+
+| 阶段 | 状态 | 主要日志 |
+|---|---|---|
+| 1. Requirements（需求与选题） | ✅ 已归档 | `inputs/`、`phase-1-scaffold.md`、`m1.md` |
+| 2. Design and planning（设计与规划） | ✅ 已归档 | `phase-1-scaffold.md`、`m1.md`、`m4.md` |
+| 3. Implementation（实现） | ⚠️ 部分完成（M3 与 M1 剩余项未交付） | `m1.md`、`m2.md`、`m4.md` |
+| 4. Testing and review（测试与评审） | ⚠️ 已有两轮（M2/M4 交付与合并），M3 与最终彩排待做 | `m2.md`、`m4.md`、`docs/evidence/` |
+| 5. Delivery（交付） | ⏳ 进行中（报告、slides、打包未完成） | 本文件 §5 |
+
+---
+
+## 1. Requirements（需求与选题）
+
+- **目标**：从 ETL 项目的 `bench` 出发，确定 DataTrust 的定位、复杂度与范围边界——做「服务 + 数据库 + UI + 工作流」的验收平台，而不是 bench 的 Java 复刻。
+- **让 AI 做的步骤**（关键 prompt 摘要）：
+  - 分析 ETL 项目分工，按数据库纵向拆分 Java 项目的结构与分工（见 `inputs/DataTrust-项目结构与分工.md`）。
+  - 把提案落成范围决策：L4 复杂度、明确做减法（不做 JTA / RBAC / 多租户 / 登录 / AI 推荐）。
+  - 选定 3 个工程亮点：JMS 事件驱动、全面测试、API 文档。
+  - 按「分工细节拆到 `docs/` 与各实现目录 README」初始化仓库，并记录第一阶段 AI4SE（原文见 `phase-1-scaffold.md` §2）。
+- **团队产出**：`inputs/` 三份设计文档、`docs/roles.md`、`docs/roadmap.md`、`docs/decisions/ADR-0001`～`ADR-0004`、仓库骨架。
+- **如何检查**：
+  - 人工判断记录：接受按引擎分工、`QueryExecutor` SPI 形状、目录级 owner、文档分层；修改/拒绝项见 `phase-1-scaffold.md` §4。
+  - `mvn -B -f backend/pom.xml -DskipTests package` 编译通过；`npm run build` 通过；`docker compose config --quiet` 通过（2026-12-10）。
+  - 范围口径与 ETL 契约对齐：33 个实现项（postgres 11 / hive 10 / neo4j 12）、19 个 golden。
+- **证据路径**：[`inputs/`](inputs/)、[`phase-1-scaffold.md`](phase-1-scaffold.md)、`docs/roles.md`、`docs/roadmap.md`、`docs/decisions/`、`packs/movie-dw/suite.yaml`。
+- **Git commit**：`07659b7`（初始骨架，含范围与 ADR）、`ecab12b`（导入真实 golden、17 条契约对齐、kickoff）、`3d4811e`（按 ETL 契约确定为 33 个实现）。
+
+---
+
+## 2. Design and planning（设计与规划）
+
+- **目标**：在 4 人并行开工前固定架构、契约、数据模型、所有权与协作流程。
+- **让 AI 做的步骤**（关键 prompt 摘要）：
+  - 按路线图 §6 的 12 项清单推进「目录发布」：V2 验收模型迁移、14 个实体与 Repository、三个深度块端口、golden 导入脚本、`FakeQueryExecutor`、`docs/kickoff.md`（见 `m1.md` 2026-12-10）。
+  - 做全项目一致性审计：修正文档/契约/前端 mock 与迁移的过期表述（`m1.md` 2026-12-11）。
+  - 设计评审与修订：4 态问题状态机（`2f59031`）、证据来源分层（`78b62ea`）、单机 Spark 作为 Hive 环境并删除合成 fixture（`067f906`）、契约 v1.1（`b71878b`）。
+  - 把任务卡与代码对齐、给 M1 自己补任务卡（`61bb255`）。
+- **团队产出**：
+  - `docs/architecture.md`、`docs/contracts.md`（v1.1，含 §9 SPI / §9.7 断言口径）、`docs/roles.md`、`docs/roadmap.md`、`docs/tasks/m1–m4.md`、`docs/workflow.md`、`docs/testing.md`、`docs/runbook.md`。
+  - 迁移 V1–V5（14 张表）；SPI：`QueryExecutor`、`ComparisonEngine`、`RunOrchestrator`、`LineageService`。
+  - 数据口径：`movie_dw` 全量仅展示、`movie_dw_sample` 抽样用于验收；`sample.sqlite` 与 golden 同源。
+- **如何检查**：
+  - `mvn -B -f backend/pom.xml test` 通过；`python scripts/validate_pack.py` 输出 `17 cases / 33 implementations / 19 golden / 0 recorded / 0 dev`。
+  - 本机空库启动后端：Flyway V1–V4 成功、`/actuator/health` 为 `UP`；Markdown 链接检查 0 坏链。
+  - 设计取舍均有 ADR 或 `m1.md` 的「接受 / 修改 / 拒绝」记录（如拒绝把 golden 复制成 fixture、拒绝 SQLite 类型直接猜 PG DDL）。
+- **证据路径**：[`phase-1-scaffold.md`](phase-1-scaffold.md)、`docs/architecture.md`、`docs/contracts.md`、`docs/decisions/ADR-0001`～`ADR-0004`、`docs/tasks/`、`docs/roadmap.md`、`backend/src/main/resources/db/migration/`、`docs/ai4se/m1.md`。
+- **Git commit**：`07659b7`、`ecab12b`、`291be2d`、`3d4811e`、`2f59031`、`78b62ea`、`6f373fe`、`067f906`、`b71878b`、`61bb255`、`b98d3da`。
+
+---
+
+## 3. Implementation（实现）
+
+- **目标**：按「M1 组装层 + M2/M3/M4 三个深度块」把契约落成可运行代码；每条实现都要有测试与验证命令。
+- **让 AI 做的步骤**（关键 prompt 摘要）：
+  - M1：分组推进套件导入 / 运行接口 / 统一错误模型、Gate 与问题自动建单、前端 6 页接真实 API、人工登记发现、S2/S3/S4 契约接缝、差异视图、契约包面板（`m1.md` 第一组～第九组）。
+  - M2：实现比较引擎（归一化、行哈希、浮点容差匹配、字段级差异）、PostgreSQL 执行器、11 条查询、24 条规则、性能优化与交叉验证（`m2.md` 四组记录）。
+  - M4：实现 Neo4j 执行器与图结果归一化、12 条 Cypher、血缘与影响分析、真实套件抽样验证（`m4.md` 两组记录）。
+  - 约束：不改冻结接口；不伪造证据（`FallbackRunOrchestrator` 失败而非假装成功）；不跨 owner 越界（M2 对 `ValueEquality` / `CasePlanner` / `CaseRunner` / `GoldenCase` 的必要修改已在评审中记录）。
+- **团队产出**（按提交记录）：
+  - **M1 组装层**：`8eefe69`（套件导入 / 运行接口 / 统一错误）、`ce1f148`（Gate + 问题同步）、`599792a`（前端接真实 API）、`466482f`（人工登记发现）、`93f791f`（证据来源 + 引擎注册）、`21e3630`（`CasePlanner → CaseRunner → ResultRecorder` 单用例执行链）、`65fcf72`（差异视图 `CaseDiffComposer`）、`30bf253`（运行状态不冒充 Gate）、`9f5a710`（契约包状态面板）、`b98d3da`（`movie_dw_sample` 装载脚本）。
+  - **M2 PostgreSQL + 比较引擎 + 24 条规则**（PR #2）：`a2ae025`、`19262bc`、`c5ef506`、`5f04ede`、`be001d1`、`0bbd99e`、`7cb4345`、`b2443b0`。
+  - **M4 Neo4j + 血缘**（`feat/m4-lineage`）：`feb8e5b`、`0b4d09c`、`22cc724`、`1271a8d`、`27b21fb`、`e5c2b47`。
+  - **合并**：`e44f638`（GitHub PR #2，合入 M2）、`bb83af6`（本地合并 M4，解 2 处冲突）。
+- **如何检查**：见 §4；每个提交都有对应的单元/集成测试，`mvn test` 在合并后的 `main` 上 170 项全绿。
+- **证据路径**：`backend/src/main/java/com/example/datatrust/`、`backend/src/test/java/`、`packs/movie-dw/`、`frontend/src/`、`docs/compare.md`、`docs/lineage.md`、`docs/engine-postgres.md`、`docs/engine-neo4j.md`、`docs/ai4se/m1.md`、`m2.md`、`m4.md`。
+- **Git commit**：见上；完整清单与 diff 见 [`commits/INDEX.md`](commits/INDEX.md)。
+- **尚未交付（截至 2026-12-18，如实记录）**：
+  - **M3**：`RunOrchestrator` 实现（JMS 投递/消费、幂等、重试/DLQ、取消、进度）、Hive 执行器 + 10 条 Hive SQL、`FixtureQueryExecutor`、`docs/orchestration.md`。当前容器里由 `FallbackRunOrchestrator` 兜底，运行会被标为 `FAILED`（`summary.reason=ORCHESTRATOR_NOT_IMPLEMENTED`），不产生结果。
+  - **M1 剩余**：`assertion/` 目前只有 `AssertionResult` 实体与仓储，24 条规则的通用执行器与加载尚未实现（M2 的 `PostgresRulePackTest` 里有测试侧求值逻辑可参考）；`report/` 只有 `Report` 实体与 README，JSON + Markdown 渲染未实现；`GateService` 仍用 `GatePolicy.defaults()`，未读 `packs/movie-dw/gate.yaml`（已拍板延后）。
+
+---
+
+## 4. Testing and review（测试与评审）
+
+- **目标**：用可复现的命令证明「实现 vs golden」一致、比较语义正确、回归可防；对队友 PR 做审阅与合并演练，不把未经验证的改动合进 `main`。
+- **让 AI 做的步骤**（关键 prompt 摘要）：
+  - M2：为比较引擎写 8 类边界单测（NULL、浮点、`-0.0`、行序、重复行、空结果、列顺序、类型不一致）；用抽样库做 11 条查询 + 24 条规则 + golden 反验；写 Python 交叉验证脚本与性能基准（`m2.md`）。
+  - M4：用 Testcontainers 跑 12 条 Neo4j 查询的最小数据测试；从 ETL 抽样库导出 CSV，在独立容器导入后逐格比对 12 条查询（`m4.md`）。
+  - M1：审阅 `feat/M2` 与 `feat/m4-lineage` 两个分支（静态审阅 + 无 Docker 测试），Docker 恢复后在两条分支与合并演练分支上重跑全量测试与集成测试，记录审阅发现。
+- **团队产出与检查结果**：
+  - 合并后的 `main`（`bb83af6`）：`mvn -B -f backend/pom.xml test` → **170 tests，0 failures / 0 errors / 0 skipped，BUILD SUCCESS**（2026-12-18，Docker 可用）。
+  - 分支复核：`feat/M2` 156 tests 全绿；`feat/m4-lineage` 101 tests 全绿；合并演练 `473b24a` 与 `main` 合并结果树逐字节一致。
+  - 集成测试（显式运行）：`PostgresSampleIT` **36** 项（24 条规则 + 11 条查询 + 1 个 golden 变体，跑在真实 `movie_dw_sample` 上）；`ComparisonBenchmarkIT` **1** 项；`Neo4jSampleIT` **12** 项（抽样 CSV 导入临时 Neo4j，271 行 / 943 单元格一致）。
+  - 契约包校验：`python scripts/validate_pack.py` → `17 cases, 33 implementations (postgres 11 / hive 10 / neo4j 12), 19 golden, 0 recorded fixtures, 0 dev fixtures`。
+  - M2 交叉验证与性能证据：`docs/evidence/m2-stage6/`（12 组交叉验证 336 行哈希与逐行比对 100% 一致；万行无键比较中位数约 89 ms，低于 1000 ms 阈值；B09 中位数 193 → 142 ms）。
+  - 评审记录：M1 审阅两条 PR，确认无硬编码路径/明文密码、未触碰 `pom.xml`/前端/`contracts.md`；记录 3 条不阻塞发现——M2 修改了 M1 组装层 4 个文件（合理但跨 owner）、Neo4j 连接走 `spring.neo4j.*` 不读 `engine_profile`、`docs/compare.md` 一句与 `CaseRunner` 的 `mapByColumnName` 分支不符。
+  - 合并冲突处理：`GoldenCase.java`（同一 null 参数修复，合并注释）、`SuiteAndRunApiTest.java`（M4 动态状态计算 + M2 postgres 11 断言 + `distinct()`），合并后测试通过。
+- **证据路径**：`docs/testing.md`、`docs/evidence/m2-stage6/`、`backend/src/test/java/`、`.github/workflows/ci.yml`、`docs/compare.md`、`docs/engine-postgres.md`、`docs/engine-neo4j.md`。
+- **Git commit**：`0bbd99e`（基准 + 交叉验证 + 证据归档）、`1271a8d`（抽样数据 IT）、`22cc724`（包状态测试）、`65fcf72`（差异端到端测试）、`e44f638`、`bb83af6`（评审与合并）。
+- **待补**：M3 的 JMS/重试/取消/DLQ 测试与 Hive 测试；M1 断言执行器与报告渲染的测试；GitHub Actions 最近一次运行结果确认；最终演示彩排。
+
+---
+
+## 5. Delivery（交付）—— 进行中
+
+- **目标**：按 Assignment B 提交：源码（含 AI4SE 证据文件）与文档（英文报告 PDF、英文 slides PDF）分两个文件夹打成一个 ZIP；准备 2026-12-30 的 20 分钟英文答辩与 Q&A。
+- **已做**：
+  - AI4SE 归档：`inputs/`（需求/设计输入）、`commits/`（每个 commit 的 `git show` 存档 + 索引）、本五阶段索引；`scripts/export_ai4se_commits.py` 可重复生成。
+  - 本机环境验证：前端（5174）、后端（8080）、PostgreSQL / Neo4j / ActiveMQ 容器启动，`/actuator/health` 为 `UP`，`/api-docs` 与 Swagger UI 返回 200。
+  - `main` 文档与代码状态核对：README「当前状态」刷新；合并 M2、M4 并推送 `origin/main`。
+- **待办清单**：
+  - [ ] M3 合入（JMS 编排 + Hive 10 条查询）并跑一次真实端到端运行（PG + Neo4j 抽样图）
+  - [ ] M1 剩余实现：24 条断言的通用执行器；报告渲染（JSON + Markdown）；`GateService` 读 `gate.yaml`（或明确列为范围外）
+  - [ ] 修正 Neo4j 现场数据源：`datatrust-neo4j` 当前是全量 `movie_dw` 图（Product 253,059），golden 是抽样（Product 10,228），需指向抽样图
+  - [ ] 英文报告 PDF（7 部分按顺序）：成员信息、功能清单、用户手册 + 截图 + 部署配置、架构、亮点、AI4SE 记录、其他技术细节
+  - [ ] 英文 slides PDF（首页含项目名 + 成员全名 + 学号；20 分钟覆盖 a–g）
+  - [ ] 最终交付 commit 后重新运行 `python scripts/export_ai4se_commits.py`，把交付提交本身也归档
+  - [ ] ZIP 打包：`source/`（源码 + `docs/ai4se/` 日志 + `commits/` 存档）与 `documents/`（report PDF、slides PDF）分开
+- **证据路径**：`docs/ai4se/`、`docs/runbook.md`、`README.md`、`docs/tasks/`、`packs/movie-dw/`。
+- **Git commit**：待最终交付提交（提交后在此补上哈希）。

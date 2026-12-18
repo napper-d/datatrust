@@ -1,0 +1,1428 @@
+commit 21e363033ad07b59544949f6b2259233a5837376
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Mon Dec 14 18:01:48 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Mon Dec 14 18:01:48 2026 +0800
+
+    feat(suite): add the single-case execution path from plan to evidence
+    
+    CasePlanner turns a query case plus an engine into a QueryRequest and its golden answer; ResultAlignment projects engine columns onto the contract order; ResultRecorder is the only writer of test_result and upserts on (run, case, engine); CaseRunner chains them and maps every failure to an ERROR row instead of throwing. Gate no longer counts SKIPPED rows as executed evidence.
+---
+ .../com/example/datatrust/gate/GateEvaluator.java  |   8 +-
+ .../com/example/datatrust/suite/CaseOutcome.java   |  21 ++
+ .../java/com/example/datatrust/suite/CasePlan.java |  23 ++
+ .../com/example/datatrust/suite/CasePlanner.java   | 267 +++++++++++++++++++++
+ .../datatrust/suite/CasePlanningException.java     |  17 ++
+ .../com/example/datatrust/suite/CaseRunner.java    | 153 ++++++++++++
+ .../datatrust/suite/ColumnMismatchException.java   |  26 ++
+ .../com/example/datatrust/suite/GoldenCase.java    |  36 +++
+ .../java/com/example/datatrust/suite/README.md     |   9 +-
+ .../example/datatrust/suite/ResultAlignment.java   |  72 ++++++
+ .../example/datatrust/suite/ResultRecorder.java    | 101 ++++++++
+ .../datatrust/suite/TestResultRepository.java      |   4 +
+ .../example/datatrust/gate/GateEvaluatorTest.java  |  11 +
+ .../example/datatrust/suite/CasePlannerTest.java   | 130 ++++++++++
+ .../example/datatrust/suite/CaseRunnerTest.java    | 240 ++++++++++++++++++
+ .../datatrust/suite/ResultAlignmentTest.java       |  57 +++++
+ docs/architecture.md                               |   2 +-
+ docs/contracts.md                                  |  11 +
+ docs/share.md                                      |  12 +-
+ docs/tasks/m3.md                                   |   4 +
+ 20 files changed, 1196 insertions(+), 8 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GateEvaluator.java b/backend/src/main/java/com/example/datatrust/gate/GateEvaluator.java
+index 159cf07..31bc014 100644
+--- a/backend/src/main/java/com/example/datatrust/gate/GateEvaluator.java
++++ b/backend/src/main/java/com/example/datatrust/gate/GateEvaluator.java
+@@ -15,7 +15,7 @@ import org.springframework.stereotype.Component;
+  * <ul>
+  *   <li>任一用例 {@code FAIL} / {@code ERROR} 且未被 {@code ACCEPTED} 豁免 → {@code BLOCK}</li>
+  *   <li>任一 {@code CRITICAL} 断言失败 → {@code BLOCK}</li>
+- *   <li>用例没有全部执行 → {@code BLOCK}（没有证据不等于通过）</li>
++ *   <li>用例没有全部执行（{@code SKIPPED} 也不算执行） → {@code BLOCK}（没有证据不等于通过）</li>
+  *   <li>{@code SYNTHETIC} 证据 → {@code BLOCK}（不能作为验收依据）</li>
+  *   <li>只有已接受豁免、或证据来自 {@code RECORDED} → {@code WARN}</li>
+  *   <li>其余 → {@code PASS}</li>
+@@ -84,9 +84,11 @@ public class GateEvaluator {
+             }
+         }
+ 
+-        // 3. 覆盖率：没有结果的实现视为未验证
++        // 3. 覆盖率：没有结果的实现视为未验证；SKIPPED 也不算证据
+         Set<String> executedUnits = new LinkedHashSet<>();
+-        input.results().forEach(result -> executedUnits.add(result.caseId() + "|" + result.engine()));
++        input.results().stream()
++                .filter(result -> !"SKIPPED".equals(result.status()))
++                .forEach(result -> executedUnits.add(result.caseId() + "|" + result.engine()));
+         if (input.expectedUnits() <= 0) {
+             blocked = true;
+             reasons.add(GateReason.blocker("NO_EVIDENCE", "套件没有用例，无法评估", Map.of()));
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CaseOutcome.java b/backend/src/main/java/com/example/datatrust/suite/CaseOutcome.java
+new file mode 100644
+index 0000000..fea4a88
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/CaseOutcome.java
+@@ -0,0 +1,21 @@
++package com.example.datatrust.suite;
++
++/**
++ * 一条「用例 × 引擎」执行完的结果摘要，供编排层更新进度与日志。
++ *
++ * @param status {@code PASS} / {@code FAIL} / {@code ERROR} / {@code SKIPPED}
++ */
++public record CaseOutcome(
++        String caseId,
++        String engine,
++        String status,
++        Integer rowCount,
++        Long elapsedMs,
++        String evidenceSource,
++        String message
++) {
++
++    public boolean passed() {
++        return "PASS".equals(status);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CasePlan.java b/backend/src/main/java/com/example/datatrust/suite/CasePlan.java
+new file mode 100644
+index 0000000..9315f6b
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/CasePlan.java
+@@ -0,0 +1,23 @@
++package com.example.datatrust.suite;
++
++import com.example.datatrust.compare.CompareOptions;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.QueryRequest;
++
++/**
++ * 一条「用例 × 引擎」的完整执行计划：查询正文、绑定参数、超时与行数上限、标准答案、比较选项。
++ *
++ * <p>由 {@link CasePlanner} 生成，{@link CaseRunner} 消费。计划本身不访问数据库，可以安全传递。
++ *
++ * @param queryCaseId {@code query_case.id}，写结果时直接使用，避免再按 queryId 反查
++ */
++public record CasePlan(
++        long queryCaseId,
++        String caseId,
++        String engine,
++        EngineType engineType,
++        QueryRequest request,
++        GoldenCase golden,
++        CompareOptions options
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java b/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java
+new file mode 100644
+index 0000000..bea130d
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java
+@@ -0,0 +1,267 @@
++package com.example.datatrust.suite;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.compare.CompareOptions;
++import com.example.datatrust.compare.NullPolicy;
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.QueryLanguage;
++import com.example.datatrust.executor.spi.QueryRequest;
++import com.fasterxml.jackson.core.type.TypeReference;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.stereotype.Service;
++
++/**
++ * 把「用例 × 引擎」组装成 {@link CasePlan}。
++ *
++ * <p>数据来源：{@code query_case.definition}（实现清单、参数、golden 路径）、
++ * {@code test_suite.definition}（默认容差）、pack 目录里的查询正文与 golden 文件、
++ * {@code engine_profile.config}（该引擎的超时与行数上限）。
++ *
++ * <p>缺文件、golden 与输出列不一致等属于可预期问题，抛 {@link CasePlanningException}，
++ * 由编排层记 {@code ERROR}。
++ */
++@Service
++public class CasePlanner {
++
++    private static final Logger log = LoggerFactory.getLogger(CasePlanner.class);
++    private static final String DEFAULT_PACK_ID = "movie-dw";
++    private static final int DEFAULT_TIMEOUT_MS = 60_000;
++    private static final int DEFAULT_MAX_ROWS = 10_000;
++
++    private final PackLocator packs;
++    private final EngineProfileRepository engines;
++    private final ObjectMapper json;
++
++    public CasePlanner(PackLocator packs, EngineProfileRepository engines, ObjectMapper json) {
++        this.packs = packs;
++        this.engines = engines;
++        this.json = json;
++    }
++
++    public CasePlan plan(TestSuite suite, QueryCase queryCase, String engine) {
++        String normalizedEngine = normalizeEngine(engine);
++        EngineType engineType = engineType(normalizedEngine);
++        Path packDir = packDir(suite);
++
++        JsonNode definition = readJson(queryCase.getDefinition(), "用例 " + queryCase.getQueryId());
++        JsonNode implementation = findImplementation(definition, queryCase.getQueryId(), normalizedEngine);
++
++        String relativeFile = implementation.path("file").asText("");
++        if (relativeFile.isBlank()) {
++            throw new CasePlanningException("用例 " + queryCase.getQueryId() + " 的 " + normalizedEngine
++                    + " 实现缺少 file 字段");
++        }
++        String body = readQueryFile(packDir, queryCase.getQueryId(), normalizedEngine, relativeFile);
++
++        GoldenCase golden = readGolden(packDir, queryCase, definition);
++        verifyOutputColumns(queryCase, definition, golden);
++
++        Map<String, Object> params = toMap(definition.path("params"));
++        EngineLimits limits = limits(normalizedEngine, suite);
++        QueryLanguage language = language(implementation, normalizedEngine);
++
++        QueryRequest request = new QueryRequest(
++                queryCase.getQueryId(),
++                engineType,
++                language,
++                body,
++                params,
++                limits.timeoutMs(),
++                limits.maxRows());
++
++        CompareOptions options = new CompareOptions(
++                tolerance(suite), true, true, NullPolicy.NULL_EQUALS_NULL);
++        return new CasePlan(queryCase.getId(), queryCase.getQueryId(), normalizedEngine, engineType,
++                request, golden, options);
++    }
++
++    /** 该用例声明了哪些引擎实现。 */
++    public List<String> implementations(QueryCase queryCase) {
++        JsonNode definition = readJson(queryCase.getDefinition(), "用例 " + queryCase.getQueryId());
++        java.util.List<String> result = new java.util.ArrayList<>();
++        for (JsonNode node : definition.path("implementations")) {
++            String engine = node.path("engine").asText("");
++            if (!engine.isBlank()) {
++                result.add(engine.toLowerCase(Locale.ROOT));
++            }
++        }
++        return List.copyOf(result);
++    }
++
++    // ------------------------------------------------------------------
++    // pack 与文件
++    // ------------------------------------------------------------------
++
++    /** 从套件快照的 {@code source}（形如 {@code packs/movie-dw}）恢复 packId。 */
++    private Path packDir(TestSuite suite) {
++        JsonNode definition = readJson(suite.getDefinition(), "套件 " + suite.getName());
++        String source = definition.path("source").asText("");
++        String packId = DEFAULT_PACK_ID;
++        if (source.startsWith("packs/")) {
++            packId = source.substring("packs/".length());
++        }
++        return packs.packDir(packId);
++    }
++
++    private String readQueryFile(Path packDir, String caseId, String engine, String relativeFile) {
++        Path file = packDir.resolve(relativeFile).normalize();
++        if (!file.startsWith(packDir)) {
++            throw new CasePlanningException("用例 " + caseId + " 的 " + engine + " 实现路径越界：" + relativeFile);
++        }
++        if (!Files.isRegularFile(file)) {
++            throw new CasePlanningException("查询实现文件不存在：" + relativeFile + "（用例 " + caseId
++                    + " / 引擎 " + engine + "）");
++        }
++        try {
++            return Files.readString(file);
++        } catch (IOException ex) {
++            throw new CasePlanningException("读取查询实现失败：" + relativeFile, ex);
++        }
++    }
++
++    private GoldenCase readGolden(Path packDir, QueryCase queryCase, JsonNode definition) {
++        String relative = definition.path("golden").asText("");
++        if (relative.isBlank()) {
++            throw new CasePlanningException("用例 " + queryCase.getQueryId() + " 未声明 golden");
++        }
++        Path file = packDir.resolve(relative).normalize();
++        if (!file.startsWith(packDir)) {
++            throw new CasePlanningException("golden 路径越界：" + relative);
++        }
++        if (!Files.isRegularFile(file)) {
++            throw new CasePlanningException("golden 文件不存在：" + relative);
++        }
++        try {
++            GoldenCase golden = json.readValue(file.toFile(), GoldenCase.class);
++            if (golden.columns().isEmpty()) {
++                throw new CasePlanningException("golden 没有列定义：" + relative);
++            }
++            if (golden.caseId() != null && !golden.caseId().equalsIgnoreCase(queryCase.getQueryId())) {
++                throw new CasePlanningException("golden 的 caseId（" + golden.caseId()
++                        + "）与用例 " + queryCase.getQueryId() + " 不一致：" + relative);
++            }
++            if (golden.rowCount() != null && golden.rowCount() != golden.actualRowCount()) {
++                log.warn("golden {} 声明 {} 行，实际 {} 行，以实际为准",
++                        relative, golden.rowCount(), golden.actualRowCount());
++            }
++            return golden;
++        } catch (IOException ex) {
++            throw new CasePlanningException("解析 golden 失败：" + relative, ex);
++        }
++    }
++
++    private void verifyOutputColumns(QueryCase queryCase, JsonNode definition, GoldenCase golden) {
++        List<String> output = toList(definition.path("output"));
++        if (output.isEmpty()) {
++            return;
++        }
++        if (!output.equals(golden.columns())) {
++            throw new CasePlanningException("用例 " + queryCase.getQueryId()
++                    + " 的 output " + output + " 与 golden 列 " + golden.columns() + " 不一致");
++        }
++    }
++
++    private JsonNode findImplementation(JsonNode definition, String caseId, String engine) {
++        for (JsonNode node : definition.path("implementations")) {
++            if (engine.equalsIgnoreCase(node.path("engine").asText())) {
++                return node;
++            }
++        }
++        throw new CasePlanningException("用例 " + caseId + " 没有声明 " + engine + " 实现");
++    }
++
++    // ------------------------------------------------------------------
++    // 取值
++    // ------------------------------------------------------------------
++
++    private EngineLimits limits(String engine, TestSuite suite) {
++        JsonNode defaults = readJson(suite.getDefinition(), "套件 " + suite.getName()).path("defaults");
++        int timeoutMs = defaults.path("timeoutMs").asInt(DEFAULT_TIMEOUT_MS);
++        int maxRows = defaults.path("maxRows").asInt(DEFAULT_MAX_ROWS);
++
++        EngineProfile profile = engines.findByName(engine).orElse(null);
++        if (profile != null) {
++            JsonNode config = readJson(profile.getConfig(), "引擎 " + engine);
++            if (config.path("timeoutMs").isNumber()) {
++                timeoutMs = config.path("timeoutMs").asInt(timeoutMs);
++            }
++            if (config.path("maxRows").isNumber()) {
++                maxRows = config.path("maxRows").asInt(maxRows);
++            }
++        }
++        return new EngineLimits(timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS,
++                maxRows > 0 ? maxRows : DEFAULT_MAX_ROWS);
++    }
++
++    private double tolerance(TestSuite suite) {
++        JsonNode defaults = readJson(suite.getDefinition(), "套件 " + suite.getName()).path("defaults");
++        double tolerance = defaults.path("tolerance").asDouble(1e-6);
++        return tolerance >= 0 ? tolerance : 1e-6;
++    }
++
++    private static QueryLanguage language(JsonNode implementation, String engine) {
++        String raw = implementation.path("language").asText("SQL").trim().toUpperCase(Locale.ROOT);
++        return switch (raw) {
++            case "CYPHER" -> QueryLanguage.CYPHER;
++            case "SQL" -> QueryLanguage.SQL;
++            default -> throw new CasePlanningException("引擎 " + engine + " 的 language 非法：" + raw);
++        };
++    }
++
++    private static String normalizeEngine(String engine) {
++        if (engine == null || engine.isBlank()) {
++            throw new CasePlanningException("引擎名不能为空");
++        }
++        return engine.trim().toLowerCase(Locale.ROOT);
++    }
++
++    private static EngineType engineType(String engine) {
++        return switch (engine) {
++            case "postgres" -> EngineType.POSTGRES;
++            case "hive" -> EngineType.HIVE;
++            case "neo4j" -> EngineType.NEO4J;
++            default -> throw new CasePlanningException("未知引擎：" + engine);
++        };
++    }
++
++    private Map<String, Object> toMap(JsonNode node) {
++        if (node == null || !node.isObject()) {
++            return Map.of();
++        }
++        Map<String, Object> map = json.convertValue(node, new TypeReference<LinkedHashMap<String, Object>>() { });
++        return Map.copyOf(map);
++    }
++
++    private List<String> toList(JsonNode node) {
++        if (node == null || !node.isArray()) {
++            return List.of();
++        }
++        return json.convertValue(node, new TypeReference<List<String>>() { });
++    }
++
++    private JsonNode readJson(String raw, String label) {
++        if (raw == null || raw.isBlank()) {
++            throw new CasePlanningException(label + " 的定义为空");
++        }
++        try {
++            return json.readTree(raw);
++        } catch (IOException ex) {
++            throw new CasePlanningException(label + " 的定义不是合法 JSON", ex);
++        }
++    }
++
++    private record EngineLimits(int timeoutMs, int maxRows) {
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CasePlanningException.java b/backend/src/main/java/com/example/datatrust/suite/CasePlanningException.java
+new file mode 100644
+index 0000000..b3a9370
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/CasePlanningException.java
+@@ -0,0 +1,17 @@
++package com.example.datatrust.suite;
++
++/**
++ * 无法为某条「用例 × 引擎」组装执行计划。原因通常是实现文件缺失或 golden 不可用。
++ *
++ * <p>这是可预期的运行期问题：编排层应把该单元记为 {@code ERROR}，而不是让整个运行崩掉。
++ */
++public class CasePlanningException extends RuntimeException {
++
++    public CasePlanningException(String message) {
++        super(message);
++    }
++
++    public CasePlanningException(String message, Throwable cause) {
++        super(message, cause);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java b/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java
+new file mode 100644
+index 0000000..cd6acf3
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java
+@@ -0,0 +1,153 @@
++package com.example.datatrust.suite;
++
++import com.example.datatrust.compare.ComparisonEngine;
++import com.example.datatrust.compare.ComparisonInput;
++import com.example.datatrust.compare.ComparisonOutcome;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.EvidenceSource;
++import com.example.datatrust.executor.spi.QueryExecutionException;
++import com.example.datatrust.executor.spi.QueryExecutor;
++import com.example.datatrust.executor.spi.QueryResult;
++import com.example.datatrust.web.ApiException;
++import com.example.datatrust.web.ErrorCode;
++import java.util.EnumMap;
++import java.util.List;
++import java.util.Map;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.beans.factory.ObjectProvider;
++import org.springframework.stereotype.Service;
++
++/**
++ * 执行「一个用例 × 一个引擎」：组装计划 → 执行 → 列对齐 → 比较 → 落库。
++ *
++ * <p>这是编排层唯一需要调用的原子步骤。M3 的 {@code RunOrchestrator} 只负责遍历、
++ * 并发/重试、进度与收尾，不必重复实现字段填充与错误映射。
++ *
++ * <p>所有失败都落成一条 {@code ERROR} 结果，不抛给调用方：一次运行的某条用例失败，
++ * 不应该让整次运行崩掉，也不应该让其他用例失去证据。
++ */
++@Service
++public class CaseRunner {
++
++    private static final Logger log = LoggerFactory.getLogger(CaseRunner.class);
++
++    private final TestRunRepository runs;
++    private final TestSuiteRepository suites;
++    private final QueryCaseRepository cases;
++    private final CasePlanner planner;
++    private final ResultRecorder recorder;
++    private final ObjectProvider<ComparisonEngine> comparison;
++    private final Map<EngineType, QueryExecutor> executors = new EnumMap<>(EngineType.class);
++
++    public CaseRunner(
++            TestRunRepository runs,
++            TestSuiteRepository suites,
++            QueryCaseRepository cases,
++            CasePlanner planner,
++            ResultRecorder recorder,
++            List<QueryExecutor> executorBeans,
++            ObjectProvider<ComparisonEngine> comparison) {
++        this.runs = runs;
++        this.suites = suites;
++        this.cases = cases;
++        this.planner = planner;
++        this.recorder = recorder;
++        this.comparison = comparison;
++        for (QueryExecutor executor : executorBeans) {
++            QueryExecutor previous = executors.putIfAbsent(executor.engineType(), executor);
++            if (previous != null) {
++                log.warn("引擎 {} 有多个执行器，使用 {}，忽略 {}",
++                        executor.engineType(),
++                        previous.getClass().getSimpleName(),
++                        executor.getClass().getSimpleName());
++            }
++        }
++    }
++
++    /** 便捷入口：按 runId + caseId 查找上下文。 */
++    public CaseOutcome run(long runId, String caseId, String engine) {
++        TestRun run = runs.findById(runId).orElseThrow(() ->
++                new ApiException(ErrorCode.NOT_FOUND, "运行不存在：" + runId, Map.of("runId", runId)));
++        TestSuite suite = suites.findById(run.getSuiteId()).orElseThrow(() ->
++                new ApiException(ErrorCode.NOT_FOUND, "套件不存在：" + run.getSuiteId(),
++                        Map.of("suiteId", run.getSuiteId())));
++        QueryCase queryCase = cases.findBySuiteIdAndQueryId(run.getSuiteId(), caseId).orElseThrow(() ->
++                new ApiException(ErrorCode.NOT_FOUND, "用例不存在：" + caseId, Map.of("caseId", caseId)));
++        return run(run, suite, queryCase, engine);
++    }
++
++    /** 核心入口：编排层已有上下文时直接调用，省去三次查询。 */
++    public CaseOutcome run(TestRun run, TestSuite suite, QueryCase queryCase, String engine) {
++        String normalizedEngine = engine == null ? "" : engine.trim().toLowerCase();
++
++        CasePlan plan;
++        try {
++            plan = planner.plan(suite, queryCase, normalizedEngine);
++        } catch (CasePlanningException ex) {
++            return error(run, queryCase, normalizedEngine, ex.getMessage());
++        }
++
++        QueryExecutor executor = executors.get(plan.engineType());
++        if (executor == null) {
++            return error(run, queryCase, normalizedEngine,
++                    "没有可用的 " + normalizedEngine + " 执行器（尚未交付或未注册为 Spring Bean）");
++        }
++
++        QueryResult result;
++        try {
++            result = executor.execute(plan.request());
++        } catch (QueryExecutionException ex) {
++            return error(run, queryCase, normalizedEngine, ex.getMessage());
++        } catch (RuntimeException ex) {
++            log.warn("{} on {} 执行异常", plan.caseId(), normalizedEngine, ex);
++            return error(run, queryCase, normalizedEngine,
++                    ex.getClass().getSimpleName() + ": " + ex.getMessage());
++        }
++
++        List<List<Object>> actual;
++        try {
++            actual = ResultAlignment.align(plan.golden().columns(), result);
++        } catch (ColumnMismatchException ex) {
++            return error(run, queryCase, normalizedEngine, ex.getMessage());
++        }
++
++        ComparisonEngine comparator = comparison.getIfAvailable();
++        if (comparator == null) {
++            return error(run, queryCase, normalizedEngine,
++                    "比较引擎未实现（ComparisonEngine 尚无 Spring Bean），无法判定一致性");
++        }
++
++        ComparisonOutcome outcome;
++        try {
++            outcome = comparator.compare(new ComparisonInput(
++                    plan.caseId(), plan.golden().columns(), plan.golden().rows(), actual, plan.options()));
++        } catch (RuntimeException ex) {
++            log.warn("{} on {} 比较失败", plan.caseId(), normalizedEngine, ex);
++            return error(run, queryCase, normalizedEngine,
++                    "比较失败：" + ex.getClass().getSimpleName() + ": " + ex.getMessage());
++        }
++
++        TestResult saved = recorder.recordOutcome(run.getId(), plan, result, outcome);
++        return new CaseOutcome(
++                plan.caseId(),
++                normalizedEngine,
++                saved.getStatus(),
++                saved.getRowCount(),
++                saved.getElapsedMs(),
++                saved.getEvidenceSource(),
++                outcome.pass() ? null : "结果与 golden 不一致");
++    }
++
++    private CaseOutcome error(TestRun run, QueryCase queryCase, String engine, String message) {
++        TestResult saved = recorder.recordError(run.getId(), queryCase.getId(), engine, message);
++        return new CaseOutcome(
++                queryCase.getQueryId(),
++                engine,
++                saved.getStatus(),
++                saved.getRowCount(),
++                saved.getElapsedMs(),
++                EvidenceSource.LIVE,
++                message);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/ColumnMismatchException.java b/backend/src/main/java/com/example/datatrust/suite/ColumnMismatchException.java
+new file mode 100644
+index 0000000..e2afbbe
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/ColumnMismatchException.java
+@@ -0,0 +1,26 @@
++package com.example.datatrust.suite;
++
++import java.util.List;
++
++/**
++ * 引擎返回的列与契约 {@code output} 不一致。属于实现违约，不是数据差异，因此记 {@code ERROR}。
++ */
++public class ColumnMismatchException extends RuntimeException {
++
++    private final List<String> expected;
++    private final List<String> actual;
++
++    public ColumnMismatchException(List<String> expected, List<String> actual) {
++        super("返回列与契约不一致：期望 " + expected + "，实际 " + actual);
++        this.expected = List.copyOf(expected);
++        this.actual = List.copyOf(actual);
++    }
++
++    public List<String> expected() {
++        return expected;
++    }
++
++    public List<String> actual() {
++        return actual;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java b/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java
+new file mode 100644
+index 0000000..13b2742
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java
+@@ -0,0 +1,36 @@
++package com.example.datatrust.suite;
++
++import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * 一份 golden 标准答案。字段与 {@code packs/{packId}/golden/*.json} 对应。
++ *
++ * @param caseId        用例编号
++ * @param goldenVersion 标准答案版本，写进 {@code test_result.golden_version}
++ * @param columns       输出列顺序，比较与对齐都以此为准
++ * @param rows          行数据，元素允许 {@code null}
++ * @param rowCount      文件声明的行数，仅用于诊断；实际行数以 {@code rows.size()} 为准
++ * @param params        生成 golden 时使用的参数，用于核对与 {@code suite.yaml} 一致
++ */
++@JsonIgnoreProperties(ignoreUnknown = true)
++public record GoldenCase(
++        String caseId,
++        String goldenVersion,
++        List<String> columns,
++        List<List<Object>> rows,
++        Integer rowCount,
++        Map<String, Object> params
++) {
++
++    public GoldenCase {
++        columns = columns == null ? List.of() : List.copyOf(columns);
++        rows = rows == null ? List.of() : List.copyOf(rows);
++        params = params == null ? Map.of() : Map.copyOf(params);
++    }
++
++    public int actualRowCount() {
++        return rows.size();
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/README.md b/backend/src/main/java/com/example/datatrust/suite/README.md
+index e60c01b..10c679a 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/README.md
++++ b/backend/src/main/java/com/example/datatrust/suite/README.md
+@@ -7,8 +7,9 @@
+ - `TestSuite` / `QueryCase`：从 `packs/*/suite.yaml` 导入。
+ - `TestRun`：一次运行的聚合根，状态 `PENDING → RUNNING → SUCCESS/FAILED/CANCELLED`。
+ - `TestResult`：`QueryCase × EngineProfile` 的执行结果，append-only。
+-- 运行编排：创建 Run、事务提交后投递 JMS、消费、重试、死信。
+-- 幂等：`runId` 唯一，重复消息不重复执行。
++- 单条执行（M1 组装层）：`CasePlanner` 组装计划、`CaseRunner` 执行并比较、`ResultRecorder` 唯一写入口。
++- 运行编排（M3）：创建 Run、事务提交后投递 JMS、消费、重试、死信。
++- 幂等：`runId` 唯一，重复消息不重复执行；同一 `(run, case, engine)` 结果行 upsert。
+ 
+ ## 状态机
+ 
+@@ -22,11 +23,13 @@ PENDING ──▶ CANCELLED
+ 
+ - `suite.yaml` schema 见 [`docs/contracts.md`](../../../../../../../../docs/contracts.md)。
+ - 查询正文按引擎放在 `packs/movie-dw/queries/{engine}/`，suite 只引用文件。
+-- 结果写入 `test_result`，不覆盖历史。
++- 结果写入 `test_result`，同一 `(run, case, engine)` 覆盖同一行，不产生重复证据。
++- 编排层只调用 `CaseRunner.run(...)`，不直接执行查询、不直接写结果表。
+ 
+ ## 第一周
+ 
+ - M1（D1–D2）：实体、Repository、`POST /api/runs` 骨架、suite 导入器、`GET /api/runs/{id}`。
++- M1（D3）：`CasePlanner` / `CaseRunner` / `ResultRecorder` / `ResultAlignment`。
+ - M3（D1–D5）：状态机、`ExecutorRegistry`、JMS 投递/消费、幂等、重试/DLQ、取消。
+ - 联调：用 `FakeQueryExecutor` 跑通 B01 端到端。
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/suite/ResultAlignment.java b/backend/src/main/java/com/example/datatrust/suite/ResultAlignment.java
+new file mode 100644
+index 0000000..a2cff77
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/ResultAlignment.java
+@@ -0,0 +1,72 @@
++package com.example.datatrust.suite;
++
++import com.example.datatrust.executor.spi.QueryResult;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.HashMap;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Set;
++
++/**
++ * 把执行结果按契约列顺序对齐。
++ *
++ * <p>为什么要对齐：不同引擎返回的列顺序不保证一致（Neo4j 尤其明显），而比较层只接受
++ * 一份列定义。这里按列名（忽略大小写）重排，列集合不一致直接判违约。
++ *
++ * <p>只做重排，不做类型转换与归一化——那是比较层的事。
++ */
++public final class ResultAlignment {
++
++    private ResultAlignment() {
++    }
++
++    public static List<List<Object>> align(List<String> expectedColumns, QueryResult result) {
++        List<String> actualColumns = result.columns();
++        Map<String, Integer> indexByName = new HashMap<>();
++        Set<String> duplicates = new LinkedHashSet<>();
++        for (int i = 0; i < actualColumns.size(); i++) {
++            String key = normalize(actualColumns.get(i));
++            if (indexByName.putIfAbsent(key, i) != null) {
++                duplicates.add(actualColumns.get(i));
++            }
++        }
++
++        List<String> missing = new ArrayList<>();
++        int[] mapping = new int[expectedColumns.size()];
++        for (int i = 0; i < expectedColumns.size(); i++) {
++            Integer index = indexByName.get(normalize(expectedColumns.get(i)));
++            if (index == null) {
++                missing.add(expectedColumns.get(i));
++            } else {
++                mapping[i] = index;
++            }
++        }
++
++        Set<String> expectedKeys = new LinkedHashSet<>();
++        expectedColumns.forEach(column -> expectedKeys.add(normalize(column)));
++        List<String> extra = actualColumns.stream()
++                .filter(column -> !expectedKeys.contains(normalize(column)))
++                .toList();
++
++        if (!missing.isEmpty() || !extra.isEmpty() || !duplicates.isEmpty()) {
++            throw new ColumnMismatchException(expectedColumns, actualColumns);
++        }
++
++        List<List<Object>> aligned = new ArrayList<>(result.rows().size());
++        for (List<Object> row : result.rows()) {
++            List<Object> projected = new ArrayList<>(mapping.length);
++            for (int index : mapping) {
++                projected.add(index < row.size() ? row.get(index) : null);
++            }
++            aligned.add(Collections.unmodifiableList(projected));
++        }
++        return List.copyOf(aligned);
++    }
++
++    private static String normalize(String column) {
++        return column == null ? "" : column.trim().toLowerCase(Locale.ROOT);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/ResultRecorder.java b/backend/src/main/java/com/example/datatrust/suite/ResultRecorder.java
+new file mode 100644
+index 0000000..8113638
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/ResultRecorder.java
+@@ -0,0 +1,101 @@
++package com.example.datatrust.suite;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.compare.ComparisonOutcome;
++import com.example.datatrust.executor.spi.EvidenceSource;
++import com.example.datatrust.executor.spi.QueryResult;
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * {@code test_result} 的唯一写入入口。
++ *
++ * <p>为什么必须只有一个入口：这张表有 11 个必填语义字段（层、golden 版本、证据来源、截断标记…），
++ * 谁写谁漏。编排层只描述「发生了什么」，字段填充与幂等由这里统一负责。
++ *
++ * <p>幂等键是 {@code (run_id, query_case_id, engine_profile_id)}，与唯一索引
++ * {@code uq_test_result_run_case_engine} 一致；重跑同一单元会更新同一行，不会产生重复证据。
++ */
++@Service
++public class ResultRecorder {
++
++    private static final String CONFORMANCE = "CONFORMANCE";
++
++    private final TestResultRepository results;
++    private final EngineProfileRepository engines;
++    private final ObjectMapper json;
++
++    public ResultRecorder(
++            TestResultRepository results,
++            EngineProfileRepository engines,
++            ObjectMapper json) {
++        this.results = results;
++        this.engines = engines;
++        this.json = json;
++    }
++
++    /** 记录一次可比较的执行结果：{@code PASS} 或 {@code FAIL}。 */
++    @Transactional
++    public TestResult recordOutcome(long runId, CasePlan plan, QueryResult result, ComparisonOutcome outcome) {
++        TestResult row = row(runId, plan.queryCaseId(), plan.engine());
++        row.setStatus(outcome.pass() ? "PASS" : "FAIL");
++        row.setLayer(CONFORMANCE);
++        row.setRowCount(result.rowCount());
++        row.setElapsedMs(result.elapsedMs());
++        row.setResultHash(outcome.resultHash());
++        row.setDiff(outcome.pass() ? null : writeJson(outcome.diff()));
++        row.setErrorMessage(null);
++        row.setTruncated(result.truncated());
++        row.setEvidenceSource(EvidenceSource.normalize(result.evidenceSource()));
++        row.setGoldenVersion(plan.golden().goldenVersion());
++        return results.save(row);
++    }
++
++    /** 记录执行失败：查询报错、列不匹配、计划组装失败。 */
++    @Transactional
++    public TestResult recordError(long runId, long queryCaseId, String engine, String message) {
++        TestResult row = row(runId, queryCaseId, engine);
++        row.setStatus("ERROR");
++        row.setLayer(CONFORMANCE);
++        row.setErrorMessage(message);
++        row.setDiff(null);
++        row.setEvidenceSource(EvidenceSource.LIVE);
++        return results.save(row);
++    }
++
++    /** 记录跳过：没有 golden、实现未交付、或环境不可用。{@code SKIPPED} 不算已执行证据。 */
++    @Transactional
++    public TestResult recordSkipped(long runId, long queryCaseId, String engine, String reason) {
++        TestResult row = row(runId, queryCaseId, engine);
++        row.setStatus("SKIPPED");
++        row.setLayer(CONFORMANCE);
++        row.setErrorMessage(reason);
++        row.setDiff(null);
++        row.setEvidenceSource(EvidenceSource.LIVE);
++        return results.save(row);
++    }
++
++    private TestResult row(long runId, long queryCaseId, String engine) {
++        EngineProfile profile = engines.findByName(engine).orElseThrow(() ->
++                new IllegalStateException("引擎 " + engine + " 尚未注册，无法写结果。"
++                        + "检查 packs/*/engines/" + engine + ".yaml 是否存在。"));
++        TestResult row = results
++                .findByRunIdAndQueryCaseIdAndEngineProfileId(runId, queryCaseId, profile.getId())
++                .orElseGet(TestResult::new);
++        row.setRunId(runId);
++        row.setQueryCaseId(queryCaseId);
++        row.setEngineProfileId(profile.getId());
++        return row;
++    }
++
++    private String writeJson(Object value) {
++        try {
++            return json.writeValueAsString(value);
++        } catch (JsonProcessingException ex) {
++            throw new IllegalStateException("差异序列化失败", ex);
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/TestResultRepository.java b/backend/src/main/java/com/example/datatrust/suite/TestResultRepository.java
+index d777f59..567b556 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/TestResultRepository.java
++++ b/backend/src/main/java/com/example/datatrust/suite/TestResultRepository.java
+@@ -1,6 +1,7 @@
+ package com.example.datatrust.suite;
+ 
+ import java.util.List;
++import java.util.Optional;
+ import org.springframework.data.jpa.repository.JpaRepository;
+ 
+ public interface TestResultRepository extends JpaRepository<TestResult, Long> {
+@@ -9,5 +10,8 @@ public interface TestResultRepository extends JpaRepository<TestResult, Long> {
+ 
+     List<TestResult> findByRunIdOrderByIdAsc(Long runId);
+ 
++    Optional<TestResult> findByRunIdAndQueryCaseIdAndEngineProfileId(
++            Long runId, Long queryCaseId, Long engineProfileId);
++
+     long countByRunIdAndStatus(Long runId, String status);
+ }
+diff --git a/backend/src/test/java/com/example/datatrust/gate/GateEvaluatorTest.java b/backend/src/test/java/com/example/datatrust/gate/GateEvaluatorTest.java
+index af8b393..a5ef828 100644
+--- a/backend/src/test/java/com/example/datatrust/gate/GateEvaluatorTest.java
++++ b/backend/src/test/java/com/example/datatrust/gate/GateEvaluatorTest.java
+@@ -107,6 +107,17 @@ class GateEvaluatorTest {
+         assertThat(outcome.reasons()).extracting(GateReason::code).contains("ASSERTION_FAILED");
+     }
+ 
++    @Test
++    void skippedResultDoesNotCountAsEvidence() {
++        GateOutcome outcome = evaluator.evaluate(input(2,
++                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE"),
++                        caseResult(2, "B02", "hive", "SKIPPED", "LIVE")),
++                List.of(), Set.of()));
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_NOT_EXECUTED");
++    }
++
+     @Test
+     void blocksWhenTheSuiteHasNoCases() {
+         GateOutcome outcome = evaluator.evaluate(input(0, List.of(), List.of(), Set.of()));
+diff --git a/backend/src/test/java/com/example/datatrust/suite/CasePlannerTest.java b/backend/src/test/java/com/example/datatrust/suite/CasePlannerTest.java
+new file mode 100644
+index 0000000..c20d096
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/suite/CasePlannerTest.java
+@@ -0,0 +1,130 @@
++package com.example.datatrust.suite;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.config.PackProperties;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.QueryLanguage;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.Optional;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.io.TempDir;
++
++/**
++ * 计划组装：从 pack 与数据库快照拼出可执行请求，并核对 golden 契约。
++ */
++class CasePlannerTest {
++
++    @TempDir
++    Path root;
++
++    private final ObjectMapper json = new ObjectMapper();
++    private CasePlanner planner;
++    private TestSuite suite;
++    private QueryCase queryCase;
++
++    @BeforeEach
++    void setUp() throws IOException {
++        Path pack = root.resolve("movie-dw");
++        Files.createDirectories(pack.resolve("queries/postgres"));
++        Files.createDirectories(pack.resolve("golden"));
++        Files.writeString(pack.resolve("suite.yaml"), "suite:\n  id: movie-dw\n");
++        Files.writeString(pack.resolve("queries/postgres/B01.sql"), "select 1 as year, 2 as entity_count");
++        Files.writeString(pack.resolve("golden/B01.json"), """
++                {
++                  "caseId": "B01",
++                  "goldenVersion": "20261202-sample",
++                  "columns": ["year", "entity_count"],
++                  "rowCount": 1,
++                  "rows": [[1900, 1]],
++                  "params": {"year_from": 1900}
++                }
++                """);
++
++        suite = new TestSuite();
++        suite.setId(2L);
++        suite.setName("movie-dw");
++        suite.setDefinition("""
++                {"source":"packs/movie-dw","defaults":{"tolerance":1e-6,"timeoutMs":60000,"maxRows":10000}}
++                """);
++
++        queryCase = new QueryCase();
++        queryCase.setId(7L);
++        queryCase.setSuiteId(2L);
++        queryCase.setQueryId("B01");
++        queryCase.setDefinition("""
++                {
++                  "params": {"year_from": 1900},
++                  "output": ["year", "entity_count"],
++                  "golden": "golden/B01.json",
++                  "implementations": [
++                    {"engine": "postgres", "language": "SQL", "file": "queries/postgres/B01.sql"}
++                  ]
++                }
++                """);
++
++        EngineProfileRepository engines = mock(EngineProfileRepository.class);
++        EngineProfile profile = new EngineProfile();
++        profile.setId(5L);
++        profile.setName("postgres");
++        profile.setConfig("{\"timeoutMs\":1234,\"maxRows\":99}");
++        when(engines.findByName("postgres")).thenReturn(Optional.of(profile));
++
++        planner = new CasePlanner(new PackLocator(new PackProperties(root.toString())), engines, json);
++    }
++
++    @Test
++    void assemblesRequestFromPackAndCaseSnapshot() {
++        CasePlan plan = planner.plan(suite, queryCase, "postgres");
++
++        assertThat(plan.caseId()).isEqualTo("B01");
++        assertThat(plan.queryCaseId()).isEqualTo(7L);
++        assertThat(plan.engineType()).isEqualTo(EngineType.POSTGRES);
++        assertThat(plan.request().language()).isEqualTo(QueryLanguage.SQL);
++        assertThat(plan.request().body()).contains("select 1 as year");
++        assertThat(plan.request().parameters()).containsEntry("year_from", 1900);
++        assertThat(plan.request().timeoutMs()).isEqualTo(1234);
++        assertThat(plan.request().maxRows()).isEqualTo(99);
++        assertThat(plan.golden().goldenVersion()).isEqualTo("20261202-sample");
++        assertThat(plan.golden().rows()).hasSize(1);
++        assertThat(plan.options().tolerance()).isEqualTo(1e-6);
++    }
++
++    @Test
++    void reportsMissingImplementationFileWithAnActionableMessage() throws IOException {
++        Files.delete(root.resolve("movie-dw/queries/postgres/B01.sql"));
++
++        assertThatThrownBy(() -> planner.plan(suite, queryCase, "postgres"))
++                .isInstanceOf(CasePlanningException.class)
++                .hasMessageContaining("queries/postgres/B01.sql")
++                .hasMessageContaining("B01");
++    }
++
++    @Test
++    void rejectsGoldenWhoseColumnsDisagreeWithTheContract() throws IOException {
++        Files.writeString(root.resolve("movie-dw/golden/B01.json"), """
++                {"caseId":"B01","goldenVersion":"v","columns":["year"],"rows":[[1900]]}
++                """);
++
++        assertThatThrownBy(() -> planner.plan(suite, queryCase, "postgres"))
++                .isInstanceOf(CasePlanningException.class)
++                .hasMessageContaining("golden");
++    }
++
++    @Test
++    void rejectsAnEngineThatTheCaseDoesNotDeclare() {
++        assertThatThrownBy(() -> planner.plan(suite, queryCase, "hive"))
++                .isInstanceOf(CasePlanningException.class)
++                .hasMessageContaining("没有声明 hive");
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java b/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java
+new file mode 100644
+index 0000000..2759ed2
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java
+@@ -0,0 +1,240 @@
++package com.example.datatrust.suite;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyLong;
++import static org.mockito.ArgumentMatchers.eq;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.compare.ComparisonEngine;
++import com.example.datatrust.compare.ComparisonOutcome;
++import com.example.datatrust.compare.Diff;
++import com.example.datatrust.compare.FieldDiff;
++import com.example.datatrust.compare.RowDiff;
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.config.PackProperties;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.QueryExecutionException;
++import com.example.datatrust.executor.spi.QueryExecutor;
++import com.example.datatrust.executor.spi.QueryResult;
++import com.example.datatrust.testsupport.FakeQueryExecutor;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.List;
++import java.util.Optional;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.io.TempDir;
++import org.mockito.ArgumentCaptor;
++import org.springframework.beans.factory.ObjectProvider;
++
++/**
++ * 单条「用例 × 引擎」执行：成功、不一致、缺文件、缺执行器、缺比较引擎、回放证据。
++ *
++ * <p>全部用替身，不连数据库、不需要 Docker。
++ */
++class CaseRunnerTest {
++
++    @TempDir
++    Path root;
++
++    private final ObjectMapper json = new ObjectMapper();
++    private TestRun run;
++    private TestSuite suite;
++    private QueryCase queryCase;
++    private TestResultRepository results;
++    private ResultRecorder recorder;
++    private CasePlanner planner;
++
++    @BeforeEach
++    void setUp() throws IOException {
++        Path pack = root.resolve("movie-dw");
++        Files.createDirectories(pack.resolve("queries/postgres"));
++        Files.createDirectories(pack.resolve("golden"));
++        Files.writeString(pack.resolve("suite.yaml"), "suite:\n  id: movie-dw\n");
++        Files.writeString(pack.resolve("queries/postgres/B01.sql"), "select 1 as year, 2 as entity_count");
++        Files.writeString(pack.resolve("golden/B01.json"), """
++                {"caseId":"B01","goldenVersion":"20261202-sample",
++                 "columns":["year","entity_count"],"rows":[[1900,1]]}
++                """);
++
++        run = new TestRun();
++        run.setId(1L);
++        run.setSuiteId(2L);
++
++        suite = new TestSuite();
++        suite.setId(2L);
++        suite.setName("movie-dw");
++        suite.setDefinition("{\"source\":\"packs/movie-dw\",\"defaults\":{\"tolerance\":1e-6}}");
++
++        queryCase = new QueryCase();
++        queryCase.setId(7L);
++        queryCase.setSuiteId(2L);
++        queryCase.setQueryId("B01");
++        queryCase.setDefinition("""
++                {"params":{},"output":["year","entity_count"],"golden":"golden/B01.json",
++                 "implementations":[{"engine":"postgres","language":"SQL",
++                                     "file":"queries/postgres/B01.sql"}]}
++                """);
++
++        EngineProfileRepository engines = mock(EngineProfileRepository.class);
++        EngineProfile profile = new EngineProfile();
++        profile.setId(5L);
++        profile.setName("postgres");
++        profile.setConfig("{}");
++        when(engines.findByName("postgres")).thenReturn(Optional.of(profile));
++
++        results = mock(TestResultRepository.class);
++        when(results.findByRunIdAndQueryCaseIdAndEngineProfileId(anyLong(), anyLong(), anyLong()))
++                .thenReturn(Optional.empty());
++        when(results.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
++
++        planner = new CasePlanner(new PackLocator(new PackProperties(root.toString())), engines, json);
++        recorder = new ResultRecorder(results, engines, json);
++    }
++
++    private CaseRunner runner(List<QueryExecutor> executors, ComparisonEngine comparison) {
++        ObjectProvider<ComparisonEngine> provider = mock(ObjectProvider.class);
++        when(provider.getIfAvailable()).thenReturn(comparison);
++        return new CaseRunner(runs(), suites(), cases(), planner, recorder, executors, provider);
++    }
++
++    private TestRunRepository runs() {
++        TestRunRepository repository = mock(TestRunRepository.class);
++        when(repository.findById(1L)).thenReturn(Optional.of(run));
++        return repository;
++    }
++
++    private TestSuiteRepository suites() {
++        TestSuiteRepository repository = mock(TestSuiteRepository.class);
++        when(repository.findById(2L)).thenReturn(Optional.of(suite));
++        return repository;
++    }
++
++    private QueryCaseRepository cases() {
++        QueryCaseRepository repository = mock(QueryCaseRepository.class);
++        when(repository.findBySuiteIdAndQueryId(2L, "B01")).thenReturn(Optional.of(queryCase));
++        return repository;
++    }
++
++    private static List<QueryExecutor> executors(QueryExecutor... items) {
++        return List.of(items);
++    }
++
++    private static ComparisonEngine alwaysPass() {
++        return input -> new ComparisonOutcome(true, "hash-ok", new Diff(List.of(), List.of(), List.of(), 1, 1), 1L);
++    }
++
++    private static QueryResult goldenRows() {
++        return new QueryResult(List.of("year", "entity_count"), List.of(List.of(1900, 1)), 12L, false);
++    }
++
++    private TestResult captured() {
++        ArgumentCaptor<TestResult> captor = ArgumentCaptor.forClass(TestResult.class);
++        verify(results).save(captor.capture());
++        return captor.getValue();
++    }
++
++    @Test
++    void writesPassEvidenceWithEveryRequiredField() {
++        CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())),
++                alwaysPass()).run(1L, "B01", "postgres");
++
++        assertThat(outcome.status()).isEqualTo("PASS");
++        TestResult saved = captured();
++        assertThat(saved.getStatus()).isEqualTo("PASS");
++        assertThat(saved.getLayer()).isEqualTo("CONFORMANCE");
++        assertThat(saved.getGoldenVersion()).isEqualTo("20261202-sample");
++        assertThat(saved.getRowCount()).isEqualTo(1);
++        assertThat(saved.getElapsedMs()).isEqualTo(12L);
++        assertThat(saved.getResultHash()).isEqualTo("hash-ok");
++        assertThat(saved.getEvidenceSource()).isEqualTo("LIVE");
++        assertThat(saved.getDiff()).isNull();
++    }
++
++    @Test
++    void writesFailWithLocatableDiff() {
++        ComparisonEngine mismatch = input -> new ComparisonOutcome(false, "hash-bad",
++                new Diff(List.of(new RowDiff(List.of(1901, 2), 1)), List.of(),
++                        List.of(new FieldDiff(0, "entity_count", 1, 2)), 1, 1), 1L);
++
++        CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())),
++                mismatch).run(1L, "B01", "postgres");
++
++        assertThat(outcome.status()).isEqualTo("FAIL");
++        TestResult saved = captured();
++        assertThat(saved.getStatus()).isEqualTo("FAIL");
++        assertThat(saved.getDiff()).contains("\"mismatched\"").contains("entity_count");
++    }
++
++    @Test
++    void propagatesRecordedEvidence() {
++        QueryResult recorded = new QueryResult(
++                List.of("year", "entity_count"), List.of(List.of(1900, 1)), 1L, false, "RECORDED");
++
++        runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", recorded)), alwaysPass())
++                .run(1L, "B01", "postgres");
++
++        assertThat(captured().getEvidenceSource()).isEqualTo("RECORDED");
++    }
++
++    @Test
++    void recordsErrorWhenTheImplementationFileIsMissing() throws IOException {
++        Files.delete(root.resolve("movie-dw/queries/postgres/B01.sql"));
++
++        CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES)), alwaysPass())
++                .run(1L, "B01", "postgres");
++
++        assertThat(outcome.status()).isEqualTo("ERROR");
++        TestResult saved = captured();
++        assertThat(saved.getStatus()).isEqualTo("ERROR");
++        assertThat(saved.getErrorMessage()).contains("B01.sql");
++    }
++
++    @Test
++    void recordsErrorWhenNoExecutorIsRegistered() {
++        CaseOutcome outcome = runner(executors(), alwaysPass()).run(1L, "B01", "postgres");
++
++        assertThat(outcome.status()).isEqualTo("ERROR");
++        assertThat(captured().getErrorMessage()).contains("postgres 执行器");
++    }
++
++    @Test
++    void recordsErrorWhenExecutionFails() {
++        FakeQueryExecutor failing = new FakeQueryExecutor(EngineType.POSTGRES)
++                .fail("B01", new QueryExecutionException("B01", EngineType.POSTGRES, "timeout", null));
++
++        CaseOutcome outcome = runner(executors(failing), alwaysPass()).run(1L, "B01", "postgres");
++
++        assertThat(outcome.status()).isEqualTo("ERROR");
++        assertThat(captured().getErrorMessage()).contains("timeout");
++    }
++
++    @Test
++    void recordsErrorWhenTheComparisonEngineIsNotDeliveredYet() {
++        CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())),
++                null).run(1L, "B01", "postgres");
++
++        assertThat(outcome.status()).isEqualTo("ERROR");
++        assertThat(captured().getErrorMessage()).contains("比较引擎未实现");
++    }
++
++    @Test
++    void rerunningTheSameUnitUpdatesTheSameRow() {
++        TestResult existing = new TestResult();
++        existing.setId(99L);
++        when(results.findByRunIdAndQueryCaseIdAndEngineProfileId(eq(1L), eq(7L), eq(5L)))
++                .thenReturn(Optional.of(existing));
++
++        runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())), alwaysPass())
++                .run(1L, "B01", "postgres");
++
++        assertThat(captured().getId()).isEqualTo(99L);
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/suite/ResultAlignmentTest.java b/backend/src/test/java/com/example/datatrust/suite/ResultAlignmentTest.java
+new file mode 100644
+index 0000000..50fed4d
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/suite/ResultAlignmentTest.java
+@@ -0,0 +1,57 @@
++package com.example.datatrust.suite;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import com.example.datatrust.executor.spi.QueryResult;
++import java.util.List;
++import org.junit.jupiter.api.Test;
++
++class ResultAlignmentTest {
++
++    @Test
++    void reordersColumnsToTheContractOrder() {
++        QueryResult result = new QueryResult(
++                List.of("entity_count", "year"),
++                List.of(List.of(1, 1900), List.of(2, 1901)),
++                1L, false);
++
++        List<List<Object>> aligned = ResultAlignment.align(List.of("year", "entity_count"), result);
++
++        assertThat(aligned).containsExactly(List.of(1900, 1), List.of(1901, 2));
++    }
++
++    @Test
++    void ignoresColumnNameCaseAndSurroundingSpaces() {
++        QueryResult result = new QueryResult(
++                List.of(" YEAR ", "Entity_Count"),
++                List.of(List.of(1900, 1)),
++                1L, false);
++
++        assertThat(ResultAlignment.align(List.of("year", "entity_count"), result))
++                .containsExactly(List.of(1900, 1));
++    }
++
++    @Test
++    void rejectsMissingOrExtraColumns() {
++        QueryResult missing = new QueryResult(List.of("year"), List.of(List.of(1900)), 1L, false);
++        QueryResult extra = new QueryResult(List.of("year", "entity_count", "note"),
++                List.of(List.of(1900, 1, "x")), 1L, false);
++
++        assertThatThrownBy(() -> ResultAlignment.align(List.of("year", "entity_count"), missing))
++                .isInstanceOf(ColumnMismatchException.class)
++                .hasMessageContaining("entity_count");
++        assertThatThrownBy(() -> ResultAlignment.align(List.of("year", "entity_count"), extra))
++                .isInstanceOf(ColumnMismatchException.class)
++                .hasMessageContaining("note");
++    }
++
++    @Test
++    void padsShortRowsWithNullInsteadOfFailing() {
++        QueryResult result = new QueryResult(List.of("year", "entity_count"),
++                List.of(java.util.Arrays.asList(1900, null)), 1L, false);
++
++        assertThat(ResultAlignment.align(List.of("year", "entity_count"), result))
++                .containsExactly(java.util.Arrays.asList(1900, null));
++    }
++}
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 2e4b1d5..252dd14 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -53,7 +53,7 @@
+ | 模块 | 职责 | Owner |
+ |---|---|---|
+ | `catalog` | 引擎、数据集、结构快照 | M1（模型）/ M2·M3·M4（introspector） |
+-| `suite` | 套件、用例、运行、结果 | M1（模型/导入）/ M3（编排） |
++| `suite` | 套件、用例、运行、结果；单条执行（Planner / Runner / Recorder） | M1（模型/导入/执行装配）/ M3（编排） |
+ | `executor` | 查询执行 SPI 与适配 | M1（SPI）/ M2·M3·M4 |
+ | `compare` | 归一化、哈希、比较、差异 | M2 |
+ | `assertion` | 断言执行器；规则见 `rules.yaml` | M1（执行器）/ M2（24 项规则） |
+diff --git a/docs/contracts.md b/docs/contracts.md
+index 02c508f..24df353 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -356,6 +356,17 @@ public enum RunState { PENDING, RUNNING, SUCCESS, FAILED, CANCELLED }
+ - 进度 `completed/total` 单调递增。
+ - M3 交付前，组装层注册一个兜底实现（`OrchestratorAutoConfiguration`）：不执行查询，直接把运行置为 `FAILED` 并写 `summary.reason=ORCHESTRATOR_NOT_IMPLEMENTED`。不伪造成功，避免产生虚假证据。
+ 
++**单条执行不要自己写。** 编排层遍历用例时调用组装层已交付的原子步骤：
++
++```java
++CaseOutcome run(TestRun run, TestSuite suite, QueryCase queryCase, String engine);
++```
++
++它负责：组装计划（`CasePlanner`）→ 找执行器 → 执行 → 按契约列对齐（`ResultAlignment`）→ 比较 → 写 `test_result`（`ResultRecorder`）。
++返回值 `CaseOutcome.status` 是 `PASS / FAIL / ERROR / SKIPPED`，可直接用于更新进度。
++所有失败都落成一条 `ERROR` 结果，不抛异常，所以单条失败不会中断整次运行。
++`ResultRecorder` 是 `test_result` 的唯一写入入口；编排层不要直接 save 这张表。
++
+ ### 9.3 LineageService（M4）
+ 
+ ```java
+diff --git a/docs/share.md b/docs/share.md
+index cd98258..7010bba 100644
+--- a/docs/share.md
++++ b/docs/share.md
+@@ -80,6 +80,16 @@ RunProgress progress(long runId);
+ 不需要改任何调用方。约束：`submit` 幂等；单条用例 `ERROR` 不改变整体 `SUCCESS`；
+ `cancel` 后 5 秒内变 `CANCELLED`。
+ 
++**遍历用例时不要自己执行查询**，调用组装层已经交付的原子步骤：
++
++```java
++CaseOutcome outcome = caseRunner.run(run, suite, queryCase, "postgres");
++```
++
++它串起「组装计划 → 执行 → 列对齐 → 比较 → 写 `test_result`」，失败也只会落成一条 `ERROR`，
++不会抛给编排层。`CaseOutcome.status` 可直接用于更新进度。你只需要管遍历、并发/重试、进度与收尾。
++`ResultRecorder` 是 `test_result` 的唯一写入口，不要在编排层直接 save。
++
+ 收尾只调一个方法：
+ 
+ ```java
+@@ -121,7 +131,7 @@ String toMermaid(long suiteId);
+ 
+ | 命令 | 结果 |
+ |---|---|
+-| `mvn -o -B -f backend/pom.xml test` | 48 tests, 0 failures |
++| `mvn -o -B -f backend/pom.xml test` | 65 tests, 0 failures |
+ | `cd frontend && npm run build` | 43 modules，built |
+ | `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12） |
+ 
+diff --git a/docs/tasks/m3.md b/docs/tasks/m3.md
+index e9e3bd5..07b9798 100644
+--- a/docs/tasks/m3.md
++++ b/docs/tasks/m3.md
+@@ -50,6 +50,10 @@ public interface RunOrchestrator {
+ 状态机：`PENDING → RUNNING → SUCCESS / FAILED / CANCELLED`。
+ 非法流转抛 `IllegalRunTransitionException`。
+ 
++**单条执行已经交付**：`CaseRunner.run(run, suite, queryCase, engine)` 负责组装、执行、列对齐、比较与落库，
++返回 `CaseOutcome`。你的编排循环只需遍历实现项、调它、按返回值更新进度；不要自己执行查询或直接写 `test_result`。
++`ExecutorRegistry` 若与 `CaseRunner` 内部按 `EngineType` 找执行器的逻辑重复，可以保留一个，不要两套并存。
++
+ ## 5. 必须处理的 5 个问题
+ 
+ | # | 问题 | 期望 |

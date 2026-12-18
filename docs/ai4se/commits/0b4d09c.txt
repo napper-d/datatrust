@@ -1,0 +1,400 @@
+commit 0b4d09c6149e6b7702cc1c961340a9c08c8ab708
+Author:     Scilana <yipengli699@gmail.com>
+AuthorDate: Thu Dec 17 19:03:08 2026 +0800
+Commit:     Scilana <yipengli699@gmail.com>
+CommitDate: Thu Dec 17 19:03:08 2026 +0800
+
+    feat(neo4j): run read-only Cypher and normalize graph cells
+---
+ .../datatrust/executor/neo4j/GraphNormalizer.java  |  66 ++++++++++++++
+ .../executor/neo4j/Neo4jQueryExecutor.java         | 101 +++++++++++++++++++++
+ .../executor/neo4j/Neo4jSchemaIntrospector.java    |  67 ++++++++++++++
+ .../com/example/datatrust/executor/neo4j/README.md |  40 +-------
+ .../executor/neo4j/GraphNormalizerTest.java        |  19 ++++
+ .../executor/neo4j/Neo4jQueryExecutorTest.java     |  54 +++++++++++
+ 6 files changed, 312 insertions(+), 35 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/executor/neo4j/GraphNormalizer.java b/backend/src/main/java/com/example/datatrust/executor/neo4j/GraphNormalizer.java
+new file mode 100644
+index 0000000..7a4d2bd
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/executor/neo4j/GraphNormalizer.java
+@@ -0,0 +1,66 @@
++package com.example.datatrust.executor.neo4j;
++
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.databind.SerializationFeature;
++import java.time.temporal.TemporalAccessor;
++import java.time.temporal.TemporalAmount;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Map;
++import java.util.TreeMap;
++import org.neo4j.driver.types.Node;
++import org.neo4j.driver.types.Path;
++import org.neo4j.driver.types.Point;
++import org.neo4j.driver.types.Relationship;
++
++/** Convert structured cells to canonical compact JSON, preserving list and path order. */
++final class GraphNormalizer {
++    private static final ObjectMapper JSON = new ObjectMapper()
++            .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
++
++    private GraphNormalizer() {}
++
++    static Object cell(Object raw) {
++        Object value = normalize(raw);
++        if (!(value instanceof Map || value instanceof List)) return value;
++        try {
++            return JSON.writeValueAsString(value);
++        } catch (JsonProcessingException ex) {
++            throw new IllegalArgumentException("Cannot serialize graph value", ex);
++        }
++    }
++
++    private static Object normalize(Object value) {
++        if (value instanceof Node node) {
++            var labels = new ArrayList<String>();
++            node.labels().forEach(labels::add);
++            labels.sort(String::compareTo);
++            return Map.of("labels", labels, "properties", normalize(node.asMap()));
++        }
++        if (value instanceof Relationship edge) {
++            return Map.of("type", edge.type(), "properties", normalize(edge.asMap()));
++        }
++        if (value instanceof Path path) {
++            var steps = new ArrayList<>();
++            steps.add(normalize(path.start()));
++            for (var step : path) {
++                boolean forward = step.start().elementId().equals(step.relationship().startNodeElementId());
++                steps.add(Map.of("forward", forward, "relationship", normalize(step.relationship())));
++                steps.add(normalize(step.end()));
++            }
++            return steps;
++        }
++        if (value instanceof Map<?, ?> map) {
++            Map<String, Object> sorted = new TreeMap<>();
++            map.forEach((key, item) -> sorted.put(key.toString(), normalize(item)));
++            return sorted;
++        }
++        if (value instanceof List<?> list) return list.stream().map(GraphNormalizer::normalize).toList();
++        if (value instanceof TemporalAccessor || value instanceof TemporalAmount || value instanceof Point) {
++            return value.toString();
++        }
++        if (value instanceof byte[] bytes) return java.util.Base64.getEncoder().encodeToString(bytes);
++        return value;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutor.java b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutor.java
+new file mode 100644
+index 0000000..f7a3e3a
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutor.java
+@@ -0,0 +1,101 @@
++package com.example.datatrust.executor.neo4j;
++
++import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.QueryExecutionException;
++import com.example.datatrust.executor.spi.QueryExecutor;
++import com.example.datatrust.executor.spi.QueryLanguage;
++import com.example.datatrust.executor.spi.QueryRequest;
++import com.example.datatrust.executor.spi.QueryResult;
++import java.time.Duration;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++import org.neo4j.driver.AccessMode;
++import org.neo4j.driver.Driver;
++import org.neo4j.driver.SessionConfig;
++import org.neo4j.driver.TransactionConfig;
++import org.neo4j.driver.exceptions.AuthenticationException;
++import org.neo4j.driver.exceptions.Neo4jException;
++import org.neo4j.driver.exceptions.ServiceUnavailableException;
++import org.neo4j.driver.summary.QueryType;
++import org.springframework.stereotype.Component;
++
++@Component
++public class Neo4jQueryExecutor implements QueryExecutor {
++    private final Driver driver;
++    private final ExecutorProperties defaults;
++
++    public Neo4jQueryExecutor(Driver driver, ExecutorProperties defaults) {
++        this.driver = driver;
++        this.defaults = defaults;
++    }
++
++    @Override
++    public EngineType engineType() {
++        return EngineType.NEO4J;
++    }
++
++    @Override
++    public QueryResult execute(QueryRequest request) {
++        if (request.engine() != engineType() || request.language() != QueryLanguage.CYPHER) {
++            throw new QueryExecutionException(request.caseId(), engineType(), "Expected Neo4j Cypher", null);
++        }
++        int limit = request.maxRows() > 0 ? request.maxRows() : defaults.maxRows();
++        int timeout = request.timeoutMs() > 0 ? request.timeoutMs() : defaults.defaultTimeoutMs();
++        var sessionConfig = SessionConfig.builder().withDefaultAccessMode(AccessMode.READ)
++                .withFetchSize(Math.min(limit, 1000)).build();
++        var config = TransactionConfig.builder().withTimeout(Duration.ofMillis(timeout)).build();
++        long start = System.nanoTime();
++        // Use the database parser instead of scanning for keywords in strings/comments.
++        // Never commit a query transaction, including on truncation and exceptions.
++        try (var session = driver.session(sessionConfig); var tx = session.beginTransaction(config)) {
++            var params = parameters(request);
++            var plan = tx.run("EXPLAIN\n" + request.body(), params).consume();
++            if (plan.queryType() != QueryType.READ_ONLY) {
++                throw new IllegalArgumentException("Only read-only Cypher is allowed");
++            }
++            var result = tx.run(request.body(), params);
++            var columns = result.keys();
++            var rows = new ArrayList<List<Object>>();
++            while (rows.size() < limit && result.hasNext()) {
++                var row = result.next();
++                rows.add(row.values().stream().map(v -> GraphNormalizer.cell(v.asObject())).toList());
++            }
++            boolean truncated = result.hasNext();
++            tx.rollback();
++            return new QueryResult(columns, rows, (System.nanoTime() - start) / 1_000_000, truncated);
++        } catch (RuntimeException ex) {
++            throw failure(request.caseId(), ex);
++        }
++    }
++
++    private static Map<String, Object> parameters(QueryRequest request) {
++        var params = new HashMap<>(request.parameters());
++        // Optional filters in movie-dw are omitted in YAML, while Cypher requires a bound null.
++        switch (request.caseId()) {
++            case "B06", "B07" -> {
++                params.putIfAbsent("person_id", null);
++                params.putIfAbsent("person_name", null);
++            }
++            case "B08", "B09", "S03" -> params.putIfAbsent("genre_id", null);
++            case "S01" -> {
++                params.putIfAbsent("entity_id", null);
++                params.putIfAbsent("tconst", null);
++            }
++            default -> { }
++        }
++        return params;
++    }
++
++    static QueryExecutionException failure(String caseId, RuntimeException ex) {
++        String code = switch (ex) {
++            case AuthenticationException ignored -> "NEO4J_AUTH";
++            case ServiceUnavailableException ignored -> "NEO4J_CONNECTION";
++            case Neo4jException driverError -> driverError.code();
++            default -> "NEO4J_QUERY";
++        };
++        return new QueryExecutionException(caseId, EngineType.NEO4J, code + ": " + ex.getMessage(), ex);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jSchemaIntrospector.java b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jSchemaIntrospector.java
+new file mode 100644
+index 0000000..273a432
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jSchemaIntrospector.java
+@@ -0,0 +1,67 @@
++package com.example.datatrust.executor.neo4j;
++
++import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.spi.ColumnSchema;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.SchemaIntrospector;
++import com.example.datatrust.executor.spi.TableSchema;
++import java.time.Duration;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.TreeMap;
++import org.neo4j.driver.Driver;
++import org.neo4j.driver.SessionConfig;
++import org.neo4j.driver.TransactionConfig;
++import org.neo4j.driver.Value;
++import org.springframework.stereotype.Component;
++
++@Component
++public class Neo4jSchemaIntrospector implements SchemaIntrospector {
++    private final Driver driver;
++    private final ExecutorProperties defaults;
++
++    public Neo4jSchemaIntrospector(Driver driver, ExecutorProperties defaults) {
++        this.driver = driver;
++        this.defaults = defaults;
++    }
++
++    @Override
++    public EngineType engineType() {
++        return EngineType.NEO4J;
++    }
++
++    @Override
++    public List<TableSchema> introspect() {
++        var timeout = Duration.ofMillis(defaults.defaultTimeoutMs());
++        try (var session = driver.session(SessionConfig.defaultConfig())) {
++            return session.executeRead(tx -> {
++                var columns = new TreeMap<String, List<ColumnSchema>>();
++                var result = tx.run("""
++                        CALL db.schema.nodeTypeProperties()
++                        YIELD nodeLabels, propertyName, propertyTypes, mandatory
++                        UNWIND nodeLabels AS label
++                        RETURN 'node:' + label AS name, propertyName, propertyTypes, mandatory
++                        UNION
++                        CALL db.schema.relTypeProperties()
++                        YIELD relType, propertyName, propertyTypes, mandatory
++                        RETURN 'rel:' + replace(substring(relType, 1), '`', '') AS name,
++                               propertyName, propertyTypes, mandatory
++                        """);
++                while (result.hasNext()) {
++                    var row = result.next();
++                    var fields = columns.computeIfAbsent(row.get("name").asString(), ignored -> new ArrayList<>());
++                    if (!row.get("propertyName").isNull()) {
++                        var types = row.get("propertyTypes").asList(Value::asString).stream().sorted().toList();
++                        fields.add(new ColumnSchema(row.get("propertyName").asString(),
++                                String.join("|", types), !row.get("mandatory").asBoolean(false)));
++                    }
++                }
++                return columns.entrySet().stream().map(entry -> new TableSchema(entry.getKey(),
++                        entry.getValue().stream().sorted(java.util.Comparator.comparing(ColumnSchema::name)).toList(),
++                        List.of())).toList();
++            }, TransactionConfig.builder().withTimeout(timeout).build());
++        } catch (RuntimeException ex) {
++            throw Neo4jQueryExecutor.failure("schema", ex);
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/neo4j/README.md b/backend/src/main/java/com/example/datatrust/executor/neo4j/README.md
+index fa197ec..052ca66 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/neo4j/README.md
++++ b/backend/src/main/java/com/example/datatrust/executor/neo4j/README.md
+@@ -1,37 +1,7 @@
+-# executor/neo4j — Neo4j 适配
++# Neo4j 执行器 · M4
+ 
+-> Owner：**M4**
++- Neo4jQueryExecutor 实现 QueryExecutor，处理参数绑定、只读计划检查、事务超时、行数限制与错误包装。
++- GraphNormalizer 将图对象和嵌套值序列化为稳定的表格单元格，保留数据库列序与行序。
++- Neo4jSchemaIntrospector 将节点和关系属性映射为 TableSchema。
+ 
+-## 职责
+-
+-- Neo4j Driver（Bolt）、只读会话、超时、最大行数。
+-- 实现 **12 条查询**：B01、B02、B05–B09、B11、B10、S01–S03。
+-- 图结果归一化：节点、关系、路径 → 表格（列顺序稳定）。
+-- 结构自省：标签、关系类型、属性键。
+-- Testcontainers Neo4j 集成测试。
+-
+-## 关键点
+-
+-- 图查询结果中的 `List` / `Map` 需要稳定序列化，否则哈希不稳定。
+-- S01 的 `genres` / `directors` / `cast` 输出紧凑 JSON 字符串，顺序必须与 golden 一致。
+-- B09 的配对固定 `person1_id < person2_id`，排除自配对。
+-- 只读：禁止 `CREATE` / `MERGE` / `DELETE` / `SET`。
+-
+-## 第一周
+-
+-- D1：Testcontainers + Cypher executor。
+-- D2：图结果归一化 + B01/B02/B09。
+-- D3–D4：S01 + UI 骨架 + 差异页原型。
+-- D5：与 M1 联调 + `docs/engine-neo4j.md` 初稿。
+-
+-## DoD
+-
+-- 12 条查询与 golden 一致。
+-- 图结果归一化有单元测试。
+-- 集成测试在 CI 可跑。
+-- 血缘查询可被 `lineage` 复用。
+-
+-## 相关
+-
+-- [契约](../../../../../../../../../docs/contracts.md)
+-- [lineage](../../lineage/README.md)
++配置、图模型、限制和测试命令见[引擎说明](../../../../../../../../../docs/engine-neo4j.md)。标准答案和结果由 CasePlanner 与 CaseRunner 对接，执行器不写验收表。
+diff --git a/backend/src/test/java/com/example/datatrust/executor/neo4j/GraphNormalizerTest.java b/backend/src/test/java/com/example/datatrust/executor/neo4j/GraphNormalizerTest.java
+new file mode 100644
+index 0000000..307b1e3
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/executor/neo4j/GraphNormalizerTest.java
+@@ -0,0 +1,19 @@
++package com.example.datatrust.executor.neo4j;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import java.util.Arrays;
++import java.util.List;
++import java.util.Map;
++import org.junit.jupiter.api.Test;
++
++class GraphNormalizerTest {
++    @Test
++    void keepsNullsNumericTypesAndOrderedCompactJson() {
++        assertThat(GraphNormalizer.cell(null)).isNull();
++        assertThat(GraphNormalizer.cell(1L)).isEqualTo(1L);
++        assertThat(GraphNormalizer.cell(List.of("剧情", "冒险", "科幻"))).isEqualTo("[\"剧情\",\"冒险\",\"科幻\"]");
++        assertThat(GraphNormalizer.cell(Map.of("b", List.of(), "a", Arrays.asList(null, "A"))))
++                .isEqualTo("{\"a\":[null,\"A\"],\"b\":[]}");
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutorTest.java b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutorTest.java
+new file mode 100644
+index 0000000..1cfc64f
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutorTest.java
+@@ -0,0 +1,54 @@
++package com.example.datatrust.executor.neo4j;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.verifyNoInteractions;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.QueryExecutionException;
++import com.example.datatrust.executor.spi.QueryLanguage;
++import com.example.datatrust.executor.spi.QueryRequest;
++import java.time.Duration;
++import java.util.Map;
++import org.junit.jupiter.api.Test;
++import org.mockito.ArgumentCaptor;
++import org.neo4j.driver.AccessMode;
++import org.neo4j.driver.Driver;
++import org.neo4j.driver.Session;
++import org.neo4j.driver.SessionConfig;
++import org.neo4j.driver.TransactionConfig;
++import org.neo4j.driver.exceptions.ServiceUnavailableException;
++
++class Neo4jQueryExecutorTest {
++    private final Driver driver = mock(Driver.class);
++    private final Neo4jQueryExecutor executor = new Neo4jQueryExecutor(driver, new ExecutorProperties(0, 0));
++
++    @Test
++    void passesReadModeAndTimeoutToDriverAndClosesSessionOnFailure() {
++        Session session = mock(Session.class);
++        when(driver.session(any(SessionConfig.class))).thenReturn(session);
++        when(session.beginTransaction(any(TransactionConfig.class))).thenThrow(new ServiceUnavailableException("offline"));
++        var request = new QueryRequest("B01", EngineType.NEO4J, QueryLanguage.CYPHER, "RETURN 1", Map.of(), 2345, 1);
++        assertThatThrownBy(() -> executor.execute(request)).isInstanceOf(QueryExecutionException.class)
++                .hasMessageContaining("B01").hasMessageContaining("NEO4J_CONNECTION").hasCauseInstanceOf(ServiceUnavailableException.class);
++        var mode = ArgumentCaptor.forClass(SessionConfig.class);
++        var config = ArgumentCaptor.forClass(TransactionConfig.class);
++        verify(driver).session(mode.capture());
++        verify(session).beginTransaction(config.capture());
++        verify(session).close();
++        assertThat(mode.getValue().defaultAccessMode()).isEqualTo(AccessMode.READ);
++        assertThat(config.getValue().timeout()).isEqualTo(Duration.ofMillis(2345));
++    }
++
++    @Test
++    void rejectsWrongLanguageBeforeOpeningSession() {
++        var request = new QueryRequest("X", EngineType.NEO4J, QueryLanguage.SQL, "SELECT 1", Map.of(), 0, 0);
++        assertThatThrownBy(() -> executor.execute(request)).isInstanceOf(QueryExecutionException.class);
++        verifyNoInteractions(driver);
++    }
++}

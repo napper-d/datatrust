@@ -1,0 +1,5179 @@
+commit ecab12b3d23ce6a7dd7830361a8cf79bc32bf0a3
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Thu Dec 10 16:29:22 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Thu Dec 10 16:29:22 2026 +0800
+
+    feat(pack): import real bench golden, align suite with 17 contracts, add kickoff
+    
+    - convert 19 golden files from ETL bench via scripts/import_golden.py (no re-recording)
+    - regenerate B01 fixtures from golden with shuffled row order
+    - suite.yaml: real params/output per contract, 35 implementations
+    - runbook: sample.sqlite source, sha256, table counts, PG import ownership
+    - docs: kickoff.md, roadmap status, contracts v1.0 golden schema
+---
+ docs/README.md                                     |   1 +
+ docs/contracts.md                                  |  25 +-
+ docs/kickoff.md                                    | 115 ++++
+ docs/roadmap.md                                    |  51 +-
+ docs/runbook.md                                    |  43 +-
+ packs/movie-dw/README.md                           |  61 +-
+ packs/movie-dw/fixtures/README.md                  |  15 +-
+ packs/movie-dw/fixtures/queryresult/B01-hive.json  | 492 +++++++++++++-
+ packs/movie-dw/fixtures/queryresult/B01-neo4j.json | 492 +++++++++++++-
+ .../fixtures/queryresult/B01-postgres.json         | 492 +++++++++++++-
+ packs/movie-dw/golden/B01.json                     | 503 +++++++++++++-
+ packs/movie-dw/golden/B02.json                     |  94 +++
+ packs/movie-dw/golden/B03.json                     |  66 ++
+ packs/movie-dw/golden/B03.quarter.json             |  35 +
+ packs/movie-dw/golden/B04.json                     |  46 ++
+ packs/movie-dw/golden/B05.json                     |  78 +++
+ packs/movie-dw/golden/B06.json                     |  25 +
+ packs/movie-dw/golden/B07.json                     |  33 +
+ packs/movie-dw/golden/B08.json                     | 144 ++++
+ packs/movie-dw/golden/B09.json                     | 163 +++++
+ packs/movie-dw/golden/B10.json                     | 162 +++++
+ packs/movie-dw/golden/B11.json                     | 162 +++++
+ packs/movie-dw/golden/B12.json                     | 723 +++++++++++++++++++++
+ packs/movie-dw/golden/B13.json                     |  51 ++
+ packs/movie-dw/golden/B14.json                     |  35 +
+ packs/movie-dw/golden/B14.series.json              |  36 +
+ packs/movie-dw/golden/README.md                    |  55 +-
+ packs/movie-dw/golden/S01.json                     |  38 ++
+ packs/movie-dw/golden/S02.json                     | 183 ++++++
+ packs/movie-dw/golden/S03.json                     | 163 +++++
+ packs/movie-dw/suite.yaml                          |  41 +-
+ scripts/import_golden.py                           |  76 +++
+ 32 files changed, 4583 insertions(+), 116 deletions(-)
+
+diff --git a/docs/README.md b/docs/README.md
+index bfaf857..a53a113 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -20,6 +20,7 @@
+ | [architecture.md](architecture.md) | 分层、模块、运行时序、非目标 | M1 |
+ | [roles.md](roles.md) | 分工、所有权、查询分配、排期、检查点 | M1 |
+ | [roadmap.md](roadmap.md) | 三个深度块、目录发布前置清单、未决问题 | M1 |
++| [kickoff.md](kickoff.md) | 开工说明：现状、首次运行、分支、各自第一件事、节奏 | M1 |
+ | [tasks/](tasks/) | M2/M3/M4 任务卡（目标、接口、验收、DoD） | 全员 |
+ | [contracts.md](contracts.md) | SPI、YAML schema、API、错误模型、冻结流程 | M1 |
+ | [workflow.md](workflow.md) | 分支、PR、会议、DoD、提交规范 | M1 |
+diff --git a/docs/contracts.md b/docs/contracts.md
+index da8f6d5..e4fcb82 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -85,6 +85,9 @@ suite:
+       tier: core
+       severity: HIGH
+       owners: [M2, M3, M4]
++      params: { year_from: 1900, year_to: 2030 }
++      output: [year, entity_count]
++      golden: golden/B01.json
+       implementations:
+         - { engine: postgres, language: SQL, file: queries/postgres/B01.sql }
+         - { engine: hive, language: SQL, file: queries/hive/B01.sql }
+@@ -96,8 +99,11 @@ suite:
+ | `tier` | `core` / `coverage` / `showcase` |
+ | `severity` | `CRITICAL` / `HIGH` / `MEDIUM` / `LOW` |
+ | `tolerance` | 浮点相对/绝对容差，默认 `1e-6` |
++| `params` | 查询参数；必须与 golden 的 `params` 一致 |
++| `output` | 输出列顺序；必须与 golden 的 `columns` 一致 |
+ | `file` | 相对 pack 根目录的路径 |
+ | `golden` | 相对 pack 根目录的 golden 文件；缺失时运行标记 `SKIPPED` |
++| `goldenVariants` | 同一用例的备选 golden，例如 `B03` 的 `quarter` |
+ | `implementations` | 为空表示尚未实现，运行时 `SKIPPED` |
+ 
+ **为什么用文件引用而不是内联正文**：避免 YAML 膨胀、减少合并冲突、让每个引擎 owner 独立改自己的文件。
+@@ -335,15 +341,22 @@ public record ImpactResult(
+ ```json
+ {
+   "caseId": "B01",
+-  "goldenVersion": "v3",
+-  "recordedAt": "2026-12-08T10:00:00Z",
+-  "columns": ["year", "movie_count"],
+-  "rows": [[1990, 120], [1991, 98]]
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": { "year_from": 1900, "year_to": 2030 },
++  "columns": ["year", "entity_count"],
++  "rowCount": 120,
++  "rows": [[1900, 1], [1903, 1]]
+ }
+ ```
+ 
+-- `rows` 允许乱序；比较层负责多重集。
+-- `goldenVersion` 变化必须在运行记录里留痕。
++- `rows` 是数组，顺序与 `columns` 一致；行序允许乱序，比较层负责多重集。
++- `params` 必须与 `suite.yaml` 同用例的参数一致；改参数必须换 golden。
++- `variant` 只在同一用例有多个 golden 时出现（`B03.quarter`、`B14.series`）。
++- `goldenVersion` 变化必须在运行记录里留痕（`test_result.golden_version`）。
++- 来源固定为 ETL bench，由 `scripts/import_golden.py` 转换；不手改数值。
+ 
+ ### 9.5 Issue 状态机（M2 定义，M1 实现）
+ 
+diff --git a/docs/kickoff.md b/docs/kickoff.md
+new file mode 100644
+index 0000000..6184ab3
+--- /dev/null
++++ b/docs/kickoff.md
+@@ -0,0 +1,115 @@
++# 开工说明（W1 目录发布）
++
++> 发布：2026-12-10 ｜ tag：`w1-kickoff` ｜ 负责人：M1
++> 收件人：M2、M3、M4
++> 目的：让三个人**不看历史聊天记录**也能独立开工。
++
++## 1. 现在有什么
++
++| 产出 | 位置 | 状态 |
++|---|---|---|
++| 仓库 + 首提交 + tag | `datatrust/`，`git tag w1-kickoff` | ✅ |
++| 元数据迁移 V1 + V2 | `backend/src/main/resources/db/migration/` | ✅ |
++| 12 张表实体 + Repository | `backend/src/main/java/.../{catalog,suite,assertion,issue,gate,lineage,observation,report}/` | ✅ |
++| 三个深度块端口 | `compare/ComparisonEngine.java`、`suite/RunOrchestrator.java`、`lineage/LineageService.java` | ✅ 冻结 |
++| 契约 v1.0 | [`contracts.md`](contracts.md) | ✅ 冻结 |
++| 17 条契约 / 35 个实现 | `packs/movie-dw/suite.yaml` | ✅ |
++| 真实 golden（19 个） | `packs/movie-dw/golden/` | ✅ 来自 ETL bench |
++| B01 三引擎回放 | `packs/movie-dw/fixtures/queryresult/` | ✅ |
++| 测试替身 | `backend/src/test/java/.../testsupport/FakeQueryExecutor.java` | ✅ |
++| 任务卡 | [`tasks/m2.md`](tasks/m2.md)、[`tasks/m3.md`](tasks/m3.md)、[`tasks/m4.md`](tasks/m4.md) | ✅ |
++| 运行手册 | [`runbook.md`](runbook.md) | ✅ |
++| CI | `.github/workflows/ci.yml` | ✅ 本地等价命令通过 |
++
++## 2. 第一次跑起来（30 分钟）
++
++```bash
++git clone <repo> && cd datatrust
++docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq
++
++# 后端（默认内嵌 broker，可省略环境变量）
++mvn -f backend/pom.xml spring-boot:run
++
++# 前端（另开终端）
++cd frontend && npm install && npm run dev
++```
++
++验收：
++
++```bash
++mvn -B -f backend/pom.xml test          # 期望：BUILD SUCCESS，1 个上下文测试通过
++cd frontend && npm ci && npm run build   # 期望：built in ...
++curl http://localhost:8080/actuator/health
++```
++
++目标库 `movie_dw` 当前是**空库**，数据导入归 M2（见 [`runbook.md`](runbook.md) §2.1）。
++没有数据也能开发：比较引擎用 golden + fixture，编排用 `FakeQueryExecutor`。
++
++## 3. 分支与提交
++
++```text
++main                     保护分支，始终可构建
++├─ feat/m2-compare       PostgreSQL、比较引擎
++├─ feat/m3-orchestration Hive/fixture、JMS 编排、Docker/CI
++└─ feat/m4-lineage       Neo4j、血缘与影响分析
++```
++
++- 从 `main` 拉分支；每个 PR < 400 行；合并前 rebase。
++- Conventional Commits，例如 `feat(compare): treat -0.0 as 0.0`。
++- 契约文件（`docs/contracts.md`、`suite.yaml`、端口接口）改动必须先发消息，不能直接改。
++
++## 4. 各自的第一件事
++
++### M2
++
++1. 读 [`tasks/m2.md`](tasks/m2.md) 与 `ComparisonEngine`。
++2. 先写比较引擎单测（NULL、`-0.0`、浮点容差、行序、重复行），再写实现。
++3. 用 `golden/B01.json` + 三个 fixture 跑通“三引擎结果一致”。
++4. 再做 `movie_dw` 导入脚本与 B01/B02 的 PG 查询。
++
++**第一周交付**：`ComparisonEngine` 实现 + 25 个单测绿 + B01 在 PG 上返回 120 行。
++
++### M3
++
++1. 读 [`tasks/m3.md`](tasks/m3.md) 与 `RunOrchestrator`。
++2. 先用 `FakeQueryExecutor` 把状态机跑通：`PENDING → RUNNING → SUCCESS/FAILED/CANCELLED`。
++3. 补幂等、部分失败、取消、死信、进度五个场景的测试。
++4. 再做 `FixtureQueryExecutor` 与 Hive 查询文件。
++
++**第一周交付**：编排能在 Fake 上跑完一次 17 条用例的运行，进度单调递增，取消 5 秒内生效。
++
++### M4
++
++1. 读 [`tasks/m4.md`](tasks/m4.md) 与 `LineageService`。
++2. 先定图模型：`CONTRACT / IMPL / RUN / DIFF / FINDING / GATE / TABLE` 七类节点。
++3. 用内存图实现 `coverage()` 与 `impact()`，再换 Neo4j。
++4. 覆盖矩阵先覆盖 B01/B02/B05/B09，再扩到全部。
++
++**第一周交付**：`coverage(suiteId)` 返回 17×3 矩阵；`impact("contract:B05")` 能列出下游差异与发现；`toMermaid()` 可渲染。
++
++## 5. 节奏
++
++| 时间 | 事项 | 产出 |
++|---|---|---|
++| 每周一、四 21:00 | 站会（15 分钟） | 昨天 / 今天 / 阻塞 |
++| 每周三、六 | 集成 | `main` 可构建，CI 绿 |
++| W2 末 | 全量联调 | 17 条用例、35 个实现可跑 |
++| W3 中 | 彩排 | 6 页无 mock，报告可导出 |
++| 2026-12-30 | 答辩 | 20 分钟英文 + Q&A |
++
++## 6. 需要确认的事
++
++| # | 事项 | 当前默认 | 需要谁确认 |
++|---|---|---|---|
++| 1 | 35 个实现（B03/B04 也做 PG） | 35 | 全员 |
++| 2 | 问题状态机 6 态 | OPEN/TRIAGED/FIXING/VERIFIED/CLOSED/ACCEPTED | M1 + M2 |
++| 3 | Gate WARN 只用于已接受豁免 | 是 | 全员 |
++| 4 | Hive 只做 fixture 回放，不现场启动 | 是 | M3 |
++| 5 | 每周投入时长 | 待填 | 各自 |
++
++## 7. 遇到问题时
++
++- 契约不清楚：先看 [`contracts.md`](contracts.md)，再在群里问 M1。
++- 引擎差异：找对应 owner（PG→M2、Hive→M3、Neo4j→M4）。
++- 构建/CI：先跑本文第 2 节命令，仍失败贴完整日志。
++- 不要私自改 golden 或 `suite.yaml` 的参数来“让测试通过”。
+diff --git a/docs/roadmap.md b/docs/roadmap.md
+index 1ea4c14..f433e5e 100644
+--- a/docs/roadmap.md
++++ b/docs/roadmap.md
+@@ -205,36 +205,39 @@ M1 前置（第 6 节）
+ 
+ ## 6. 发布目录前必须完成（M1 前置，不列入路线图）
+ 
+-| # | 事项 | 产出 | 阻塞谁 | 预估 |
+-|---|---|---|---|---:|
+-| 1 | Git 初始化 + 首提交 + tag `w1-kickoff` | 仓库 | 全员 | 0.5h |
+-| 2 | `V2__acceptance_model.sql` | 契约版本/构建号/证据分层/断言表/流转表/报告表 | M2/M3/M4 | 0.5d |
+-| 3 | 12 张表的实体 + Repository | `catalog/`、`suite/` | M3/M4 | 1.0d |
+-| 4 | 三个端口接口落成 Java 文件 | `compare/ComparisonEngine.java`、`suite/RunOrchestrator.java`、`lineage/LineageService.java` | M2/M3/M4 | 0.5d |
+-| 5 | `contracts.md` v1.0 冻结 | 接口、DTO、golden schema、状态机、血缘 kind | 全员 | 0.5d |
+-| 6 | `suite.yaml` 填满 35 条 implementations | 配置 | M2/M3/M4 | 0.5d |
+-| 7 | `golden/B01.json` + `fixtures/queryresult/*.json` | 样例数据 | M2 | 0.5d |
+-| 8 | `FakeQueryExecutor` | 测试替身 | M3 | 0.5d |
+-| 9 | 任务卡 `docs/tasks/m2.md`、`m3.md`、`m4.md` | 文档 | 全员 | 0.5d |
+-| 10 | CI 绿：`mvn test` + `npm run build` | `.github/workflows/ci.yml` | 全员 | 0.5d |
+-| 11 | 环境说明 + `movie_dw` 种子数据 | `runbook.md`、`docker/` | 全员 | 0.5d |
+-| 12 | 开工说明：分支、站会、验收命令 | 一条消息 | 全员 | 0.5h |
+-
+-> 合计约 **5 人日**。建议 12-12 前完成，12-13 正式并行。
++> 2026-12-10 更新：1–10、12 已完成；11 的数据源与校验已落文档，PG 导入脚本归 M2。
++
++| # | 事项 | 产出 | 阻塞谁 | 状态 |
++|---|---|---|---|---|
++| 1 | Git 初始化 + 首提交 + tag `w1-kickoff` | 仓库 | 全员 | ✅ |
++| 2 | `V2__acceptance_model.sql` | 契约版本/构建号/证据分层/断言表/流转表/报告表 | M2/M3/M4 | ✅ |
++| 3 | 12 张表的实体 + Repository | `catalog/`、`suite/` 等 | M3/M4 | ✅ |
++| 4 | 三个端口接口落成 Java 文件 | `ComparisonEngine`、`RunOrchestrator`、`LineageService` | M2/M3/M4 | ✅ |
++| 5 | `contracts.md` v1.0 冻结 | 接口、DTO、golden schema、状态机、血缘 kind | 全员 | ✅ |
++| 6 | `suite.yaml` 填满 35 条 implementations | 配置 | M2/M3/M4 | ✅ |
++| 7 | 19 个 golden + B01 三引擎 fixture | 真实 bench 数据 | M2 | ✅ |
++| 8 | `FakeQueryExecutor` | 测试替身 | M3 | ✅ |
++| 9 | 任务卡 `docs/tasks/m2.md`、`m3.md`、`m4.md` | 文档 | 全员 | ✅ |
++| 10 | CI 绿：`mvn test` + `npm run build` | `.github/workflows/ci.yml` | 全员 | ✅ 本地通过 |
++| 11 | 环境说明 + `movie_dw` 种子数据 | `runbook.md`、`docker/` | 全员 | 🚧 数据源已说明，导入脚本归 M2 |
++| 12 | 开工说明：分支、站会、验收命令 | [`kickoff.md`](kickoff.md) | 全员 | ✅ |
++
++> 剩余唯一硬依赖：M2 的 `sample.sqlite → movie_dw` 导入脚本。它不影响 M3/M4 用 fixture 开工。
+ 
+ ## 7. 未决问题
+ 
+-| # | 问题 | 影响 | 建议 |
+-|---|---|---|---|
+-| 1 | 35 还是 33 个实现 | 查询分配与工作量 | 取 35（B03/B04 也做 PG），M2 = 13 条 |
+-| 2 | 问题状态机几态 | DB 与前端不一致 | 6 态：OPEN / TRIAGED / FIXING / VERIFIED / CLOSED / ACCEPTED |
+-| 3 | Gate 的 WARN 语义 | 100% 口径下是否允许 | 只允许“已接受豁免”用 WARN |
+-| 4 | golden 来源 | 是否重新录制 | 从 ETL bench 结果导入，不重录 |
+-| 5 | Hive 现场还是 fixture | 演示承诺 | 现场只承诺 PG + Neo4j，Hive 用 fixture |
+-| 6 | 组员认领与每周投入 | 能否按期 | 发布目录前必须确认 |
++| # | 问题 | 影响 | 当前默认 | 状态 |
++|---|---|---|---|---|
++| 1 | 35 还是 33 个实现 | 查询分配与工作量 | 35（B03/B04 也做 PG） | 已按 35 落档，待组员确认 |
++| 2 | 问题状态机几态 | DB 与前端不一致 | 6 态 + `WONTFIX` 兼容位 | 已按 6 态落 V2，前端待改 |
++| 3 | Gate 的 WARN 语义 | 100% 口径下是否允许 | 只允许“已接受豁免”用 WARN | 已落 `gate.yaml` |
++| 4 | golden 来源 | 是否重新录制 | 从 ETL bench 导入 | ✅ 19 个已导入 |
++| 5 | Hive 现场还是 fixture | 演示承诺 | 现场只承诺 PG + Neo4j，Hive 用 fixture | 待 M3 确认 |
++| 6 | 组员认领与每周投入 | 能否按期 | 待认领 | 待确认 |
+ 
+ ## 8. 相关
+ 
++- [kickoff.md](kickoff.md) — 开工说明（发给组员的那一条）
+ - [roles.md](roles.md) — 分工权威版
+ - [contracts.md](contracts.md) — 接口与 DTO
+ - [tasks/](tasks/) — 三份任务卡
+diff --git a/docs/runbook.md b/docs/runbook.md
+index b697ec6..ad9df48 100644
+--- a/docs/runbook.md
++++ b/docs/runbook.md
+@@ -35,18 +35,45 @@ npm run dev
+ 
+ ### 2.1 目标库数据（movie_dw）
+ 
+-`movie_dw` 的数据**不在本仓库**，由 ETL 项目导入或 M2 提供导出脚本。仓库内只提供：
++`movie_dw` 的数据**不在本仓库**。仓库只保留契约、golden 与回放数据。
+ 
+-- 表/字段说明：`packs/movie-dw/README.md`
+-- 查询契约：`packs/movie-dw/suite.yaml`
+-- 比较引擎样例：`packs/movie-dw/golden/B01.json`（标注 `source: sample`）
+-- 回放数据：`packs/movie-dw/fixtures/queryresult/`
++#### 数据源
+ 
+-没有目标库数据时：
++| 数据 | 大小 | 位置 | 用途 |
++|---|---|---|---|
++| 交付包 `电影数据集.sqlite` | 2.29 GiB | 组员云盘（见 ETL 项目 `data/DOWNLOAD.md`） | 全量基线 |
++| 抽样库 `sample.sqlite` | 104 MiB | ETL 项目 `data/sample.sqlite` | golden 与本地开发 |
+ 
+-- 单元测试用 `FakeQueryExecutor` 与 fixture，不依赖数据库；
++抽样库校验（2026-12-10）：
++
++```text
++sha256=4dcd2c245bab1fa2bfdf2ec40ce48a521dea364d7caa5d19d2f24a5d25c07f19
++bytes=109494272
++entity: 5000        entity_genre: 13825    entity_person: 53970
++entity_product: 9628  genre_dim: 27        metadata: 9
++person: 34817       person_alias: 36809    product: 10228
++product_genre: 25612  review: 63740
++```
++
++> 不要提交 `sample.sqlite`；它已在 `.gitignore` 中按 `*.sqlite` 忽略。
++> 需要重建时用 ETL 项目的 `python scripts/make_sample.py`，不要手改抽样库。
++
++#### 导入 PostgreSQL（M2 负责）
++
++当前 `docker/initdb/01-databases.sql` 只创建空库 `movie_dw`，**没有表和数据**。
++M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可重复的导入脚本，
++把 `sample.sqlite` 的 11 张表装载进 `movie_dw`，并保证：
++
++- 导入后行数与上表一致；
++- 重复执行不产生重复数据（先 `TRUNCATE` 或幂等 upsert）；
++- 导入脚本与查询实现分开，golden 不因导入方式改变。
++
++#### 没有目标库数据时
++
++- 单元测试用 `FakeQueryExecutor` 与 `fixtures/queryresult/`，不依赖数据库；
+ - 集成测试用 Testcontainers，自带空库，只验证 schema 与 SQL 语法；
+-- 真实 golden 必须从 ETL bench 结果导入，不能用样例冒充。
++- 比较引擎的单测直接用 `golden/` + fixture，不需要真实引擎；
++- 真实 golden 必须来自 ETL bench，不能用样例冒充。
+ 
+ ## 3. 地址
+ 
+diff --git a/packs/movie-dw/README.md b/packs/movie-dw/README.md
+index 9581eb1..2b258dd 100644
+--- a/packs/movie-dw/README.md
++++ b/packs/movie-dw/README.md
+@@ -1,48 +1,51 @@
+ # packs/movie-dw — 电影数据集包
+ 
+-> Owner：**M1**（`suite.yaml`、`gate.yaml`）；**M2**（`rules.yaml`、PG 查询）；**M3**（Hive 查询、fixture）；**M4**（Neo4j 查询）。
++> Owner：**M1**（`suite.yaml`、`gate.yaml`、golden 导入）；**M2**（`rules.yaml`、PG 查询）；**M3**（Hive 查询、fixture）；**M4**（Neo4j 查询）。
++> 数据集：`movie_dw`，版本 `20261202`；golden 基于 `20261202-sample` 抽样库。
+ 
+ ## 目录
+ 
+ ```text
+ packs/movie-dw/
+-├─ suite.yaml            套件与 17 条用例
+-├─ rules.yaml            数据质量规则（24 项的子集 + 导入说明）
+-├─ gate.yaml             Gate 策略
++├─ suite.yaml              17 条契约 / 35 个引擎实现
++├─ rules.yaml              数据质量规则（24 项断言的子集 + 导入说明）
++├─ gate.yaml               Gate 策略（100% 口径）
+ ├─ engines/
+-│  ├─ postgres.yaml      M2
+-│  ├─ hive.yaml          M3
+-│  └─ neo4j.yaml         M4
++│  ├─ postgres.yaml        M2
++│  ├─ hive.yaml            M3
++│  └─ neo4j.yaml           M4
+ ├─ queries/
+-│  ├─ postgres/          M2：B01.sql ...
+-│  ├─ hive/              M3：B01.sql ...
+-│  └─ neo4j/             M4：B01.cypher ...
+-└─ fixtures/
+-   └─ hive/              M3：回放结果
++│  ├─ postgres/            M2：B01–B09、B11–B14
++│  ├─ hive/                M3：B01–B09、B11
++│  └─ neo4j/               M4：B01、B02、B05–B11、S01–S03
++├─ golden/                 19 个 golden（17 条契约 + B03/B14 变体）
++└─ fixtures/queryresult/   回放数据（当前 B01 三引擎）
+ ```
+ 
++## 契约与实现
++
++- **17 条契约**：B01–B14（业务）、S01–S03（展示）。
++- **35 个实现**：同一契约在不同引擎上的查询实现；分配见 [`../../docs/roles.md`](../../docs/roles.md) §5。
++- `suite.yaml` 只引用文件，不内联 SQL/Cypher；查询正文在 `queries/{engine}/`。
++- 参数、输出列、排序与 golden 的对应关系以 `suite.yaml` 为准。
++
+ ## 约定
+ 
+-1. **套件只引用文件**，不内联 SQL/Cypher，避免 YAML 膨胀和合并冲突。
+-2. 文件命名：`<CASE_ID>.sql` / `<CASE_ID>.cypher`，大小写与 `queries.yaml` 一致。
+-3. 参数：SQL 用命名参数 `:param`；Cypher 用 `$param`。
+-4. 每个文件顶部用注释写明：用例、owner、golden、已知限制。
+-5. 不在 pack 中放凭据；密码用环境变量。
++1. 文件命名：`<CASE_ID>.sql` / `<CASE_ID>.cypher`，与 `suite.yaml` 一致。
++2. 参数：SQL 用命名参数 `:param`；Cypher 用 `$param`。
++3. 每个查询文件顶部注释写明：用例、owner、golden、已知限制。
++4. 不在 pack 中放凭据；密码用环境变量。
++5. golden 不手改；更新走 `scripts/import_golden.py` 重新导入。
+ 
+-## 状态
++## 数据来源
+ 
+-| 部分 | 状态 |
+-|---|---|
+-| `suite.yaml` 17 条用例 | ✅ 已声明 |
+-| `engines/*.yaml` | ✅ 示例配置 |
+-| `rules.yaml` | 🚧 8 条示例，M2 补齐 24 项 |
+-| `queries/postgres` | ⬜ M2 第一周 |
+-| `queries/hive` | ⬜ M3 第一周 |
+-| `queries/neo4j` | ⬜ M4 第一周 |
+-| `fixtures/hive` | ⬜ M3 第一周 |
++- 原始交付包：2.29 GiB SQLite，不在仓库内。
++- 抽样库：`sample.sqlite`（约 104 MiB），由 ETL 项目 `scripts/make_sample.py` 生成。
++- 获取方式与校验：[`../../docs/runbook.md`](../../docs/runbook.md) §2.1。
++- 上游查询目录（只读参考）：ETL 项目 `bench/catalog/queries.yaml`。
+ 
+ ## 相关
+ 
+ - [契约](../../docs/contracts.md)
+-- [查询分配](../../docs/roles.md#6-查询实现分配)
+-- [上游 bench](D:/000folder/000lessons/数据存储与管理/final/bench/catalog/queries.yaml)
++- [查询分配](../../docs/roles.md#5-查询实现分配)
++- [路线图](../../docs/roadmap.md)
+diff --git a/packs/movie-dw/fixtures/README.md b/packs/movie-dw/fixtures/README.md
+index 1225675..aff94dc 100644
+--- a/packs/movie-dw/fixtures/README.md
++++ b/packs/movie-dw/fixtures/README.md
+@@ -18,18 +18,25 @@ fixtures/
+ {
+   "caseId": "B01",
+   "engine": "postgres",
+-  "columns": ["year", "movie_count"],
+-  "rows": [[1990, 120], [1991, 98]],
++  "columns": ["year", "entity_count"],
++  "rows": [[1900, 1], [1903, 1]],
+   "elapsedMs": 12,
+   "truncated": false
+ }
+ ```
+ 
+ - 文件名：`{caseId}-{engine}.json`。
+-- `rows` 允许乱序，用于验证比较层的行序无关。
+-- 这些是**样例数据**，不是真实 bench 结果；真实回放由 M3 从目标库录制。
++- `rows` 故意乱序，用于验证比较层的行序无关（多重集）。
++- 三个引擎的 `B01` 行集**完全相同**，只是顺序不同；比较结果应为 PASS。
++- 当前只有 B01 样例；M3 按需为其余用例录制/生成 fixture。
+ 
+ ## 用法
+ 
+ - `FakeQueryExecutor`：测试里按 caseId 返回预置 `QueryResult`。
+ - `FixtureQueryExecutor`（M3 实现）：从本目录读 JSON 并返回 `QueryResult`。
++
++## 与 golden 的关系
++
++- fixture 是“被测引擎返回了什么”，golden 是“标准答案应该是什么”。
++- 生成方式：以 `golden/B01.json` 为基准，固定随机种子打乱行序；不修改数值。
++- 真实回放由 M3 从目标库执行后录制，数值必须来自实际查询，不能手写。
+diff --git a/packs/movie-dw/fixtures/queryresult/B01-hive.json b/packs/movie-dw/fixtures/queryresult/B01-hive.json
+index 88c8034..68c1ee6 100644
+--- a/packs/movie-dw/fixtures/queryresult/B01-hive.json
++++ b/packs/movie-dw/fixtures/queryresult/B01-hive.json
+@@ -1,14 +1,492 @@
+ {
+   "caseId": "B01",
+-  "engine": "hive",
+-  "columns": ["year", "movie_count"],
++  "columns": [
++    "year",
++    "entity_count"
++  ],
+   "rows": [
+-    [1994, 156],
+-    [1992, 143],
+-    [1990, 120],
+-    [1991, 98],
+-    [1993, 87]
++    [
++      1976,
++      50
++    ],
++    [
++      2021,
++      8
++    ],
++    [
++      1943,
++      43
++    ],
++    [
++      1994,
++      51
++    ],
++    [
++      1912,
++      5
++    ],
++    [
++      1960,
++      45
++    ],
++    [
++      1970,
++      47
++    ],
++    [
++      1984,
++      52
++    ],
++    [
++      2028,
++      1
++    ],
++    [
++      1900,
++      1
++    ],
++    [
++      1903,
++      1
++    ],
++    [
++      1966,
++      43
++    ],
++    [
++      1967,
++      47
++    ],
++    [
++      1996,
++      60
++    ],
++    [
++      1949,
++      47
++    ],
++    [
++      1925,
++      38
++    ],
++    [
++      1952,
++      43
++    ],
++    [
++      1923,
++      20
++    ],
++    [
++      1934,
++      43
++    ],
++    [
++      2016,
++      16
++    ],
++    [
++      1986,
++      58
++    ],
++    [
++      1988,
++      55
++    ],
++    [
++      1931,
++      41
++    ],
++    [
++      2015,
++      30
++    ],
++    [
++      1957,
++      42
++    ],
++    [
++      1951,
++      44
++    ],
++    [
++      1990,
++      61
++    ],
++    [
++      2007,
++      77
++    ],
++    [
++      2019,
++      19
++    ],
++    [
++      1944,
++      42
++    ],
++    [
++      2009,
++      83
++    ],
++    [
++      1911,
++      6
++    ],
++    [
++      1968,
++      45
++    ],
++    [
++      1954,
++      44
++    ],
++    [
++      2023,
++      19
++    ],
++    [
++      1961,
++      41
++    ],
++    [
++      1919,
++      17
++    ],
++    [
++      1974,
++      45
++    ],
++    [
++      1941,
++      41
++    ],
++    [
++      1975,
++      46
++    ],
++    [
++      2022,
++      10
++    ],
++    [
++      1947,
++      43
++    ],
++    [
++      1987,
++      49
++    ],
++    [
++      1993,
++      54
++    ],
++    [
++      1930,
++      41
++    ],
++    [
++      1940,
++      44
++    ],
++    [
++      1942,
++      45
++    ],
++    [
++      1965,
++      44
++    ],
++    [
++      1945,
++      44
++    ],
++    [
++      2025,
++      9
++    ],
++    [
++      2012,
++      49
++    ],
++    [
++      1971,
++      50
++    ],
++    [
++      1953,
++      45
++    ],
++    [
++      2008,
++      87
++    ],
++    [
++      1995,
++      68
++    ],
++    [
++      1985,
++      49
++    ],
++    [
++      2027,
++      1
++    ],
++    [
++      2004,
++      80
++    ],
++    [
++      1969,
++      48
++    ],
++    [
++      2000,
++      64
++    ],
++    [
++      1938,
++      45
++    ],
++    [
++      1929,
++      41
++    ],
++    [
++      1958,
++      46
++    ],
++    [
++      2006,
++      96
++    ],
++    [
++      1972,
++      48
++    ],
++    [
++      1935,
++      45
++    ],
++    [
++      1998,
++      68
++    ],
++    [
++      2010,
++      78
++    ],
++    [
++      2020,
++      16
++    ],
++    [
++      1956,
++      47
++    ],
++    [
++      1933,
++      43
++    ],
++    [
++      1922,
++      24
++    ],
++    [
++      1932,
++      42
++    ],
++    [
++      1991,
++      52
++    ],
++    [
++      1948,
++      42
++    ],
++    [
++      1997,
++      62
++    ],
++    [
++      2003,
++      67
++    ],
++    [
++      1978,
++      45
++    ],
++    [
++      1927,
++      41
++    ],
++    [
++      2011,
++      76
++    ],
++    [
++      1946,
++      42
++    ],
++    [
++      1926,
++      29
++    ],
++    [
++      1980,
++      51
++    ],
++    [
++      1914,
++      7
++    ],
++    [
++      2002,
++      71
++    ],
++    [
++      2024,
++      12
++    ],
++    [
++      2026,
++      5
++    ],
++    [
++      1999,
++      70
++    ],
++    [
++      1982,
++      46
++    ],
++    [
++      2005,
++      72
++    ],
++    [
++      2018,
++      21
++    ],
++    [
++      2001,
++      77
++    ],
++    [
++      1989,
++      51
++    ],
++    [
++      1937,
++      44
++    ],
++    [
++      1924,
++      29
++    ],
++    [
++      1981,
++      47
++    ],
++    [
++      2017,
++      21
++    ],
++    [
++      1963,
++      47
++    ],
++    [
++      1979,
++      44
++    ],
++    [
++      2013,
++      33
++    ],
++    [
++      1939,
++      45
++    ],
++    [
++      1917,
++      8
++    ],
++    [
++      1962,
++      46
++    ],
++    [
++      1964,
++      46
++    ],
++    [
++      1920,
++      25
++    ],
++    [
++      1913,
++      7
++    ],
++    [
++      1936,
++      46
++    ],
++    [
++      1973,
++      46
++    ],
++    [
++      1916,
++      12
++    ],
++    [
++      1983,
++      49
++    ],
++    [
++      1955,
++      44
++    ],
++    [
++      1921,
++      19
++    ],
++    [
++      1977,
++      49
++    ],
++    [
++      2014,
++      22
++    ],
++    [
++      1918,
++      14
++    ],
++    [
++      1915,
++      5
++    ],
++    [
++      1992,
++      56
++    ],
++    [
++      1959,
++      43
++    ],
++    [
++      1928,
++      41
++    ],
++    [
++      1950,
++      42
++    ]
+   ],
++  "engine": "hive",
+   "elapsedMs": 48,
+   "truncated": false
+ }
+diff --git a/packs/movie-dw/fixtures/queryresult/B01-neo4j.json b/packs/movie-dw/fixtures/queryresult/B01-neo4j.json
+index b9fdccb..bd7a348 100644
+--- a/packs/movie-dw/fixtures/queryresult/B01-neo4j.json
++++ b/packs/movie-dw/fixtures/queryresult/B01-neo4j.json
+@@ -1,14 +1,492 @@
+ {
+   "caseId": "B01",
+-  "engine": "neo4j",
+-  "columns": ["year", "movie_count"],
++  "columns": [
++    "year",
++    "entity_count"
++  ],
+   "rows": [
+-    [1991, 98],
+-    [1993, 87],
+-    [1994, 156],
+-    [1990, 120],
+-    [1992, 143]
++    [
++      2006,
++      96
++    ],
++    [
++      1998,
++      68
++    ],
++    [
++      1985,
++      49
++    ],
++    [
++      1999,
++      70
++    ],
++    [
++      1928,
++      41
++    ],
++    [
++      1959,
++      43
++    ],
++    [
++      2001,
++      77
++    ],
++    [
++      1976,
++      50
++    ],
++    [
++      1993,
++      54
++    ],
++    [
++      2014,
++      22
++    ],
++    [
++      1930,
++      41
++    ],
++    [
++      1943,
++      43
++    ],
++    [
++      1974,
++      45
++    ],
++    [
++      1990,
++      61
++    ],
++    [
++      1935,
++      45
++    ],
++    [
++      1970,
++      47
++    ],
++    [
++      1956,
++      47
++    ],
++    [
++      1916,
++      12
++    ],
++    [
++      1951,
++      44
++    ],
++    [
++      1980,
++      51
++    ],
++    [
++      1987,
++      49
++    ],
++    [
++      1939,
++      45
++    ],
++    [
++      1915,
++      5
++    ],
++    [
++      1920,
++      25
++    ],
++    [
++      1948,
++      42
++    ],
++    [
++      1957,
++      42
++    ],
++    [
++      1922,
++      24
++    ],
++    [
++      2020,
++      16
++    ],
++    [
++      1914,
++      7
++    ],
++    [
++      1952,
++      43
++    ],
++    [
++      1929,
++      41
++    ],
++    [
++      2016,
++      16
++    ],
++    [
++      1960,
++      45
++    ],
++    [
++      2023,
++      19
++    ],
++    [
++      1923,
++      20
++    ],
++    [
++      1911,
++      6
++    ],
++    [
++      1950,
++      42
++    ],
++    [
++      1900,
++      1
++    ],
++    [
++      1933,
++      43
++    ],
++    [
++      1967,
++      47
++    ],
++    [
++      1984,
++      52
++    ],
++    [
++      2009,
++      83
++    ],
++    [
++      1913,
++      7
++    ],
++    [
++      1962,
++      46
++    ],
++    [
++      1968,
++      45
++    ],
++    [
++      1982,
++      46
++    ],
++    [
++      1921,
++      19
++    ],
++    [
++      1958,
++      46
++    ],
++    [
++      1961,
++      41
++    ],
++    [
++      1983,
++      49
++    ],
++    [
++      2000,
++      64
++    ],
++    [
++      1940,
++      44
++    ],
++    [
++      1945,
++      44
++    ],
++    [
++      1917,
++      8
++    ],
++    [
++      1973,
++      46
++    ],
++    [
++      1978,
++      45
++    ],
++    [
++      1947,
++      43
++    ],
++    [
++      1969,
++      48
++    ],
++    [
++      2015,
++      30
++    ],
++    [
++      2013,
++      33
++    ],
++    [
++      2008,
++      87
++    ],
++    [
++      1972,
++      48
++    ],
++    [
++      1988,
++      55
++    ],
++    [
++      1975,
++      46
++    ],
++    [
++      1934,
++      43
++    ],
++    [
++      2007,
++      77
++    ],
++    [
++      1931,
++      41
++    ],
++    [
++      2010,
++      78
++    ],
++    [
++      1965,
++      44
++    ],
++    [
++      2018,
++      21
++    ],
++    [
++      1989,
++      51
++    ],
++    [
++      2003,
++      67
++    ],
++    [
++      1997,
++      62
++    ],
++    [
++      1953,
++      45
++    ],
++    [
++      1924,
++      29
++    ],
++    [
++      1949,
++      47
++    ],
++    [
++      1995,
++      68
++    ],
++    [
++      1955,
++      44
++    ],
++    [
++      1963,
++      47
++    ],
++    [
++      1981,
++      47
++    ],
++    [
++      1979,
++      44
++    ],
++    [
++      1971,
++      50
++    ],
++    [
++      2019,
++      19
++    ],
++    [
++      1954,
++      44
++    ],
++    [
++      1941,
++      41
++    ],
++    [
++      1926,
++      29
++    ],
++    [
++      2005,
++      72
++    ],
++    [
++      1966,
++      43
++    ],
++    [
++      2028,
++      1
++    ],
++    [
++      1919,
++      17
++    ],
++    [
++      2022,
++      10
++    ],
++    [
++      1944,
++      42
++    ],
++    [
++      1903,
++      1
++    ],
++    [
++      1986,
++      58
++    ],
++    [
++      2024,
++      12
++    ],
++    [
++      2012,
++      49
++    ],
++    [
++      1964,
++      46
++    ],
++    [
++      1912,
++      5
++    ],
++    [
++      2027,
++      1
++    ],
++    [
++      2004,
++      80
++    ],
++    [
++      1936,
++      46
++    ],
++    [
++      1977,
++      49
++    ],
++    [
++      1918,
++      14
++    ],
++    [
++      1925,
++      38
++    ],
++    [
++      2021,
++      8
++    ],
++    [
++      2002,
++      71
++    ],
++    [
++      1991,
++      52
++    ],
++    [
++      1937,
++      44
++    ],
++    [
++      1927,
++      41
++    ],
++    [
++      1994,
++      51
++    ],
++    [
++      1938,
++      45
++    ],
++    [
++      1992,
++      56
++    ],
++    [
++      1932,
++      42
++    ],
++    [
++      2017,
++      21
++    ],
++    [
++      2011,
++      76
++    ],
++    [
++      2026,
++      5
++    ],
++    [
++      2025,
++      9
++    ],
++    [
++      1996,
++      60
++    ],
++    [
++      1946,
++      42
++    ],
++    [
++      1942,
++      45
++    ]
+   ],
++  "engine": "neo4j",
+   "elapsedMs": 23,
+   "truncated": false
+ }
+diff --git a/packs/movie-dw/fixtures/queryresult/B01-postgres.json b/packs/movie-dw/fixtures/queryresult/B01-postgres.json
+index 4735852..70b5e7e 100644
+--- a/packs/movie-dw/fixtures/queryresult/B01-postgres.json
++++ b/packs/movie-dw/fixtures/queryresult/B01-postgres.json
+@@ -1,14 +1,492 @@
+ {
+   "caseId": "B01",
+-  "engine": "postgres",
+-  "columns": ["year", "movie_count"],
++  "columns": [
++    "year",
++    "entity_count"
++  ],
+   "rows": [
+-    [1990, 120],
+-    [1991, 98],
+-    [1992, 143],
+-    [1993, 87],
+-    [1994, 156]
++    [
++      1966,
++      43
++    ],
++    [
++      2012,
++      49
++    ],
++    [
++      2008,
++      87
++    ],
++    [
++      1912,
++      5
++    ],
++    [
++      2020,
++      16
++    ],
++    [
++      1968,
++      45
++    ],
++    [
++      1982,
++      46
++    ],
++    [
++      1931,
++      41
++    ],
++    [
++      1939,
++      45
++    ],
++    [
++      1934,
++      43
++    ],
++    [
++      1956,
++      47
++    ],
++    [
++      1978,
++      45
++    ],
++    [
++      1932,
++      42
++    ],
++    [
++      1976,
++      50
++    ],
++    [
++      1984,
++      52
++    ],
++    [
++      1925,
++      38
++    ],
++    [
++      1994,
++      51
++    ],
++    [
++      1938,
++      45
++    ],
++    [
++      1911,
++      6
++    ],
++    [
++      1985,
++      49
++    ],
++    [
++      1917,
++      8
++    ],
++    [
++      2016,
++      16
++    ],
++    [
++      1952,
++      43
++    ],
++    [
++      1993,
++      54
++    ],
++    [
++      2007,
++      77
++    ],
++    [
++      1953,
++      45
++    ],
++    [
++      1955,
++      44
++    ],
++    [
++      2024,
++      12
++    ],
++    [
++      1989,
++      51
++    ],
++    [
++      1946,
++      42
++    ],
++    [
++      1919,
++      17
++    ],
++    [
++      1933,
++      43
++    ],
++    [
++      1957,
++      42
++    ],
++    [
++      1959,
++      43
++    ],
++    [
++      2013,
++      33
++    ],
++    [
++      2002,
++      71
++    ],
++    [
++      1922,
++      24
++    ],
++    [
++      1961,
++      41
++    ],
++    [
++      1930,
++      41
++    ],
++    [
++      2021,
++      8
++    ],
++    [
++      1981,
++      47
++    ],
++    [
++      2000,
++      64
++    ],
++    [
++      1944,
++      42
++    ],
++    [
++      1928,
++      41
++    ],
++    [
++      1915,
++      5
++    ],
++    [
++      2011,
++      76
++    ],
++    [
++      2004,
++      80
++    ],
++    [
++      1929,
++      41
++    ],
++    [
++      2027,
++      1
++    ],
++    [
++      2023,
++      19
++    ],
++    [
++      1937,
++      44
++    ],
++    [
++      1943,
++      43
++    ],
++    [
++      1963,
++      47
++    ],
++    [
++      1997,
++      62
++    ],
++    [
++      2003,
++      67
++    ],
++    [
++      1924,
++      29
++    ],
++    [
++      1923,
++      20
++    ],
++    [
++      2018,
++      21
++    ],
++    [
++      1967,
++      47
++    ],
++    [
++      1992,
++      56
++    ],
++    [
++      1913,
++      7
++    ],
++    [
++      1990,
++      61
++    ],
++    [
++      1991,
++      52
++    ],
++    [
++      1950,
++      42
++    ],
++    [
++      1940,
++      44
++    ],
++    [
++      1995,
++      68
++    ],
++    [
++      1972,
++      48
++    ],
++    [
++      1900,
++      1
++    ],
++    [
++      2019,
++      19
++    ],
++    [
++      1920,
++      25
++    ],
++    [
++      1903,
++      1
++    ],
++    [
++      2001,
++      77
++    ],
++    [
++      1916,
++      12
++    ],
++    [
++      2025,
++      9
++    ],
++    [
++      1975,
++      46
++    ],
++    [
++      1965,
++      44
++    ],
++    [
++      2028,
++      1
++    ],
++    [
++      1979,
++      44
++    ],
++    [
++      1935,
++      45
++    ],
++    [
++      1987,
++      49
++    ],
++    [
++      1949,
++      47
++    ],
++    [
++      1964,
++      46
++    ],
++    [
++      2014,
++      22
++    ],
++    [
++      1998,
++      68
++    ],
++    [
++      1980,
++      51
++    ],
++    [
++      1969,
++      48
++    ],
++    [
++      1951,
++      44
++    ],
++    [
++      1996,
++      60
++    ],
++    [
++      1918,
++      14
++    ],
++    [
++      2026,
++      5
++    ],
++    [
++      1948,
++      42
++    ],
++    [
++      1927,
++      41
++    ],
++    [
++      1986,
++      58
++    ],
++    [
++      1999,
++      70
++    ],
++    [
++      1977,
++      49
++    ],
++    [
++      1941,
++      41
++    ],
++    [
++      1988,
++      55
++    ],
++    [
++      1921,
++      19
++    ],
++    [
++      2005,
++      72
++    ],
++    [
++      2010,
++      78
++    ],
++    [
++      1945,
++      44
++    ],
++    [
++      1926,
++      29
++    ],
++    [
++      1973,
++      46
++    ],
++    [
++      1936,
++      46
++    ],
++    [
++      1983,
++      49
++    ],
++    [
++      1954,
++      44
++    ],
++    [
++      1970,
++      47
++    ],
++    [
++      1947,
++      43
++    ],
++    [
++      2015,
++      30
++    ],
++    [
++      2009,
++      83
++    ],
++    [
++      1960,
++      45
++    ],
++    [
++      1971,
++      50
++    ],
++    [
++      1974,
++      45
++    ],
++    [
++      1942,
++      45
++    ],
++    [
++      1914,
++      7
++    ],
++    [
++      1962,
++      46
++    ],
++    [
++      2022,
++      10
++    ],
++    [
++      2006,
++      96
++    ],
++    [
++      1958,
++      46
++    ],
++    [
++      2017,
++      21
++    ]
+   ],
++  "engine": "postgres",
+   "elapsedMs": 12,
+   "truncated": false
+ }
+diff --git a/packs/movie-dw/golden/B01.json b/packs/movie-dw/golden/B01.json
+index 76585ba..0555840 100644
+--- a/packs/movie-dw/golden/B01.json
++++ b/packs/movie-dw/golden/B01.json
+@@ -1,15 +1,498 @@
+ {
+   "caseId": "B01",
+-  "goldenVersion": "v0-sample",
+-  "recordedAt": "2026-12-10T00:00:00Z",
+-  "source": "sample",
+-  "note": "样例占位，仅用于比较引擎开发；真实 golden 待从 ETL bench 结果导入。",
+-  "columns": ["year", "movie_count"],
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "year_from": 1900,
++    "year_to": 2030
++  },
++  "columns": [
++    "year",
++    "entity_count"
++  ],
++  "rowCount": 120,
+   "rows": [
+-    [1990, 120],
+-    [1991, 98],
+-    [1992, 143],
+-    [1993, 87],
+-    [1994, 156]
++    [
++      1900,
++      1
++    ],
++    [
++      1903,
++      1
++    ],
++    [
++      1911,
++      6
++    ],
++    [
++      1912,
++      5
++    ],
++    [
++      1913,
++      7
++    ],
++    [
++      1914,
++      7
++    ],
++    [
++      1915,
++      5
++    ],
++    [
++      1916,
++      12
++    ],
++    [
++      1917,
++      8
++    ],
++    [
++      1918,
++      14
++    ],
++    [
++      1919,
++      17
++    ],
++    [
++      1920,
++      25
++    ],
++    [
++      1921,
++      19
++    ],
++    [
++      1922,
++      24
++    ],
++    [
++      1923,
++      20
++    ],
++    [
++      1924,
++      29
++    ],
++    [
++      1925,
++      38
++    ],
++    [
++      1926,
++      29
++    ],
++    [
++      1927,
++      41
++    ],
++    [
++      1928,
++      41
++    ],
++    [
++      1929,
++      41
++    ],
++    [
++      1930,
++      41
++    ],
++    [
++      1931,
++      41
++    ],
++    [
++      1932,
++      42
++    ],
++    [
++      1933,
++      43
++    ],
++    [
++      1934,
++      43
++    ],
++    [
++      1935,
++      45
++    ],
++    [
++      1936,
++      46
++    ],
++    [
++      1937,
++      44
++    ],
++    [
++      1938,
++      45
++    ],
++    [
++      1939,
++      45
++    ],
++    [
++      1940,
++      44
++    ],
++    [
++      1941,
++      41
++    ],
++    [
++      1942,
++      45
++    ],
++    [
++      1943,
++      43
++    ],
++    [
++      1944,
++      42
++    ],
++    [
++      1945,
++      44
++    ],
++    [
++      1946,
++      42
++    ],
++    [
++      1947,
++      43
++    ],
++    [
++      1948,
++      42
++    ],
++    [
++      1949,
++      47
++    ],
++    [
++      1950,
++      42
++    ],
++    [
++      1951,
++      44
++    ],
++    [
++      1952,
++      43
++    ],
++    [
++      1953,
++      45
++    ],
++    [
++      1954,
++      44
++    ],
++    [
++      1955,
++      44
++    ],
++    [
++      1956,
++      47
++    ],
++    [
++      1957,
++      42
++    ],
++    [
++      1958,
++      46
++    ],
++    [
++      1959,
++      43
++    ],
++    [
++      1960,
++      45
++    ],
++    [
++      1961,
++      41
++    ],
++    [
++      1962,
++      46
++    ],
++    [
++      1963,
++      47
++    ],
++    [
++      1964,
++      46
++    ],
++    [
++      1965,
++      44
++    ],
++    [
++      1966,
++      43
++    ],
++    [
++      1967,
++      47
++    ],
++    [
++      1968,
++      45
++    ],
++    [
++      1969,
++      48
++    ],
++    [
++      1970,
++      47
++    ],
++    [
++      1971,
++      50
++    ],
++    [
++      1972,
++      48
++    ],
++    [
++      1973,
++      46
++    ],
++    [
++      1974,
++      45
++    ],
++    [
++      1975,
++      46
++    ],
++    [
++      1976,
++      50
++    ],
++    [
++      1977,
++      49
++    ],
++    [
++      1978,
++      45
++    ],
++    [
++      1979,
++      44
++    ],
++    [
++      1980,
++      51
++    ],
++    [
++      1981,
++      47
++    ],
++    [
++      1982,
++      46
++    ],
++    [
++      1983,
++      49
++    ],
++    [
++      1984,
++      52
++    ],
++    [
++      1985,
++      49
++    ],
++    [
++      1986,
++      58
++    ],
++    [
++      1987,
++      49
++    ],
++    [
++      1988,
++      55
++    ],
++    [
++      1989,
++      51
++    ],
++    [
++      1990,
++      61
++    ],
++    [
++      1991,
++      52
++    ],
++    [
++      1992,
++      56
++    ],
++    [
++      1993,
++      54
++    ],
++    [
++      1994,
++      51
++    ],
++    [
++      1995,
++      68
++    ],
++    [
++      1996,
++      60
++    ],
++    [
++      1997,
++      62
++    ],
++    [
++      1998,
++      68
++    ],
++    [
++      1999,
++      70
++    ],
++    [
++      2000,
++      64
++    ],
++    [
++      2001,
++      77
++    ],
++    [
++      2002,
++      71
++    ],
++    [
++      2003,
++      67
++    ],
++    [
++      2004,
++      80
++    ],
++    [
++      2005,
++      72
++    ],
++    [
++      2006,
++      96
++    ],
++    [
++      2007,
++      77
++    ],
++    [
++      2008,
++      87
++    ],
++    [
++      2009,
++      83
++    ],
++    [
++      2010,
++      78
++    ],
++    [
++      2011,
++      76
++    ],
++    [
++      2012,
++      49
++    ],
++    [
++      2013,
++      33
++    ],
++    [
++      2014,
++      22
++    ],
++    [
++      2015,
++      30
++    ],
++    [
++      2016,
++      16
++    ],
++    [
++      2017,
++      21
++    ],
++    [
++      2018,
++      21
++    ],
++    [
++      2019,
++      19
++    ],
++    [
++      2020,
++      16
++    ],
++    [
++      2021,
++      8
++    ],
++    [
++      2022,
++      10
++    ],
++    [
++      2023,
++      19
++    ],
++    [
++      2024,
++      12
++    ],
++    [
++      2025,
++      9
++    ],
++    [
++      2026,
++      5
++    ],
++    [
++      2027,
++      1
++    ],
++    [
++      2028,
++      1
++    ]
+   ]
+ }
+diff --git a/packs/movie-dw/golden/B02.json b/packs/movie-dw/golden/B02.json
+new file mode 100644
+index 0000000..da7d662
+--- /dev/null
++++ b/packs/movie-dw/golden/B02.json
+@@ -0,0 +1,94 @@
++{
++  "caseId": "B02",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "year_from": 1900,
++    "year_to": 2030
++  },
++  "columns": [
++    "year",
++    "review_count",
++    "avg_rating"
++  ],
++  "rowCount": 15,
++  "rows": [
++    [
++      1998,
++      34,
++      4.294
++    ],
++    [
++      1999,
++      704,
++      4.313
++    ],
++    [
++      2000,
++      2462,
++      4.24
++    ],
++    [
++      2001,
++      2184,
++      4.123
++    ],
++    [
++      2002,
++      2516,
++      4.195
++    ],
++    [
++      2003,
++      2392,
++      4.066
++    ],
++    [
++      2004,
++      3239,
++      4.092
++    ],
++    [
++      2005,
++      4319,
++      3.979
++    ],
++    [
++      2006,
++      4142,
++      3.984
++    ],
++    [
++      2007,
++      6022,
++      4.086
++    ],
++    [
++      2008,
++      5263,
++      4.128
++    ],
++    [
++      2009,
++      5378,
++      3.987
++    ],
++    [
++      2010,
++      5169,
++      4.049
++    ],
++    [
++      2011,
++      6173,
++      4.004
++    ],
++    [
++      2012,
++      6848,
++      3.973
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B03.json b/packs/movie-dw/golden/B03.json
+new file mode 100644
+index 0000000..2a36a6c
+--- /dev/null
++++ b/packs/movie-dw/golden/B03.json
+@@ -0,0 +1,66 @@
++{
++  "caseId": "B03",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "year": 2010,
++    "granularity": "month"
++  },
++  "columns": [
++    "period",
++    "review_count"
++  ],
++  "rowCount": 12,
++  "rows": [
++    [
++      "2010-01",
++      449
++    ],
++    [
++      "2010-02",
++      443
++    ],
++    [
++      "2010-03",
++      422
++    ],
++    [
++      "2010-04",
++      396
++    ],
++    [
++      "2010-05",
++      405
++    ],
++    [
++      "2010-06",
++      389
++    ],
++    [
++      "2010-07",
++      429
++    ],
++    [
++      "2010-08",
++      397
++    ],
++    [
++      "2010-09",
++      470
++    ],
++    [
++      "2010-10",
++      451
++    ],
++    [
++      "2010-11",
++      474
++    ],
++    [
++      "2010-12",
++      444
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B03.quarter.json b/packs/movie-dw/golden/B03.quarter.json
+new file mode 100644
+index 0000000..99b2afd
+--- /dev/null
++++ b/packs/movie-dw/golden/B03.quarter.json
+@@ -0,0 +1,35 @@
++{
++  "caseId": "B03",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "year": 2010,
++    "granularity": "quarter"
++  },
++  "columns": [
++    "period",
++    "review_count"
++  ],
++  "rowCount": 4,
++  "rows": [
++    [
++      "2010-Q1",
++      1314
++    ],
++    [
++      "2010-Q2",
++      1190
++    ],
++    [
++      "2010-Q3",
++      1296
++    ],
++    [
++      "2010-Q4",
++      1369
++    ]
++  ],
++  "variant": "quarter"
++}
+diff --git a/packs/movie-dw/golden/B04.json b/packs/movie-dw/golden/B04.json
+new file mode 100644
+index 0000000..3a16d7d
+--- /dev/null
++++ b/packs/movie-dw/golden/B04.json
+@@ -0,0 +1,46 @@
++{
++  "caseId": "B04",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "year_from": 1900,
++    "year_to": 2030
++  },
++  "columns": [
++    "weekday",
++    "review_count"
++  ],
++  "rowCount": 7,
++  "rows": [
++    [
++      1,
++      8726
++    ],
++    [
++      2,
++      8447
++    ],
++    [
++      3,
++      8039
++    ],
++    [
++      4,
++      7923
++    ],
++    [
++      5,
++      7707
++    ],
++    [
++      6,
++      7802
++    ],
++    [
++      7,
++      8201
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B05.json b/packs/movie-dw/golden/B05.json
+new file mode 100644
+index 0000000..410eec9
+--- /dev/null
++++ b/packs/movie-dw/golden/B05.json
+@@ -0,0 +1,78 @@
++{
++  "caseId": "B05",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "keyword": "Harry",
++    "limit": 20
++  },
++  "columns": [
++    "entity_id",
++    "display_title",
++    "year",
++    "version_count",
++    "product_count",
++    "review_count"
++  ],
++  "rowCount": 7,
++  "rows": [
++    [
++      "E6300183750",
++      "The Trouble With Harry, Alfred Hitchcock's",
++      1955,
++      4,
++      4,
++      45
++    ],
++    [
++      "E6301511034",
++      "Harry and Tonto",
++      1974,
++      2,
++      2,
++      33
++    ],
++    [
++      "E6302111099",
++      "Strange Affair of Uncle Harry",
++      1945,
++      1,
++      1,
++      1
++    ],
++    [
++      "EB0059GVBIK",
++      "Langdon, Harry Comedy Classics: Boobs In The Woods",
++      1925,
++      1,
++      1,
++      1
++    ],
++    [
++      "EB000ZECQ08",
++      "Harry Potter and the Half-Blood Prince (Single-Disc Full Screen Edition)",
++      2009,
++      9,
++      9,
++      0
++    ],
++    [
++      "EB003VZNAUS",
++      "Who Is Harry Nilsson? (and Why Is Everybody Talking about Him?)",
++      2010,
++      1,
++      1,
++      0
++    ],
++    [
++      "EB004X63S7Y",
++      "Harry In Your Pocket",
++      1973,
++      1,
++      1,
++      0
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B06.json b/packs/movie-dw/golden/B06.json
+new file mode 100644
+index 0000000..8f750cb
+--- /dev/null
++++ b/packs/movie-dw/golden/B06.json
+@@ -0,0 +1,25 @@
++{
++  "caseId": "B06",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "person_id": null,
++    "person_name": "Alfred Hitchcock",
++    "strict": true
++  },
++  "columns": [
++    "person_id",
++    "name",
++    "directed_count"
++  ],
++  "rowCount": 1,
++  "rows": [
++    [
++      "nm0000033",
++      "Alfred Hitchcock",
++      20
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B07.json b/packs/movie-dw/golden/B07.json
+new file mode 100644
+index 0000000..776f0b0
+--- /dev/null
++++ b/packs/movie-dw/golden/B07.json
+@@ -0,0 +1,33 @@
++{
++  "caseId": "B07",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "person_id": null,
++    "person_name": "Charles King",
++    "strict": true
++  },
++  "columns": [
++    "person_id",
++    "name",
++    "acted_count",
++    "lead_count"
++  ],
++  "rowCount": 2,
++  "rows": [
++    [
++      "nm0454559",
++      "Charles King",
++      24,
++      7
++    ],
++    [
++      "nm0454558",
++      "Charles King",
++      3,
++      3
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B08.json b/packs/movie-dw/golden/B08.json
+new file mode 100644
+index 0000000..1272b1e
+--- /dev/null
++++ b/packs/movie-dw/golden/B08.json
+@@ -0,0 +1,144 @@
++{
++  "caseId": "B08",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "genre_id": null,
++    "strict": true
++  },
++  "columns": [
++    "genre_id",
++    "name_zh",
++    "entity_count"
++  ],
++  "rowCount": 25,
++  "rows": [
++    [
++      "G_DRAMA",
++      "剧情",
++      2571
++    ],
++    [
++      "G_COMEDY",
++      "喜剧",
++      1374
++    ],
++    [
++      "G_ACTION_ADVENTURE",
++      "动作冒险",
++      1005
++    ],
++    [
++      "G_ROMANCE",
++      "爱情",
++      859
++    ],
++    [
++      "G_CRIME",
++      "犯罪",
++      654
++    ],
++    [
++      "G_HORROR",
++      "恐怖",
++      492
++    ],
++    [
++      "G_THRILLER",
++      "惊悚",
++      431
++    ],
++    [
++      "G_DOCUMENTARY",
++      "纪录片",
++      398
++    ],
++    [
++      "G_WESTERN",
++      "西部",
++      343
++    ],
++    [
++      "G_FAMILY",
++      "家庭",
++      322
++    ],
++    [
++      "G_MYSTERY",
++      "悬疑",
++      264
++    ],
++    [
++      "G_SCI_FI",
++      "科幻",
++      232
++    ],
++    [
++      "G_FANTASY",
++      "奇幻",
++      223
++    ],
++    [
++      "G_SHORT",
++      "短片",
++      222
++    ],
++    [
++      "G_MUSIC",
++      "音乐",
++      215
++    ],
++    [
++      "G_WAR",
++      "战争",
++      186
++    ],
++    [
++      "G_MUSICAL",
++      "歌舞",
++      183
++    ],
++    [
++      "G_BIOGRAPHY",
++      "传记",
++      177
++    ],
++    [
++      "G_HISTORY",
++      "历史",
++      159
++    ],
++    [
++      "G_ANIMATION",
++      "动画",
++      133
++    ],
++    [
++      "G_FILM_NOIR",
++      "黑色电影",
++      95
++    ],
++    [
++      "G_SPORT",
++      "体育",
++      86
++    ],
++    [
++      "G_ADULT",
++      "成人",
++      16
++    ],
++    [
++      "G_NEWS",
++      "新闻",
++      3
++    ],
++    [
++      "G_REALITY_TV",
++      "真人秀",
++      1
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B09.json b/packs/movie-dw/golden/B09.json
+new file mode 100644
+index 0000000..894284e
+--- /dev/null
++++ b/packs/movie-dw/golden/B09.json
+@@ -0,0 +1,163 @@
++{
++  "caseId": "B09",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "min_collaborations": 2,
++    "top_n": 20,
++    "genre_id": null,
++    "strict": true
++  },
++  "columns": [
++    "person1_id",
++    "person1_name",
++    "person2_id",
++    "person2_name",
++    "collaboration_count"
++  ],
++  "rowCount": 20,
++  "rows": [
++    [
++      "nm0001316",
++      "Oliver Hardy",
++      "nm0491048",
++      "Stan Laurel",
++      17
++    ],
++    [
++      "nm0001678",
++      "Roy Rogers",
++      "nm0371025",
++      "George 'Gabby' Hayes",
++      11
++    ],
++    [
++      "nm0001678",
++      "Roy Rogers",
++      "nm1022326",
++      "Trigger",
++      11
++    ],
++    [
++      "nm0000810",
++      "Gene Autry",
++      "nm0122470",
++      "Smiley Burnette",
++      9
++    ],
++    [
++      "nm0007941",
++      "Bud Abbott",
++      "nm0182579",
++      "Lou Costello",
++      8
++    ],
++    [
++      "nm0001316",
++      "Oliver Hardy",
++      "nm0104585",
++      "Chet Brandenburg",
++      7
++    ],
++    [
++      "nm0002935",
++      "Moe Howard",
++      "nm0004310",
++      "Larry Fine",
++      7
++    ],
++    [
++      "nm0101955",
++      "William Boyd",
++      "nm0167395",
++      "Andy Clyde",
++      7
++    ],
++    [
++      "nm0104585",
++      "Chet Brandenburg",
++      "nm0491048",
++      "Stan Laurel",
++      7
++    ],
++    [
++      "nm0728811",
++      "Tex Ritter",
++      "nm1260566",
++      "White Flash",
++      7
++    ],
++    [
++      "nm0001678",
++      "Roy Rogers",
++      "nm0262661",
++      "Dale Evans",
++      6
++    ],
++    [
++      "nm0181003",
++      "Ray Corrigan",
++      "nm0855579",
++      "Max Terhune",
++      6
++    ],
++    [
++      "nm0262661",
++      "Dale Evans",
++      "nm1022326",
++      "Trigger",
++      6
++    ],
++    [
++      "nm0454559",
++      "Charles King",
++      "nm0728811",
++      "Tex Ritter",
++      6
++    ],
++    [
++      "nm0689444",
++      "'Snub' Pollard",
++      "nm0728811",
++      "Tex Ritter",
++      6
++    ],
++    [
++      "nm0000078",
++      "John Wayne",
++      "nm0000955",
++      "Ward Bond",
++      5
++    ],
++    [
++      "nm0000078",
++      "John Wayne",
++      "nm0280707",
++      "Paul Fix",
++      5
++    ],
++    [
++      "nm0000122",
++      "Charles Chaplin",
++      "nm0074788",
++      "Henry Bergman",
++      5
++    ],
++    [
++      "nm0000568",
++      "Frank Oz",
++      "nm0625456",
++      "Jerry Nelson",
++      5
++    ],
++    [
++      "nm0001196",
++      "Douglas Fairbanks",
++      "nm0828314",
++      "Charles Stevens",
++      5
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B10.json b/packs/movie-dw/golden/B10.json
+new file mode 100644
+index 0000000..4abac5a
+--- /dev/null
++++ b/packs/movie-dw/golden/B10.json
+@@ -0,0 +1,162 @@
++{
++  "caseId": "B10",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "min_collaborations": 2,
++    "top_n": 20,
++    "strict": true
++  },
++  "columns": [
++    "director_id",
++    "director_name",
++    "actor_id",
++    "actor_name",
++    "collaboration_count"
++  ],
++  "rowCount": 20,
++  "rows": [
++    [
++      "nm0000428",
++      "D.W. Griffith",
++      "nm0001273",
++      "Lillian Gish",
++      8
++    ],
++    [
++      "nm0437356",
++      "Joseph Kane",
++      "nm0001678",
++      "Roy Rogers",
++      7
++    ],
++    [
++      "nm0627864",
++      "Sam Newfield",
++      "nm0011389",
++      "Ted Adams",
++      7
++    ],
++    [
++      "nm0000122",
++      "Charles Chaplin",
++      "nm0074788",
++      "Henry Bergman",
++      6
++    ],
++    [
++      "nm0000428",
++      "D.W. Griffith",
++      "nm0115524",
++      "Kate Bruce",
++      6
++    ],
++    [
++      "nm0437356",
++      "Joseph Kane",
++      "nm0371025",
++      "George 'Gabby' Hayes",
++      6
++    ],
++    [
++      "nm0627864",
++      "Sam Newfield",
++      "nm0454559",
++      "Charles King",
++      6
++    ],
++    [
++      "nm0781292",
++      "Edward Sedgwick",
++      "nm0112395",
++      "Edward Brophy",
++      6
++    ],
++    [
++      "nm0936823",
++      "William Witney",
++      "nm0001678",
++      "Roy Rogers",
++      6
++    ],
++    [
++      "nm0936823",
++      "William Witney",
++      "nm1022326",
++      "Trigger",
++      6
++    ],
++    [
++      "nm0000041",
++      "Akira Kurosawa",
++      "nm0001536",
++      "Toshirō Mifune",
++      5
++    ],
++    [
++      "nm0000041",
++      "Akira Kurosawa",
++      "nm0793766",
++      "Takashi Shimura",
++      5
++    ],
++    [
++      "nm0000406",
++      "John Ford",
++      "nm0000078",
++      "John Wayne",
++      5
++    ],
++    [
++      "nm0000428",
++      "D.W. Griffith",
++      "nm0366008",
++      "Robert Harron",
++      5
++    ],
++    [
++      "nm0102908",
++      "Robert N. Bradbury",
++      "nm0245429",
++      "Earl Dwire",
++      5
++    ],
++    [
++      "nm0102908",
++      "Robert N. Bradbury",
++      "nm0371025",
++      "George 'Gabby' Hayes",
++      5
++    ],
++    [
++      "nm0102908",
++      "Robert N. Bradbury",
++      "nm0824496",
++      "Bob Steele",
++      5
++    ],
++    [
++      "nm0347451",
++      "Fred Guiol",
++      "nm0001316",
++      "Oliver Hardy",
++      5
++    ],
++    [
++      "nm0347451",
++      "Fred Guiol",
++      "nm0491048",
++      "Stan Laurel",
++      5
++    ],
++    [
++      "nm0627864",
++      "Sam Newfield",
++      "nm0003706",
++      "Tim McCoy",
++      5
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B11.json b/packs/movie-dw/golden/B11.json
+new file mode 100644
+index 0000000..bfd1bc9
+--- /dev/null
++++ b/packs/movie-dw/golden/B11.json
+@@ -0,0 +1,162 @@
++{
++  "caseId": "B11",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "min_reviews": 5,
++    "min_rating": 4.0,
++    "top_n": 20
++  },
++  "columns": [
++    "entity_id",
++    "display_title",
++    "year",
++    "review_count",
++    "avg_rating"
++  ],
++  "rowCount": 20,
++  "rows": [
++    [
++      "E079289944X",
++      "Madhouse [VHS]",
++      1990,
++      14,
++      5.0
++    ],
++    [
++      "EB000O7863W",
++      "Joe Rogan Live",
++      2006,
++      12,
++      5.0
++    ],
++    [
++      "E6305132429",
++      "Henry Fonda's Clarence Darrow",
++      1974,
++      10,
++      5.0
++    ],
++    [
++      "EB004H0M32M",
++      "The World, The Flesh And The Devil [Remaster]",
++      1959,
++      9,
++      5.0
++    ],
++    [
++      "E630018191X",
++      "Buck Privates [Blu-ray]",
++      1941,
++      8,
++      5.0
++    ],
++    [
++      "EB0002VGS08",
++      "Rice Girl [DVD]",
++      2014,
++      8,
++      5.0
++    ],
++    [
++      "EB000HC2LIU",
++      "A Time To Remember (2003)",
++      2003,
++      8,
++      5.0
++    ],
++    [
++      "E6302004500",
++      "Don Juan (Silent)",
++      1926,
++      7,
++      5.0
++    ],
++    [
++      "EB00004Z4VE",
++      "Destiny",
++      1921,
++      7,
++      5.0
++    ],
++    [
++      "EB001PB5Q8E",
++      "Road of Hope: The Spiritual Journey of Cardinal Nguyen Van Thuan",
++      2009,
++      7,
++      5.0
++    ],
++    [
++      "EB001T4Y1II",
++      "Autistic-Like: Graham's Story",
++      2008,
++      7,
++      5.0
++    ],
++    [
++      "E6302004470",
++      "Cameraman [VHS]",
++      1928,
++      6,
++      5.0
++    ],
++    [
++      "E6302478588",
++      "They Shall Have Music 1939",
++      1939,
++      6,
++      5.0
++    ],
++    [
++      "E6304542593",
++      "Free Energy:the Race to Zero Point [VHS]",
++      1997,
++      6,
++      5.0
++    ],
++    [
++      "EB0000064NB",
++      "Sons of the Desert [VHS]",
++      1933,
++      6,
++      5.0
++    ],
++    [
++      "EB0000AGVOE",
++      "The Man From U.N.C.L.E [Region 2 Import - Non USA Format]",
++      2015,
++      6,
++      5.0
++    ],
++    [
++      "EB004S801XG",
++      "People on Sunday (The Criterion Collection) [Blu-ray]",
++      1930,
++      6,
++      5.0
++    ],
++    [
++      "EB006LQFIWC",
++      "Shooting Robert King",
++      2008,
++      6,
++      5.0
++    ],
++    [
++      "E0767010434",
++      "Testament of Youth",
++      2014,
++      5,
++      5.0
++    ],
++    [
++      "E6303827942",
++      "Apollo 13: To the Edge and Back [VHS]",
++      1994,
++      5,
++      5.0
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B12.json b/packs/movie-dw/golden/B12.json
+new file mode 100644
+index 0000000..86ec3b3
+--- /dev/null
++++ b/packs/movie-dw/golden/B12.json
+@@ -0,0 +1,723 @@
++{
++  "caseId": "B12",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "genre_id": "G_DRAMA",
++    "year_from": 1900,
++    "year_to": 2030
++  },
++  "columns": [
++    "year",
++    "entity_count",
++    "review_count",
++    "avg_rating"
++  ],
++  "rowCount": 117,
++  "rows": [
++    [
++      1911,
++      3,
++      12,
++      3.167
++    ],
++    [
++      1912,
++      4,
++      7,
++      4.429
++    ],
++    [
++      1913,
++      6,
++      14,
++      3.357
++    ],
++    [
++      1914,
++      4,
++      15,
++      4.067
++    ],
++    [
++      1915,
++      3,
++      2,
++      4.0
++    ],
++    [
++      1916,
++      9,
++      12,
++      4.417
++    ],
++    [
++      1917,
++      4,
++      42,
++      4.333
++    ],
++    [
++      1918,
++      8,
++      18,
++      3.944
++    ],
++    [
++      1919,
++      11,
++      71,
++      4.169
++    ],
++    [
++      1920,
++      19,
++      88,
++      4.17
++    ],
++    [
++      1921,
++      14,
++      106,
++      4.0
++    ],
++    [
++      1922,
++      12,
++      31,
++      3.387
++    ],
++    [
++      1923,
++      14,
++      43,
++      4.093
++    ],
++    [
++      1924,
++      14,
++      54,
++      3.907
++    ],
++    [
++      1925,
++      18,
++      49,
++      3.939
++    ],
++    [
++      1926,
++      17,
++      96,
++      4.375
++    ],
++    [
++      1927,
++      28,
++      564,
++      4.199
++    ],
++    [
++      1928,
++      23,
++      213,
++      4.577
++    ],
++    [
++      1929,
++      25,
++      129,
++      4.271
++    ],
++    [
++      1930,
++      28,
++      200,
++      4.26
++    ],
++    [
++      1931,
++      32,
++      196,
++      4.168
++    ],
++    [
++      1932,
++      30,
++      207,
++      4.077
++    ],
++    [
++      1933,
++      29,
++      145,
++      3.897
++    ],
++    [
++      1934,
++      29,
++      119,
++      3.874
++    ],
++    [
++      1935,
++      24,
++      54,
++      3.926
++    ],
++    [
++      1936,
++      32,
++      143,
++      4.091
++    ],
++    [
++      1937,
++      32,
++      253,
++      4.368
++    ],
++    [
++      1938,
++      30,
++      296,
++      4.443
++    ],
++    [
++      1939,
++      27,
++      291,
++      4.595
++    ],
++    [
++      1940,
++      26,
++      125,
++      3.904
++    ],
++    [
++      1941,
++      25,
++      370,
++      4.449
++    ],
++    [
++      1942,
++      28,
++      405,
++      4.333
++    ],
++    [
++      1943,
++      28,
++      319,
++      4.42
++    ],
++    [
++      1944,
++      25,
++      334,
++      4.5
++    ],
++    [
++      1945,
++      30,
++      329,
++      4.283
++    ],
++    [
++      1946,
++      31,
++      138,
++      4.225
++    ],
++    [
++      1947,
++      34,
++      491,
++      4.411
++    ],
++    [
++      1948,
++      29,
++      260,
++      4.335
++    ],
++    [
++      1949,
++      31,
++      263,
++      4.327
++    ],
++    [
++      1950,
++      27,
++      288,
++      4.451
++    ],
++    [
++      1951,
++      25,
++      243,
++      4.272
++    ],
++    [
++      1952,
++      30,
++      516,
++      4.021
++    ],
++    [
++      1953,
++      27,
++      338,
++      4.34
++    ],
++    [
++      1954,
++      27,
++      505,
++      4.23
++    ],
++    [
++      1955,
++      28,
++      389,
++      4.283
++    ],
++    [
++      1956,
++      32,
++      269,
++      4.457
++    ],
++    [
++      1957,
++      26,
++      359,
++      4.248
++    ],
++    [
++      1958,
++      29,
++      267,
++      4.266
++    ],
++    [
++      1959,
++      30,
++      225,
++      3.991
++    ],
++    [
++      1960,
++      28,
++      487,
++      4.542
++    ],
++    [
++      1961,
++      23,
++      273,
++      4.212
++    ],
++    [
++      1962,
++      27,
++      353,
++      4.391
++    ],
++    [
++      1963,
++      27,
++      224,
++      4.219
++    ],
++    [
++      1964,
++      28,
++      428,
++      4.044
++    ],
++    [
++      1965,
++      21,
++      248,
++      4.274
++    ],
++    [
++      1966,
++      22,
++      362,
++      4.323
++    ],
++    [
++      1967,
++      26,
++      115,
++      3.696
++    ],
++    [
++      1968,
++      27,
++      208,
++      4.221
++    ],
++    [
++      1969,
++      28,
++      400,
++      4.103
++    ],
++    [
++      1970,
++      30,
++      283,
++      3.926
++    ],
++    [
++      1971,
++      21,
++      159,
++      4.088
++    ],
++    [
++      1972,
++      23,
++      158,
++      3.665
++    ],
++    [
++      1973,
++      26,
++      122,
++      4.115
++    ],
++    [
++      1974,
++      23,
++      182,
++      4.0
++    ],
++    [
++      1975,
++      27,
++      213,
++      4.23
++    ],
++    [
++      1976,
++      31,
++      163,
++      4.012
++    ],
++    [
++      1977,
++      24,
++      307,
++      4.228
++    ],
++    [
++      1978,
++      24,
++      283,
++      4.014
++    ],
++    [
++      1979,
++      24,
++      130,
++      3.892
++    ],
++    [
++      1980,
++      24,
++      285,
++      3.968
++    ],
++    [
++      1981,
++      21,
++      253,
++      4.217
++    ],
++    [
++      1982,
++      29,
++      465,
++      4.467
++    ],
++    [
++      1983,
++      26,
++      126,
++      4.286
++    ],
++    [
++      1984,
++      19,
++      84,
++      4.333
++    ],
++    [
++      1985,
++      23,
++      138,
++      4.167
++    ],
++    [
++      1986,
++      27,
++      274,
++      4.285
++    ],
++    [
++      1987,
++      26,
++      413,
++      4.036
++    ],
++    [
++      1988,
++      26,
++      205,
++      4.234
++    ],
++    [
++      1989,
++      22,
++      338,
++      4.476
++    ],
++    [
++      1990,
++      22,
++      182,
++      4.115
++    ],
++    [
++      1991,
++      21,
++      142,
++      4.077
++    ],
++    [
++      1992,
++      28,
++      72,
++      3.833
++    ],
++    [
++      1993,
++      24,
++      434,
++      4.007
++    ],
++    [
++      1994,
++      20,
++      147,
++      4.245
++    ],
++    [
++      1995,
++      39,
++      662,
++      4.302
++    ],
++    [
++      1996,
++      27,
++      108,
++      3.639
++    ],
++    [
++      1997,
++      30,
++      719,
++      4.389
++    ],
++    [
++      1998,
++      26,
++      350,
++      4.109
++    ],
++    [
++      1999,
++      33,
++      643,
++      4.247
++    ],
++    [
++      2000,
++      34,
++      268,
++      3.84
++    ],
++    [
++      2001,
++      36,
++      127,
++      3.717
++    ],
++    [
++      2002,
++      33,
++      269,
++      3.877
++    ],
++    [
++      2003,
++      31,
++      909,
++      4.132
++    ],
++    [
++      2004,
++      29,
++      489,
++      3.912
++    ],
++    [
++      2005,
++      24,
++      360,
++      3.539
++    ],
++    [
++      2006,
++      40,
++      1171,
++      3.74
++    ],
++    [
++      2007,
++      26,
++      631,
++      3.941
++    ],
++    [
++      2008,
++      40,
++      748,
++      3.159
++    ],
++    [
++      2009,
++      30,
++      574,
++      4.01
++    ],
++    [
++      2010,
++      33,
++      1110,
++      3.695
++    ],
++    [
++      2011,
++      32,
++      955,
++      3.969
++    ],
++    [
++      2012,
++      11,
++      278,
++      3.662
++    ],
++    [
++      2013,
++      6,
++      3,
++      3.333
++    ],
++    [
++      2014,
++      5,
++      38,
++      4.789
++    ],
++    [
++      2015,
++      3,
++      20,
++      4.35
++    ],
++    [
++      2016,
++      2,
++      1,
++      4.0
++    ],
++    [
++      2017,
++      5,
++      5,
++      2.6
++    ],
++    [
++      2018,
++      3,
++      71,
++      3.915
++    ],
++    [
++      2019,
++      7,
++      87,
++      4.609
++    ],
++    [
++      2020,
++      7,
++      29,
++      4.207
++    ],
++    [
++      2021,
++      3,
++      16,
++      4.375
++    ],
++    [
++      2022,
++      1,
++      1,
++      3.0
++    ],
++    [
++      2023,
++      3,
++      0,
++      null
++    ],
++    [
++      2024,
++      3,
++      0,
++      null
++    ],
++    [
++      2025,
++      1,
++      2,
++      5.0
++    ],
++    [
++      2026,
++      2,
++      5,
++      4.4
++    ],
++    [
++      2027,
++      1,
++      1,
++      4.0
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B13.json b/packs/movie-dw/golden/B13.json
+new file mode 100644
+index 0000000..988901a
+--- /dev/null
++++ b/packs/movie-dw/golden/B13.json
+@@ -0,0 +1,51 @@
++{
++  "caseId": "B13",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {},
++  "columns": [
++    "v8_class",
++    "product_count",
++    "share"
++  ],
++  "rowCount": 7,
++  "rows": [
++    [
++      "movie",
++      9628,
++      0.9413
++    ],
++    [
++      "collection",
++      100,
++      0.0098
++    ],
++    [
++      "concert_or_other",
++      100,
++      0.0098
++    ],
++    [
++      "non_movie",
++      100,
++      0.0098
++    ],
++    [
++      "not_applicable",
++      100,
++      0.0098
++    ],
++    [
++      "series",
++      100,
++      0.0098
++    ],
++    [
++      "uncertain",
++      100,
++      0.0098
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B14.json b/packs/movie-dw/golden/B14.json
+new file mode 100644
+index 0000000..88ad293
+--- /dev/null
++++ b/packs/movie-dw/golden/B14.json
+@@ -0,0 +1,35 @@
++{
++  "caseId": "B14",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "keyword": "Harry Potter"
++  },
++  "columns": [
++    "entity_count",
++    "product_count",
++    "review_count",
++    "first_entity_id",
++    "first_title",
++    "first_year",
++    "first_version_count",
++    "first_product_count",
++    "first_review_count"
++  ],
++  "rowCount": 1,
++  "rows": [
++    [
++      1,
++      9,
++      0,
++      "EB000ZECQ08",
++      "Harry Potter and the Half-Blood Prince (Single-Disc Full Screen Edition)",
++      2009,
++      9,
++      9,
++      0
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/B14.series.json b/packs/movie-dw/golden/B14.series.json
+new file mode 100644
+index 0000000..fe8c29d
+--- /dev/null
++++ b/packs/movie-dw/golden/B14.series.json
+@@ -0,0 +1,36 @@
++{
++  "caseId": "B14",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "keyword": "Rocky"
++  },
++  "columns": [
++    "entity_count",
++    "product_count",
++    "review_count",
++    "first_entity_id",
++    "first_title",
++    "first_year",
++    "first_version_count",
++    "first_product_count",
++    "first_review_count"
++  ],
++  "rowCount": 1,
++  "rows": [
++    [
++      3,
++      3,
++      5,
++      "EB00022LJ4M",
++      "Rocky Jones, Space Ranger - Beyond The Moon (Plus Two Bonus Max Fleischer-Animated Superman Episodes)",
++      1954,
++      1,
++      1,
++      2
++    ]
++  ],
++  "variant": "series"
++}
+diff --git a/packs/movie-dw/golden/README.md b/packs/movie-dw/golden/README.md
+index 812069e..8fb5afd 100644
+--- a/packs/movie-dw/golden/README.md
++++ b/packs/movie-dw/golden/README.md
+@@ -1,27 +1,56 @@
+ # golden — 标准答案
+ 
+-> Owner：M1 ｜ 格式：见 [`../../docs/contracts.md`](../../docs/contracts.md) §9.4
++> Owner：M1 ｜ 格式：见 [`../../../docs/contracts.md`](../../../docs/contracts.md) §9.4
++> 来源：ETL 项目 `bench/catalog/golden`（数据集 `20261202-sample`），由 `scripts/import_golden.py` 转换。
++> **不重新录制、不手改数值。** 需要更新时重跑导入脚本，并升级 `goldenVersion`。
+ 
+-每个用例一个 JSON，命名 `{caseId}.json`。
++## 文件
++
++| 文件 | 用例 | 行数 | 说明 |
++|---|---|---:|---|
++| `B01.json` | 年度电影数 | 120 | 1900–2028 |
++| `B02.json` | 年度评论量与均分 | 15 | |
++| `B03.json` | 月度评论量 | 12 | 默认 `granularity=month` |
++| `B03.quarter.json` | 季度评论量 | 4 | `variant=quarter` |
++| `B04.json` | 周几评论量 | 7 | |
++| `B05.json` | 片名检索与版本数 | 7 | `keyword=Harry` |
++| `B06.json` | 导演作品数 | 1 | `Alfred Hitchcock` |
++| `B07.json` | 演员参演/主演作品数 | 2 | `Charles King`，同名两人 |
++| `B08.json` | 类型电影数 | 25 | |
++| `B09.json` | 演员—演员合作 TopN | 20 | |
++| `B10.json` | 导演—演员合作 TopN | 20 | |
++| `B11.json` | 高分电影 TopN | 20 | |
++| `B12.json` | 类型 + 年代统计 | 117 | `G_DRAMA` |
++| `B13.json` | 非电影数据量 | 7 | |
++| `B14.json` | 哈利波特系列溯源 | 1 | `keyword=Harry Potter` |
++| `B14.series.json` | 系列溯源变体 | 1 | `variant=series`，`keyword=Rocky` |
++| `S01.json` | 实体全景 | 1 | |
++| `S02.json` | 类型内演员组合 | 20 | |
++| `S03.json` | 正面评价占比 | 20 | |
++
++## 格式
+ 
+ ```json
+ {
+   "caseId": "B01",
+-  "goldenVersion": "v3",
+-  "recordedAt": "2026-12-08T10:00:00Z",
+-  "columns": ["year", "movie_count"],
+-  "rows": [[1990, 120], [1991, 98]]
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": { "year_from": 1900, "year_to": 2030 },
++  "columns": ["year", "entity_count"],
++  "rowCount": 120,
++  "rows": [[1900, 1], [1903, 1]]
+ }
+ ```
+ 
+-## 来源
+-
+-- 真实 golden 从 ETL 项目的 bench 结果导入，**不重新录制**。
+-- 当前仓库里的 `B01.json` 是**样例占位**（`"source": "sample"`），只用于让 M2 先开发比较引擎。
+-- 导入真实 golden 后，把 `source` 改为 `etl-bench`，并在 `goldenVersion` 里写清版本。
++- `rows` 是**数组**，顺序与 `columns` 一致；行序不敏感，由比较层做多重集。
++- `params` 必须与 `suite.yaml` 中该用例的参数一致；改参数必须同时换 golden。
++- `variant` 字段只在同一用例有多个 golden 时出现（B03、B14）。
++- `goldenVersion` 记录数据版本；与 `test_result.golden_version` 对齐，便于回答“这条结论基于哪版数据”。
+ 
+ ## 规则
+ 
+-- `rows` 允许乱序；比较层负责多重集。
+-- 列顺序必须与查询的 `SELECT` 一致。
+ - 浮点值保留原始精度，不在 golden 里预先四舍五入。
++- 列顺序必须与查询的 `SELECT` 一致；列名必须与 `output` 一致。
++- golden 与查询实现是两份独立证据：实现改错时不能顺手改 golden。
+diff --git a/packs/movie-dw/golden/S01.json b/packs/movie-dw/golden/S01.json
+new file mode 100644
+index 0000000..e544cdd
+--- /dev/null
++++ b/packs/movie-dw/golden/S01.json
+@@ -0,0 +1,38 @@
++{
++  "caseId": "S01",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "entity_id": "EB000L212HC",
++    "tconst": null
++  },
++  "columns": [
++    "entity_id",
++    "display_title",
++    "year",
++    "runtime_minutes",
++    "imdb_title_type",
++    "genres",
++    "directors",
++    "cast",
++    "review_count",
++    "avg_rating"
++  ],
++  "rowCount": 1,
++  "rows": [
++    [
++      "EB000L212HC",
++      "The Prestige",
++      2006,
++      130.0,
++      "movie",
++      "[\"剧情\",\"悬疑\",\"科幻\"]",
++      "[\"Christopher Nolan\"]",
++      "[\"Christian Bale\",\"Hugh Jackman\",\"Scarlett Johansson\",\"Michael Caine\",\"Piper Perabo\",\"Rebecca Hall\",\"Samantha Mahurin\",\"David Bowie\",\"Andy Serkis\",\"Daniel Davis\"]",
++      497,
++      4.141
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/S02.json b/packs/movie-dw/golden/S02.json
+new file mode 100644
+index 0000000..d7f7126
+--- /dev/null
++++ b/packs/movie-dw/golden/S02.json
+@@ -0,0 +1,183 @@
++{
++  "caseId": "S02",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "genre_id": "G_DRAMA",
++    "top_n": 20,
++    "strict": true
++  },
++  "columns": [
++    "person1_id",
++    "person1_name",
++    "person2_id",
++    "person2_name",
++    "entity_count",
++    "review_count"
++  ],
++  "rowCount": 20,
++  "rows": [
++    [
++      "nm0000288",
++      "Christian Bale",
++      "nm0000309",
++      "David Bowie",
++      1,
++      497
++    ],
++    [
++      "nm0000288",
++      "Christian Bale",
++      "nm0000323",
++      "Michael Caine",
++      1,
++      497
++    ],
++    [
++      "nm0000288",
++      "Christian Bale",
++      "nm0005305",
++      "Piper Perabo",
++      1,
++      497
++    ],
++    [
++      "nm0000288",
++      "Christian Bale",
++      "nm0204425",
++      "Daniel Davis",
++      1,
++      497
++    ],
++    [
++      "nm0000288",
++      "Christian Bale",
++      "nm0356017",
++      "Rebecca Hall",
++      1,
++      497
++    ],
++    [
++      "nm0000288",
++      "Christian Bale",
++      "nm0413168",
++      "Hugh Jackman",
++      1,
++      497
++    ],
++    [
++      "nm0000288",
++      "Christian Bale",
++      "nm0424060",
++      "Scarlett Johansson",
++      1,
++      497
++    ],
++    [
++      "nm0000288",
++      "Christian Bale",
++      "nm0785227",
++      "Andy Serkis",
++      1,
++      497
++    ],
++    [
++      "nm0000288",
++      "Christian Bale",
++      "nm2195817",
++      "Samantha Mahurin",
++      1,
++      497
++    ],
++    [
++      "nm0000309",
++      "David Bowie",
++      "nm0000323",
++      "Michael Caine",
++      1,
++      497
++    ],
++    [
++      "nm0000309",
++      "David Bowie",
++      "nm0005305",
++      "Piper Perabo",
++      1,
++      497
++    ],
++    [
++      "nm0000309",
++      "David Bowie",
++      "nm0204425",
++      "Daniel Davis",
++      1,
++      497
++    ],
++    [
++      "nm0000309",
++      "David Bowie",
++      "nm0356017",
++      "Rebecca Hall",
++      1,
++      497
++    ],
++    [
++      "nm0000309",
++      "David Bowie",
++      "nm0413168",
++      "Hugh Jackman",
++      1,
++      497
++    ],
++    [
++      "nm0000309",
++      "David Bowie",
++      "nm0424060",
++      "Scarlett Johansson",
++      1,
++      497
++    ],
++    [
++      "nm0000309",
++      "David Bowie",
++      "nm0785227",
++      "Andy Serkis",
++      1,
++      497
++    ],
++    [
++      "nm0000309",
++      "David Bowie",
++      "nm2195817",
++      "Samantha Mahurin",
++      1,
++      497
++    ],
++    [
++      "nm0000323",
++      "Michael Caine",
++      "nm0005305",
++      "Piper Perabo",
++      1,
++      497
++    ],
++    [
++      "nm0000323",
++      "Michael Caine",
++      "nm0204425",
++      "Daniel Davis",
++      1,
++      497
++    ],
++    [
++      "nm0000323",
++      "Michael Caine",
++      "nm0356017",
++      "Rebecca Hall",
++      1,
++      497
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/golden/S03.json b/packs/movie-dw/golden/S03.json
+new file mode 100644
+index 0000000..7a34d70
+--- /dev/null
++++ b/packs/movie-dw/golden/S03.json
+@@ -0,0 +1,163 @@
++{
++  "caseId": "S03",
++  "goldenVersion": "20261202-sample",
++  "recordedAt": "2026-12-02T00:00:00Z",
++  "source": "etl-bench",
++  "sourceDb": "data/sample.sqlite",
++  "params": {
++    "genre_id": null,
++    "year_from": 1900,
++    "year_to": 2030,
++    "top_n": 20
++  },
++  "columns": [
++    "entity_id",
++    "display_title",
++    "review_count",
++    "positive_count",
++    "positive_ratio"
++  ],
++  "rowCount": 20,
++  "rows": [
++    [
++      "EB00004XMV9",
++      "Friendly Persuasion (DVD)",
++      113,
++      113,
++      1.0
++    ],
++    [
++      "E6301976894",
++      "The Russians Are Coming, The Russians Are Coming VHS",
++      85,
++      85,
++      1.0
++    ],
++    [
++      "E6304029284",
++      "The Three Lives of Thomasina",
++      48,
++      48,
++      1.0
++    ],
++    [
++      "EB00067REYM",
++      "Wee Sing Together",
++      42,
++      42,
++      1.0
++    ],
++    [
++      "E6301967682",
++      "Boys Town (DVD)",
++      40,
++      40,
++      1.0
++    ],
++    [
++      "E6304006063",
++      "The Secret of Santa Vittoria [DVD]",
++      36,
++      36,
++      1.0
++    ],
++    [
++      "EB00004CYSL",
++      "It [VHS]",
++      29,
++      29,
++      1.0
++    ],
++    [
++      "E6301978765",
++      "3 Godfathers (DVD) (Commemorative Amaray)",
++      28,
++      28,
++      1.0
++    ],
++    [
++      "E0780620496",
++      "For Roseanna [VHS]",
++      24,
++      24,
++      1.0
++    ],
++    [
++      "E6305131104",
++      "Man With The Movie Camera (Enhanced) (1929)",
++      24,
++      24,
++      1.0
++    ],
++    [
++      "EB00005KHLO",
++      "(Bible) Salesman",
++      24,
++      24,
++      1.0
++    ],
++    [
++      "EB00007CVS4",
++      "Trouble in Paradise (The Criterion Collection) [DVD]",
++      24,
++      24,
++      1.0
++    ],
++    [
++      "EB000FL7CAA",
++      "Veronica Mars - The Complete First Two Seasons",
++      24,
++      24,
++      1.0
++    ],
++    [
++      "EB004D9ADD8",
++      "Bachelor Mother",
++      24,
++      24,
++      1.0
++    ],
++    [
++      "E6304819358",
++      "Hollywood Classics Collectors Edition - College [VHS]",
++      23,
++      23,
++      1.0
++    ],
++    [
++      "EB00005JNGA",
++      "The King of Kings (The Criterion Collection) [DVD]",
++      22,
++      22,
++      1.0
++    ],
++    [
++      "E6302247004",
++      "Man Facing Southeast [VHS]",
++      21,
++      21,
++      1.0
++    ],
++    [
++      "EB00005YRTB",
++      "A Vow To Cherish",
++      20,
++      20,
++      1.0
++    ],
++    [
++      "EB00008Z44E",
++      "The Desperate Hours [DVD]",
++      20,
++      20,
++      1.0
++    ],
++    [
++      "EB000EXDRVM",
++      "Deadwood - The Complete First Two Seasons",
++      19,
++      19,
++      1.0
++    ]
++  ]
++}
+diff --git a/packs/movie-dw/suite.yaml b/packs/movie-dw/suite.yaml
+index 2fcb260..f7288dc 100644
+--- a/packs/movie-dw/suite.yaml
++++ b/packs/movie-dw/suite.yaml
+@@ -1,6 +1,7 @@
+ # 套件契约 v1.0
+-# 查询正文按引擎放在 queries/{engine}/，这里只声明用例、golden 与文件引用。
++# 查询正文按引擎放在 queries/{engine}/，这里只声明用例、参数、golden 与文件引用。
+ # 字段说明见 docs/contracts.md §3；实现清单见 docs/roles.md §5。
++# golden 来自 ETL bench（20261202-sample），由 scripts/import_golden.py 转换，不重新录制。
+ 
+ suite:
+   id: movie-dw
+@@ -19,6 +20,8 @@ suite:
+       tier: core
+       severity: HIGH
+       owners: [M2, M3, M4]
++      params: { year_from: 1900, year_to: 2030 }
++      output: [year, entity_count]
+       golden: golden/B01.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B01.sql }
+@@ -30,6 +33,8 @@ suite:
+       tier: core
+       severity: HIGH
+       owners: [M2, M3, M4]
++      params: { year_from: 1900, year_to: 2030 }
++      output: [year, review_count, avg_rating]
+       golden: golden/B02.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B02.sql }
+@@ -41,7 +46,11 @@ suite:
+       tier: coverage
+       severity: MEDIUM
+       owners: [M2, M3]
++      params: { year: 2010, granularity: month }
++      output: [period, review_count]
+       golden: golden/B03.json
++      goldenVariants:
++        quarter: golden/B03.quarter.json
+       implementations:
+         - { engine: postgres, language: SQL, file: queries/postgres/B03.sql }
+         - { engine: hive,     language: SQL, file: queries/hive/B03.sql }
+@@ -51,6 +60,8 @@ suite:
+       tier: coverage
+       severity: MEDIUM
+       owners: [M2, M3]
++      params: { year_from: 1900, year_to: 2030 }
++      output: [weekday, review_count]
+       golden: golden/B04.json
+       implementations:
+         - { engine: postgres, language: SQL, file: queries/postgres/B04.sql }
+@@ -61,6 +72,8 @@ suite:
+       tier: core
+       severity: HIGH
+       owners: [M2, M3, M4]
++      params: { keyword: Harry, limit: 20 }
++      output: [entity_id, display_title, year, version_count, product_count, review_count]
+       golden: golden/B05.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B05.sql }
+@@ -72,6 +85,8 @@ suite:
+       tier: core
+       severity: HIGH
+       owners: [M2, M3, M4]
++      params: { person_name: Alfred Hitchcock, strict: true }
++      output: [person_id, name, directed_count]
+       golden: golden/B06.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B06.sql }
+@@ -83,6 +98,8 @@ suite:
+       tier: core
+       severity: HIGH
+       owners: [M2, M3, M4]
++      params: { person_name: Charles King, strict: true }
++      output: [person_id, name, acted_count, lead_count]
+       golden: golden/B07.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B07.sql }
+@@ -94,6 +111,8 @@ suite:
+       tier: core
+       severity: HIGH
+       owners: [M2, M3, M4]
++      params: { strict: true }
++      output: [genre_id, name_zh, entity_count]
+       golden: golden/B08.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B08.sql }
+@@ -105,6 +124,8 @@ suite:
+       tier: core
+       severity: HIGH
+       owners: [M2, M3, M4]
++      params: { min_collaborations: 2, top_n: 20, strict: true }
++      output: [person1_id, person1_name, person2_id, person2_name, collaboration_count]
+       golden: golden/B09.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B09.sql }
+@@ -116,6 +137,8 @@ suite:
+       tier: coverage
+       severity: MEDIUM
+       owners: [M4]
++      params: { min_collaborations: 2, top_n: 20, strict: true }
++      output: [director_id, director_name, actor_id, actor_name, collaboration_count]
+       golden: golden/B10.json
+       implementations:
+         - { engine: neo4j, language: CYPHER, file: queries/neo4j/B10.cypher }
+@@ -125,6 +148,8 @@ suite:
+       tier: core
+       severity: HIGH
+       owners: [M2, M3, M4]
++      params: { min_reviews: 5, min_rating: 4.0, top_n: 20 }
++      output: [entity_id, display_title, year, review_count, avg_rating]
+       golden: golden/B11.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B11.sql }
+@@ -136,6 +161,8 @@ suite:
+       tier: coverage
+       severity: MEDIUM
+       owners: [M2]
++      params: { genre_id: G_DRAMA, year_from: 1900, year_to: 2030 }
++      output: [year, entity_count, review_count, avg_rating]
+       golden: golden/B12.json
+       implementations:
+         - { engine: postgres, language: SQL, file: queries/postgres/B12.sql }
+@@ -145,6 +172,8 @@ suite:
+       tier: coverage
+       severity: MEDIUM
+       owners: [M2]
++      params: {}
++      output: [v8_class, product_count, share]
+       golden: golden/B13.json
+       implementations:
+         - { engine: postgres, language: SQL, file: queries/postgres/B13.sql }
+@@ -154,7 +183,11 @@ suite:
+       tier: coverage
+       severity: MEDIUM
+       owners: [M2]
++      params: { keyword: Harry Potter }
++      output: [entity_count, product_count, review_count, first_entity_id, first_title, first_year, first_version_count, first_product_count, first_review_count]
+       golden: golden/B14.json
++      goldenVariants:
++        series: golden/B14.series.json
+       implementations:
+         - { engine: postgres, language: SQL, file: queries/postgres/B14.sql }
+ 
+@@ -163,6 +196,8 @@ suite:
+       tier: showcase
+       severity: LOW
+       owners: [M4]
++      params: { entity_id: EB000L212HC }
++      output: [entity_id, display_title, year, runtime_minutes, imdb_title_type, genres, directors, cast, review_count, avg_rating]
+       golden: golden/S01.json
+       implementations:
+         - { engine: neo4j, language: CYPHER, file: queries/neo4j/S01.cypher }
+@@ -172,6 +207,8 @@ suite:
+       tier: showcase
+       severity: LOW
+       owners: [M4]
++      params: { genre_id: G_DRAMA, top_n: 20, strict: true }
++      output: [person1_id, person1_name, person2_id, person2_name, entity_count, review_count]
+       golden: golden/S02.json
+       implementations:
+         - { engine: neo4j, language: CYPHER, file: queries/neo4j/S02.cypher }
+@@ -181,6 +218,8 @@ suite:
+       tier: showcase
+       severity: LOW
+       owners: [M4]
++      params: { year_from: 1900, year_to: 2030, top_n: 20 }
++      output: [entity_id, display_title, review_count, positive_count, positive_ratio]
+       golden: golden/S03.json
+       implementations:
+         - { engine: neo4j, language: CYPHER, file: queries/neo4j/S03.cypher }
+diff --git a/scripts/import_golden.py b/scripts/import_golden.py
+new file mode 100644
+index 0000000..9897d53
+--- /dev/null
++++ b/scripts/import_golden.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++"""把 ETL bench 的 golden 结果转换成 DataTrust 的 golden 契约格式。
++
++用法：
++    python scripts/import_golden.py --source <etl>/bench/catalog/golden --target packs/movie-dw/golden
++
++规则：
++- 不重新计算、不重新录制，只做结构转换。
++- bench 的 rows 是对象数组；DataTrust 用按 columns 顺序的数组，便于多重集比较。
++- 保留 params 与 row_count，供差异定位和参数化重放使用。
++- 文件名中的变体（B03.quarter、B14.series）写入 variant 字段。
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++DEFAULT_TARGET = ROOT / "packs" / "movie-dw" / "golden"
++DEFAULT_RECORDED_AT = "2026-12-02T00:00:00Z"
++
++
++def convert_one(path: Path, recorded_at: str) -> dict:
++    raw = json.loads(path.read_text(encoding="utf-8"))
++    columns = raw["columns"]
++    rows = [[row.get(column) for column in columns] for row in raw["rows"]]
++
++    stem_parts = path.stem.split(".")
++    case_id = stem_parts[0]
++    result = {
++        "caseId": case_id,
++        "goldenVersion": raw.get("dataset_version", "unknown"),
++        "recordedAt": recorded_at,
++        "source": "etl-bench",
++        "sourceDb": raw.get("source_db"),
++        "params": raw.get("params", {}),
++        "columns": columns,
++        "rowCount": raw.get("row_count", len(rows)),
++        "rows": rows,
++    }
++    if len(stem_parts) > 1:
++        result["variant"] = ".".join(stem_parts[1:])
++    return result
++
++
++def main() -> int:
++    parser = argparse.ArgumentParser(description="转换 ETL bench golden 为 DataTrust 格式")
++    parser.add_argument("--source", type=Path, required=True, help="bench/catalog/golden 目录")
++    parser.add_argument("--target", type=Path, default=DEFAULT_TARGET)
++    parser.add_argument("--recorded-at", default=DEFAULT_RECORDED_AT)
++    args = parser.parse_args()
++
++    if not args.source.is_dir():
++        print(f"source not found: {args.source}")
++        return 1
++
++    args.target.mkdir(parents=True, exist_ok=True)
++    converted = 0
++    for path in sorted(args.source.glob("*.json")):
++        payload = convert_one(path, args.recorded_at)
++        output = args.target / path.name
++        output.write_text(
++            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
++            encoding="utf-8",
++        )
++        converted += 1
++        print(f"{path.name:24} -> {output.name:24} rows={len(payload['rows'])}")
++
++    print(f"converted {converted} golden files into {args.target}")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

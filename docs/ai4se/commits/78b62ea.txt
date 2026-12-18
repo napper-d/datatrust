@@ -1,0 +1,234 @@
+commit 78b62ea3c23197c42d8921ee5e6a9827628c0924
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Fri Dec 11 00:24:37 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Fri Dec 11 00:24:37 2026 +0800
+
+    feat(evidence): track evidence source per test result
+    
+    - V4 adds test_result.evidence_source (LIVE/RECORDED/SYNTHETIC)
+    - SYNTHETIC fixtures are development-only and must not enter acceptance runs
+    - document Hive scope: adapter/DDL/SQL are unblocked, only real execution needs an environment
+    - align state-machine ownership wording
+---
+ .../com/example/datatrust/suite/TestResult.java     |  6 ++++++
+ .../resources/db/migration/V4__evidence_source.sql  | 12 ++++++++++++
+ docs/contracts.md                                   | 12 ++++++++++--
+ docs/decisions/ADR-0004-hive-fixture.md             |  6 ++++++
+ docs/engine-hive.md                                 | 18 +++++++++++++++---
+ docs/tasks/m3.md                                    | 21 +++++++++++++++------
+ packs/movie-dw/fixtures/README.md                   | 15 ++++++++-------
+ 7 files changed, 72 insertions(+), 18 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/suite/TestResult.java b/backend/src/main/java/com/example/datatrust/suite/TestResult.java
+index 5f2fb98..76483d5 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/TestResult.java
++++ b/backend/src/main/java/com/example/datatrust/suite/TestResult.java
+@@ -62,6 +62,10 @@ public class TestResult {
+     @Column(nullable = false)
+     private boolean truncated;
+ 
++    /** LIVE / RECORDED / SYNTHETIC。见 V4 迁移。 */
++    @Column(name = "evidence_source", nullable = false)
++    private String evidenceSource = "LIVE";
++
+     @PrePersist
+     void prePersist() {
+         if (createdAt == null) {
+@@ -97,4 +101,6 @@ public class TestResult {
+     public void setGoldenVersion(String goldenVersion) { this.goldenVersion = goldenVersion; }
+     public boolean isTruncated() { return truncated; }
+     public void setTruncated(boolean truncated) { this.truncated = truncated; }
++    public String getEvidenceSource() { return evidenceSource; }
++    public void setEvidenceSource(String evidenceSource) { this.evidenceSource = evidenceSource; }
+ }
+diff --git a/backend/src/main/resources/db/migration/V4__evidence_source.sql b/backend/src/main/resources/db/migration/V4__evidence_source.sql
+new file mode 100644
+index 0000000..9800b51
+--- /dev/null
++++ b/backend/src/main/resources/db/migration/V4__evidence_source.sql
+@@ -0,0 +1,12 @@
++-- 记录每条结果的证据来源，用于区分“现场执行”与“回放”。
++-- LIVE      ：运行期真实连接引擎并执行
++-- RECORDED  ：回放真实引擎执行后录下的 fixture
++-- SYNTHETIC ：从 golden 复制生成的 fixture，仅用于开发/单测，不能作为验收证据
++
++ALTER TABLE test_result ADD COLUMN evidence_source TEXT NOT NULL DEFAULT 'LIVE';
++
++ALTER TABLE test_result ADD CONSTRAINT test_result_evidence_source_check
++    CHECK (evidence_source IN ('LIVE', 'RECORDED', 'SYNTHETIC'));
++
++COMMENT ON COLUMN test_result.evidence_source IS
++    'LIVE=现场执行；RECORDED=真实结果回放；SYNTHETIC=golden 副本，不可作为验收证据';
+diff --git a/docs/contracts.md b/docs/contracts.md
+index 6c3d8b9..e8ebbd5 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -18,7 +18,7 @@
+ | `gate.yaml` | M1 | YAML schema | D5 |
+ | fixture JSON | M3 | JSON schema | D3 |
+ | REST API / `ApiError` | M1 | HTTP + JSON | D5 |
+-| `Issue` 状态机 | M2 | 状态枚举 | D5 |
++| `Issue` 状态机 | M1 | 状态枚举（4 态） | D5 |
+ | `Lineage` schema | M4 | 节点/边 | D7 |
+ | `ComparisonEngine` | M2 | Java 接口 + DTO | D5 |
+ | `RunOrchestrator` | M3 | Java 接口 + 状态机 | D5 |
+@@ -173,6 +173,14 @@ gate:
+ 
+ > `WARN` 不能掩盖失败，只记录已接受（`ACCEPTED`）的告警或显式豁免。
+ 
++`warnOnFixtureOnly` 的判定依据是 `test_result.evidence_source`：
++
++| 值 | 含义 | Gate |
++|---|---|---|
++| `LIVE` | 运行期真实连接引擎执行 | 正常判定 |
++| `RECORDED` | 回放真实引擎录下的 fixture | 触发 `warnOnFixtureOnly` |
++| `SYNTHETIC` | 从 golden 复制，仅用于开发 | **不得进入验收运行** |
++
+ ## 7. REST API
+ 
+ | 方法 | 路径 | 说明 |
+@@ -358,7 +366,7 @@ public record ImpactResult(
+ - `goldenVersion` 变化必须在运行记录里留痕（`test_result.golden_version`）。
+ - 来源固定为 ETL bench，由 `scripts/import_golden.py` 转换；不手改数值。
+ 
+-### 9.5 Issue 状态机（M2 定义，M1 实现）
++### 9.5 Issue 状态机（M1，4 态）
+ 
+ ```text
+ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
+diff --git a/docs/decisions/ADR-0004-hive-fixture.md b/docs/decisions/ADR-0004-hive-fixture.md
+index 20843de..4d49abc 100644
+--- a/docs/decisions/ADR-0004-hive-fixture.md
++++ b/docs/decisions/ADR-0004-hive-fixture.md
+@@ -51,6 +51,12 @@ Hive 启动慢、环境重、现场网络/资源不可控。
+ - 报告与 UI 显示 `fixture` 标签。
+ - 若现场 live 成功，作为加分项，不写进硬承诺。
+ 
++**修订（2026-12-11）**
++
++- 新增 `test_result.evidence_source`（V4），取值 `LIVE` / `RECORDED` / `SYNTHETIC`。
++- `SYNTHETIC`（从 golden 复制的 fixture）只用于开发与单测，**不得进入验收运行**；否则等于 golden 与自身比较。
++- `warnOnFixtureOnly` 只对 `RECORDED` 生效，不对 `SYNTHETIC` 生效——`SYNTHETIC` 应直接被拒绝。
++
+ ## 未采纳
+ 
+ - 纯现场 Hive：风险不可控。
+diff --git a/docs/engine-hive.md b/docs/engine-hive.md
+index 751f424..bc137b8 100644
+--- a/docs/engine-hive.md
++++ b/docs/engine-hive.md
+@@ -28,10 +28,21 @@ B01、B02、B03、B04、B05、B06、B07、B08、B09、B11。
+ 
+ ## 演示策略
+ 
+-1. 默认 fixture：回放 `packs/movie-dw/fixtures/hive/`。
++1. 默认 fixture：回放 `packs/movie-dw/fixtures/queryresult/` 下的 `*-hive.json`。
+ 2. 若现场 live 可用，切换 `demoMode: live`，报告中标注。
+ 3. 不承诺现场性能对比；性能数字标注来源与数据版本。
+ 
++## 证据来源
++
++| 情况 | `evidence_source` | 能否作为验收证据 |
++|---|---|---|
++| 现场连 Hive 执行 | `LIVE` | ✅ |
++| 在真实 Hive 上跑过并录下 fixture | `RECORDED` | ✅ |
++| 从 golden 复制的 fixture | `SYNTHETIC` | ❌ 只能用于开发 |
++
++- 当前仓库里的 `B01-hive.json` 是 `SYNTHETIC`，**不是** Hive 的验收证据。
++- 若第一周内无法获得真实 Hive/Spark 环境，Hive 的 10 条在验收运行中记 `SKIPPED`，并在报告里单列“未验证项”。
++
+ ## 验证
+ 
+ ```bash
+@@ -41,9 +52,10 @@ mvn -f backend/pom.xml test -Dtest=FixtureExecutorTest
+ 
+ ## 待办
+ 
+-- [ ] 第一周判断 live 是否可行，写入本文。
++- [ ] **D3 前给出环境结论**：本机/实验室能否起 Hive 或 Spark；结论写进本文。
+ - [ ] 补全 10 条 SQL 与限制说明。
+-- [ ] 录制 B01/B02 的 fixture，带 `recordedAt` 与数据版本。
++- [ ] Hive DDL 与 SQLite → Parquet 装载脚本（可重复执行）。
++- [ ] 环境可用时录制 B01/B02 的 fixture，带 `recordedAt`、`engineVersion`、`queryHash`。
+ - [ ] 与 PG 的差异（NULL、日期、精度）逐条记录。
+ 
+ ## 相关
+diff --git a/docs/tasks/m3.md b/docs/tasks/m3.md
+index 4bedce7..f1c7ab3 100644
+--- a/docs/tasks/m3.md
++++ b/docs/tasks/m3.md
+@@ -6,8 +6,12 @@
+ ## 1. 目标
+ 
+ 1. 交付 `RunOrchestrator`：提交、执行、取消、进度、重试、死信。
+-2. 交付 Hive 执行器与 fixture 回放，保证 CI 和演示不依赖 Hive。
+-3. 维护 Docker Compose 与 CI。
++2. 交付 Hive 执行器、Hive DDL/装载脚本与 10 条 Hive 查询。
++3. 交付 `FixtureQueryExecutor`，保证 CI 和演示不依赖 Hive 在线。
++4. 维护 Docker Compose 与 CI。
++
++> **关于 Hive 的边界**：写适配器、写 DDL、写装载脚本、写 10 条 SQL，都不需要 Hive 环境，这些是你的确定工作。
++> 唯一需要环境的是“**跑一次、录下真实结果**”。录不到时，Hive 的 10 条在运行里标 `SKIPPED` 或 `evidence_source=SYNTHETIC`（后者不得进入验收运行），不要用 golden 副本冒充通过。
+ 
+ ## 2. 为什么归你
+ 
+@@ -61,10 +65,13 @@ public interface RunOrchestrator {
+ |---|---|
+ | D1 | 状态机 + `ExecutorRegistry` + `FakeQueryExecutor` 联调 |
+ | D2 | `RunListener` + 幂等 + 重试/DLQ |
+-| D3 | Hive 执行器 + fixture 执行器 |
+-| D4 | 10 条 Hive 查询 + fixture 数据 |
++| D3 | `HiveQueryExecutor` + `FixtureQueryExecutor`；**环境可行性结论（能跑 / 不能跑）** |
++| D4 | Hive DDL + 装载脚本 + 10 条 Hive 查询 |
+ | D5 | Docker/CI 收尾 + `docs/orchestration.md` |
+ 
++> **D3 是一个决策点**：如果到 D3 结束还起不来 Hive/Spark，就停止折腾环境，转为“适配器 + SQL + fixture 回放 + 报告标注未验证”，把时间投到 JMS 深度块上。
++> 不要在环境上耗到 D5——JMS 是本项目 3 个亮点之一，权重更高。
++
+ ## 7. 验收命令
+ 
+ ```bash
+@@ -81,10 +88,12 @@ docker compose -f docker/docker-compose.yml config --quiet
+ 
+ - [ ] 状态机有非法流转测试
+ - [ ] 幂等、重试、取消、进度都有测试
+-- [ ] fixture 执行器可回放 JSON
+-- [ ] 10 条 Hive 查询可执行
++- [ ] `FixtureQueryExecutor` 可回放 JSON，并正确设置 `evidence_source`
++- [ ] 10 条 Hive SQL 有文件、有文件头注释、与 `suite.yaml` 的 `params`/`output` 一致
++- [ ] Hive DDL 与装载脚本可重复执行（环境允许时）
+ - [ ] Compose 一条命令起 PG + Neo4j + ActiveMQ
+ - [ ] `docs/orchestration.md` 有时序图
++- [ ] `docs/engine-hive.md` 写明：是否跑过真实环境、证据来源、未验证项
+ - [ ] PR 至少 1 人评审（M1）
+ 
+ ## 9. 不要做
+diff --git a/packs/movie-dw/fixtures/README.md b/packs/movie-dw/fixtures/README.md
+index b4a7845..60fac2a 100644
+--- a/packs/movie-dw/fixtures/README.md
++++ b/packs/movie-dw/fixtures/README.md
+@@ -32,15 +32,16 @@ fixtures/
+ - 三个引擎的 `B01` 行集**完全相同**，只是顺序不同；比较结果应为 PASS。
+ - 当前只有 B01 样例；M3 按需为其余用例录制/生成 fixture。
+ 
+-## 两种 fixture，不能混用
++## 三种证据来源，不能混用
+ 
+-| `source` | 含义 | 能用在哪 |
+-|---|---|---|
+-| `synthetic-from-golden` | 从 golden 复制并打乱行序 | 比较引擎单测、前端联调、CI |
+-| `recorded` | 从真实引擎执行后录制 | 验收证据、演示、报告 |
++| `source` | `test_result.evidence_source` | 含义 | 能用在哪 |
++|---|---|---|---|
++| `synthetic-from-golden` | `SYNTHETIC` | 从 golden 复制并打乱行序 | 比较引擎单测、前端联调、CI |
++| `recorded` | `RECORDED` | 从真实引擎执行后录制 | 验收证据、演示、报告 |
++| （不产生 fixture） | `LIVE` | 运行期直接连引擎执行 | 验收证据、演示、报告 |
+ 
+-- **synthetic 不能当作 Hive/PG/Neo4j 的验收证据**：那等于拿标准答案和标准答案比较，比较结果没有验证意义。
+-- 验收运行时，`test_result` 必须记录 `source`；Gate 和报告要区分“现场”与“回放”。
++- **SYNTHETIC 不能当作 Hive/PG/Neo4j 的验收证据**：那等于拿标准答案和标准答案比较，比较结果没有验证意义。
++- 验收运行时，`test_result` 必须记录 `evidence_source`；Gate 和报告要区分“现场 / 录制回放 / 合成”。
+ - 录制真实 fixture 时，在文件里补：`source: recorded`、`recordedAt`、`engineVersion`、`queryHash`、`recordedBy`。
+ 
+ ## 用法

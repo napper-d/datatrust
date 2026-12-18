@@ -1,0 +1,412 @@
+commit 22cc724b853e1b7348a11782d4cd1babdd311d52
+Author:     Scilana <yipengli699@gmail.com>
+AuthorDate: Thu Dec 17 19:03:27 2026 +0800
+Commit:     Scilana <yipengli699@gmail.com>
+CommitDate: Thu Dec 17 19:03:27 2026 +0800
+
+    feat(pack): implement the twelve movie queries for Neo4j
+---
+ .../executor/neo4j/Neo4jExecutorTest.java          | 114 +++++++++++++++++++++
+ .../example/datatrust/web/SuiteAndRunApiTest.java  |  17 ++-
+ packs/movie-dw/queries/neo4j/B01.cypher            |   5 +
+ packs/movie-dw/queries/neo4j/B02.cypher            |   6 ++
+ packs/movie-dw/queries/neo4j/B05.cypher            |   9 ++
+ packs/movie-dw/queries/neo4j/B06.cypher            |   9 ++
+ packs/movie-dw/queries/neo4j/B07.cypher            |  11 ++
+ packs/movie-dw/queries/neo4j/B08.cypher            |   6 ++
+ packs/movie-dw/queries/neo4j/B09.cypher            |  13 +++
+ packs/movie-dw/queries/neo4j/B10.cypher            |   9 ++
+ packs/movie-dw/queries/neo4j/B11.cypher            |   8 ++
+ packs/movie-dw/queries/neo4j/README.md             |   4 +-
+ packs/movie-dw/queries/neo4j/S01.cypher            |  20 ++++
+ packs/movie-dw/queries/neo4j/S02.cypher            |  12 +++
+ packs/movie-dw/queries/neo4j/S03.cypher            |  10 ++
+ 15 files changed, 247 insertions(+), 6 deletions(-)
+
+diff --git a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java
+new file mode 100644
+index 0000000..d678a35
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java
+@@ -0,0 +1,114 @@
++package com.example.datatrust.executor.neo4j;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.QueryExecutionException;
++import com.example.datatrust.executor.spi.QueryLanguage;
++import com.example.datatrust.executor.spi.QueryRequest;
++import com.example.datatrust.suite.SuiteYamlParser;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.Map;
++import org.junit.jupiter.api.AfterAll;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.Test;
++import org.neo4j.driver.AuthTokens;
++import org.neo4j.driver.Driver;
++import org.neo4j.driver.GraphDatabase;
++import org.testcontainers.containers.Neo4jContainer;
++import org.testcontainers.junit.jupiter.Container;
++import org.testcontainers.junit.jupiter.Testcontainers;
++
++@Testcontainers(disabledWithoutDocker = true)
++class Neo4jExecutorTest {
++    @Container
++    static final Neo4jContainer<?> GRAPH = new Neo4jContainer<>("neo4j:5.26-community").withRandomPassword();
++    static final ExecutorProperties DEFAULTS = new ExecutorProperties(30000, 2);
++    static Driver driver;
++    static Neo4jQueryExecutor executor;
++
++    @BeforeAll
++    static void seed() {
++        driver = GraphDatabase.driver(GRAPH.getBoltUrl(), AuthTokens.basic("neo4j", GRAPH.getAdminPassword()));
++        executor = new Neo4jQueryExecutor(driver, DEFAULTS);
++        try (var session = driver.session()) {
++            session.run("""
++                    CREATE (:Person {name:'A', person_id:'p1'})-[:ACTED_IN {ordering:'2'}]->
++                           (:Entity {entity_id:'e1', year:2008})
++                    """).consume();
++        }
++    }
++
++    @AfterAll
++    static void close() {
++        if (driver != null) driver.close();
++    }
++
++    private QueryRequest request(String body, int limit) {
++        return new QueryRequest("test", EngineType.NEO4J, QueryLanguage.CYPHER, body, Map.of("n", 3), 0, limit);
++    }
++
++    @Test
++    void usesDefaultsAndDistinguishesExactlyFullResultsFromTruncation() {
++        String cypher = "UNWIND range(1,$n) AS i RETURN i, null AS missing ORDER BY i";
++        var result = executor.execute(request(cypher, 0));
++        assertThat(result.truncated()).isTrue();
++        assertThat(result.columns()).containsExactly("i", "missing");
++        assertThat(result.rows()).hasSize(2);
++        assertThat(result.rows().get(1)).containsExactly(2L, null);
++        assertThat(executor.execute(request(cypher, 3)).truncated()).isFalse();
++    }
++
++    @Test
++    void rejectsWritesAndPreservesReadOnlyStringLiterals() {
++        assertThatThrownBy(() -> executor.execute(request("/* read? */ CREATE (:Forbidden)", 1)))
++                .isInstanceOf(QueryExecutionException.class).hasMessageContaining("case=test");
++        var read = executor.execute(request("OPTIONAL MATCH (n:Forbidden) RETURN count(n), 'DELETE'", 1));
++        assertThat(read.rows().getFirst()).containsExactly(0L, "DELETE");
++        assertThatThrownBy(() -> executor.execute(request("MATCH (n) SET n.x = 3 RETURN n", 1)))
++                .isInstanceOf(QueryExecutionException.class);
++    }
++
++    @Test
++    void normalizesPathsAndNestedCollectionsWithoutDatabaseIds() {
++        var result = executor.execute(request("""
++                MATCH p=(m:Entity)<-[r:ACTED_IN]-(a:Person)
++                RETURN a, r, p, {z: [2, null], a: ['B', 'A']} AS nested
++                """, 1));
++        var row = result.rows().getFirst();
++        assertThat(row.get(0)).isEqualTo("{\"labels\":[\"Person\"],\"properties\":{\"name\":\"A\",\"person_id\":\"p1\"}}");
++        assertThat(row.get(1)).isEqualTo("{\"properties\":{\"ordering\":\"2\"},\"type\":\"ACTED_IN\"}");
++        assertThat(row.get(2).toString()).contains("\"forward\":false", "p1", "e1").doesNotContain("elementId");
++        assertThat(row.get(3)).isEqualTo("{\"a\":[\"B\",\"A\"],\"z\":[2,null]}");
++    }
++
++    @Test
++    void introspectsBothNodesAndRelationships() {
++        var schema = new Neo4jSchemaIntrospector(driver, DEFAULTS).introspect();
++        assertThat(schema).extracting(t -> t.name()).contains("node:Person", "node:Entity", "rel:ACTED_IN");
++        assertThat(schema.stream().filter(t -> t.name().equals("node:Entity")).findFirst().orElseThrow().columns())
++                .extracting(c -> c.name()).containsExactly("entity_id", "year");
++    }
++
++    @Test
++    void allDeclaredQueriesRunWithTheExactSuiteBindings() throws Exception {
++        Path pack = Path.of("../packs/movie-dw");
++        var suite = new SuiteYamlParser().parse(pack.resolve("suite.yaml"));
++        int executed = 0;
++        for (var item : suite.cases()) {
++            for (var impl : item.implementations()) {
++                if (!"neo4j".equals(impl.engine())) continue;
++                var result = executor.execute(new QueryRequest(item.queryId(), EngineType.NEO4J,
++                        QueryLanguage.CYPHER, Files.readString(pack.resolve(impl.file())), item.params(), 0, 0));
++                assertThat(result.columns()).as(item.queryId()).containsExactlyElementsOf(item.output());
++                assertThat(result.evidenceSource()).isEqualTo("LIVE");
++                if (item.queryId().equals("B01")) assertThat(result.rows().getFirst()).containsExactly(2008L, 1L);
++                executed++;
++            }
++        }
++        assertThat(executed).isEqualTo(12);
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+index dccdc76..3c214df 100644
+--- a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
++++ b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+@@ -1,6 +1,7 @@
+ package com.example.datatrust.web;
+ 
+ import static org.assertj.core.api.Assertions.assertThat;
++import static org.hamcrest.Matchers.equalTo;
+ import static org.hamcrest.Matchers.hasItem;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+@@ -11,12 +12,14 @@ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
+ import com.example.datatrust.suite.QueryCase;
+ import com.example.datatrust.suite.QueryCaseRepository;
++import com.example.datatrust.suite.SuiteYamlParser;
+ import com.example.datatrust.suite.TestResult;
+ import com.example.datatrust.suite.TestResultRepository;
+ import com.example.datatrust.suite.TestSuiteRepository;
+ import com.fasterxml.jackson.core.type.TypeReference;
+ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.ObjectMapper;
++import java.nio.file.Files;
+ import java.nio.file.Path;
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -190,6 +193,13 @@ class SuiteAndRunApiTest {
+ 
+     @Test
+     void packStatusReportsWhichFilesAreStillMissing() throws Exception {
++        // 各引擎分批交付，按本次检出的契约文件核对接口，不固定缺失数。
++        Path pack = Path.of("../packs/movie-dw");
++        var suite = new SuiteYamlParser().parse(pack.resolve("suite.yaml"));
++        var missing = suite.cases().stream().flatMap(c -> c.implementations().stream())
++                .map(impl -> impl.file()).filter(file -> !Files.isRegularFile(pack.resolve(file))).toList();
++        String expected = missing.isEmpty() ? "OK"
++                : missing.size() == suite.implementationCount() ? "MISSING" : "PARTIAL";
+         mvc.perform(get("/api/packs"))
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$.length()").value(1))
+@@ -197,10 +207,9 @@ class SuiteAndRunApiTest {
+                 .andExpect(jsonPath("$[0].cases").value(17))
+                 .andExpect(jsonPath("$[0].implementations").value(33))
+                 .andExpect(jsonPath("$[0].checks[?(@.label == 'golden')].status", hasItem("OK")))
+-                // 查询正文还没写，界面必须直接说清楚，而不是等运行时报 33 个 ERROR。
+-                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem("MISSING")))
+-                .andExpect(jsonPath("$[0].missing").isNotEmpty())
+-                .andExpect(jsonPath("$[0].missingTotal").value(33));
++                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem(expected)))
++                .andExpect(jsonPath("$[0].missing", equalTo(missing.stream().distinct().limit(12).toList())))
++                .andExpect(jsonPath("$[0].missingTotal").value(missing.size()));
+     }
+ 
+     @Test
+diff --git a/packs/movie-dw/queries/neo4j/B01.cypher b/packs/movie-dw/queries/neo4j/B01.cypher
+new file mode 100644
+index 0000000..5cc9dc6
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B01.cypher
+@@ -0,0 +1,5 @@
++// B01 | M4 | golden/B01.json | Neo4j 5.26, read-only movie sample
++MATCH (m:Entity)
++WHERE m.year >= $year_from AND m.year <= $year_to
++RETURN m.year AS year, count(DISTINCT m.entity_id) AS entity_count
++ORDER BY year
+diff --git a/packs/movie-dw/queries/neo4j/B02.cypher b/packs/movie-dw/queries/neo4j/B02.cypher
+new file mode 100644
+index 0000000..f1936fa
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B02.cypher
+@@ -0,0 +1,6 @@
++// B02 | M4 | golden/B02.json | Neo4j 5.26, read-only movie sample
++MATCH (:Reviewer)-[r:REVIEWED]->(:Product {v8_class: 'movie'})
++WITH toInteger(left(r.review_date, 4)) AS year, r.rating AS score
++WHERE year >= $year_from AND year <= $year_to
++RETURN year, count(*) AS review_count, CASE WHEN count(score) > 0 THEN round(sum(score) * 1.0 / count(score), 3, 'HALF_UP') END AS avg_rating
++ORDER BY year
+diff --git a/packs/movie-dw/queries/neo4j/B05.cypher b/packs/movie-dw/queries/neo4j/B05.cypher
+new file mode 100644
+index 0000000..5cf1662
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B05.cypher
+@@ -0,0 +1,9 @@
++// B05 | M4 | golden/B05.json | Neo4j 5.26, read-only movie sample
++MATCH (m:Entity)
++WHERE m.title_key CONTAINS toLower($keyword)
++RETURN m.entity_id AS entity_id, m.display_title AS display_title, m.year AS year,
++       m.size AS version_count,
++       COUNT { (m)<-[:BELONGS_TO]-(:Product) } AS product_count,
++       COUNT { (m)<-[:BELONGS_TO]-(:Product)<-[:REVIEWED]-() } AS review_count
++ORDER BY review_count DESC, product_count DESC, entity_id
++LIMIT $limit
+diff --git a/packs/movie-dw/queries/neo4j/B06.cypher b/packs/movie-dw/queries/neo4j/B06.cypher
+new file mode 100644
+index 0000000..62156c5
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B06.cypher
+@@ -0,0 +1,9 @@
++// B06 | M4 | golden/B06.json | Neo4j 5.26, read-only movie sample
++MATCH (p:Person)
++WHERE p.person_id = $person_id OR ($person_id IS NULL AND
++      (p.name = $person_name OR (p.name_key = toLower($person_name)
++       AND NOT EXISTS { (:Person {name: $person_name}) })))
++MATCH (p)-[credit:DIRECTED]->(m:Entity)
++WHERE NOT $strict OR credit.sources IN ['imdb', 'imdb,page']
++RETURN p.person_id AS person_id, p.name AS name, count(DISTINCT m) AS directed_count
++ORDER BY directed_count DESC, person_id
+diff --git a/packs/movie-dw/queries/neo4j/B07.cypher b/packs/movie-dw/queries/neo4j/B07.cypher
+new file mode 100644
+index 0000000..c49a893
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B07.cypher
+@@ -0,0 +1,11 @@
++// B07 | M4 | golden/B07.json | Neo4j 5.26, read-only movie sample
++MATCH (p:Person)
++WHERE p.person_id = $person_id OR ($person_id IS NULL AND
++      (p.name = $person_name OR (p.name_key = toLower($person_name)
++       AND NOT EXISTS { (:Person {name: $person_name}) })))
++MATCH (p)-[credit:ACTED_IN]->(m:Entity)
++WHERE NOT $strict OR credit.sources IN ['imdb', 'imdb,page']
++RETURN p.person_id AS person_id, p.name AS name, count(DISTINCT m) AS acted_count,
++       count(DISTINCT CASE WHEN credit.ordering =~ '[0-9]+' AND toInteger(credit.ordering) <= 5
++                           THEN m END) AS lead_count
++ORDER BY acted_count DESC, person_id
+diff --git a/packs/movie-dw/queries/neo4j/B08.cypher b/packs/movie-dw/queries/neo4j/B08.cypher
+new file mode 100644
+index 0000000..a00f657
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B08.cypher
+@@ -0,0 +1,6 @@
++// B08 | M4 | golden/B08.json | Neo4j 5.26, read-only movie sample
++MATCH (g:Genre)<-[link:HAS_GENRE]-(movie:Entity)
++WHERE ($genre_id IS NULL OR g.genre_id = $genre_id)
++  AND (NOT $strict OR link.source = 'imdb')
++RETURN g.genre_id AS genre_id, g.name_zh AS name_zh, count(DISTINCT movie) AS entity_count
++ORDER BY entity_count DESC, genre_id
+diff --git a/packs/movie-dw/queries/neo4j/B09.cypher b/packs/movie-dw/queries/neo4j/B09.cypher
+new file mode 100644
+index 0000000..0ad326f
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B09.cypher
+@@ -0,0 +1,13 @@
++// B09 | M4 | golden/B09.json | Neo4j 5.26, read-only movie sample
++MATCH (a:Person)-[x:ACTED_IN]->(m:Entity)<-[y:ACTED_IN]-(b:Person)
++WHERE a.person_id < b.person_id
++  AND (NOT $strict OR all(c IN [x,y] WHERE c.sources IN ['imdb', 'imdb,page']))
++  AND ($genre_id IS NULL OR EXISTS {
++    MATCH (m)-[link:HAS_GENRE]->(:Genre {genre_id: $genre_id})
++    WHERE NOT $strict OR link.source = 'imdb'
++  })
++WITH a, b, count(DISTINCT m) AS collaboration_count
++WHERE collaboration_count >= $min_collaborations
++ORDER BY collaboration_count DESC, a.person_id, b.person_id LIMIT $top_n
++RETURN a.person_id AS person1_id, a.name AS person1_name,
++       b.person_id AS person2_id, b.name AS person2_name, collaboration_count
+diff --git a/packs/movie-dw/queries/neo4j/B10.cypher b/packs/movie-dw/queries/neo4j/B10.cypher
+new file mode 100644
+index 0000000..2ba6dc7
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B10.cypher
+@@ -0,0 +1,9 @@
++// B10 | M4 | golden/B10.json | Neo4j 5.26, read-only movie sample
++MATCH (a:Person)-[x:DIRECTED]->(m:Entity)<-[y:ACTED_IN]-(b:Person)
++WHERE a.person_id <> b.person_id
++  AND (NOT $strict OR all(c IN [x,y] WHERE c.sources IN ['imdb', 'imdb,page']))
++WITH a, b, count(DISTINCT m) AS collaboration_count
++WHERE collaboration_count >= $min_collaborations
++ORDER BY collaboration_count DESC, a.person_id, b.person_id LIMIT $top_n
++RETURN a.person_id AS director_id, a.name AS director_name,
++       b.person_id AS actor_id, b.name AS actor_name, collaboration_count
+diff --git a/packs/movie-dw/queries/neo4j/B11.cypher b/packs/movie-dw/queries/neo4j/B11.cypher
+new file mode 100644
+index 0000000..2b2c116
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B11.cypher
+@@ -0,0 +1,8 @@
++// B11 | M4 | golden/B11.json | Neo4j 5.26, read-only movie sample
++MATCH (m:Entity)<-[:BELONGS_TO]-(:Product)<-[r:REVIEWED]-()
++WITH m, count(*) AS review_count, sum(r.rating) AS total, count(r.rating) AS rated
++WHERE review_count >= $min_reviews AND rated > 0 AND total >= $min_rating * rated
++WITH m, review_count, total * 1.0 / rated AS score
++ORDER BY score DESC, review_count DESC, m.entity_id LIMIT $top_n
++RETURN m.entity_id AS entity_id, m.display_title AS display_title, m.year AS year,
++       review_count, round(score, 3, 'HALF_UP') AS avg_rating
+diff --git a/packs/movie-dw/queries/neo4j/README.md b/packs/movie-dw/queries/neo4j/README.md
+index 24ea283..d85afc9 100644
+--- a/packs/movie-dw/queries/neo4j/README.md
++++ b/packs/movie-dw/queries/neo4j/README.md
+@@ -6,7 +6,7 @@
+ 
+ | 文件 | 用例 | 说明 |
+ |---|---|---|
+-| `B01.cypher` | 年度电影数 | 先做 |
++| `B01.cypher` | 年度电影数 | 按实体去重 |
+ | `B02.cypher` | 年度评论量与均分 | 电影过滤 |
+ | `B05.cypher` | 片名检索与版本数 | 聚合 |
+ | `B06.cypher` | 导演作品数 | `strict` |
+@@ -21,7 +21,7 @@
+ 
+ ## 约定
+ 
+-- 参数：`$yearFrom`、`$limit`（与 YAML 的 snake_case 做映射）。
++- 参数沿用 YAML 的 snake_case，例如 `$year_from`、`$limit`。可选参数由执行器补 null。
+ - 只读：只用 `MATCH` / `RETURN` / `WITH`，禁止写操作。
+ - 返回列顺序与 `suite.yaml` 的 `output` 一致。
+ - 列表/映射必须稳定排序，否则哈希不稳定。
+diff --git a/packs/movie-dw/queries/neo4j/S01.cypher b/packs/movie-dw/queries/neo4j/S01.cypher
+new file mode 100644
+index 0000000..b4727b0
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/S01.cypher
+@@ -0,0 +1,20 @@
++// S01 | M4 | golden/S01.json | Neo4j 5.26, read-only movie sample
++MATCH (m:Entity)
++WHERE m.entity_id = $entity_id OR ($entity_id IS NULL AND m.tconst = $tconst)
++OPTIONAL MATCH (m)<-[:BELONGS_TO]-(:Product)<-[r:REVIEWED]-()
++WITH m, count(r) AS review_count, avg(r.rating) AS score
++RETURN m.entity_id AS entity_id, m.display_title AS display_title, m.year AS year,
++       m.runtime_minutes AS runtime_minutes, m.imdb_title_type AS imdb_title_type,
++       COLLECT {
++         MATCH (m)-[:HAS_GENRE {source: 'imdb'}]->(g:Genre)
++         RETURN g.name_zh ORDER BY g.genre_id
++       } AS genres,
++       COLLECT {
++         MATCH (m)<-[:DIRECTED]-(d:Person)
++         RETURN d.name ORDER BY d.person_id
++       } AS directors,
++       COLLECT {
++         MATCH (m)<-[a:ACTED_IN]-(p:Person)
++         RETURN p.name ORDER BY a.ordering IS NULL, coalesce(toInteger(a.ordering), 0), p.person_id
++       } AS cast,
++       review_count, round(score, 3, 'HALF_UP') AS avg_rating
+diff --git a/packs/movie-dw/queries/neo4j/S02.cypher b/packs/movie-dw/queries/neo4j/S02.cypher
+new file mode 100644
+index 0000000..781b5f1
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/S02.cypher
+@@ -0,0 +1,12 @@
++// S02 | M4 | golden/S02.json | Neo4j 5.26, read-only movie sample
++MATCH (:Genre {genre_id: $genre_id})<-[:HAS_GENRE {source: 'imdb'}]-(m:Entity)
++WITH DISTINCT m
++WITH m, COUNT { (m)<-[:BELONGS_TO]-(:Product)<-[:REVIEWED]-() } AS reviews
++MATCH (a:Person)-[x:ACTED_IN]->(m)<-[y:ACTED_IN]-(b:Person)
++WHERE a.person_id < b.person_id
++  AND (NOT $strict OR all(c IN [x,y] WHERE c.sources IN ['imdb', 'imdb,page']))
++WITH DISTINCT a, b, m, reviews
++WITH a, b, count(*) AS entity_count, sum(reviews) AS review_count
++ORDER BY review_count DESC, entity_count DESC, a.person_id, b.person_id LIMIT $top_n
++RETURN a.person_id AS person1_id, a.name AS person1_name,
++       b.person_id AS person2_id, b.name AS person2_name, entity_count, review_count
+diff --git a/packs/movie-dw/queries/neo4j/S03.cypher b/packs/movie-dw/queries/neo4j/S03.cypher
+new file mode 100644
+index 0000000..a12f466
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/S03.cypher
+@@ -0,0 +1,10 @@
++// S03 | M4 | golden/S03.json | Neo4j 5.26, read-only movie sample
++MATCH (m:Entity)<-[:BELONGS_TO]-(:Product)<-[r:REVIEWED]-()
++WHERE m.year >= $year_from AND m.year <= $year_to
++  AND ($genre_id IS NULL OR EXISTS { (m)-[:HAS_GENRE {source: 'imdb'}]->(:Genre {genre_id: $genre_id}) })
++WITH m, count(r) AS review_count, count(CASE WHEN r.rating >= 4 THEN 1 END) AS positive_count
++WHERE review_count >= 5
++RETURN m.entity_id AS entity_id, m.display_title AS display_title, review_count, positive_count,
++       round(positive_count * 1.0 / review_count, 4, 'HALF_UP') AS positive_ratio
++ORDER BY positive_ratio DESC, review_count DESC, entity_id
++LIMIT $top_n

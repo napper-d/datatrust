@@ -1,0 +1,515 @@
+commit 3d4811e208544af6de58c3a007e7354fbb68caea
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Thu Dec 10 23:43:40 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Thu Dec 10 23:43:40 2026 +0800
+
+    refactor(scope): follow ETL contract with 33 implementations
+    
+    - B03/B04 are Hive-only; M2 now owns 11 PG queries
+    - update roles, task cards, runbook-adjacent docs and pack READMEs
+    - mark B01 fixtures as synthetic-from-golden, not acceptance evidence
+---
+ README.md                                          |  2 +-
+ .../example/datatrust/executor/postgres/README.md  |  6 ++--
+ docs/ai4se/m1.md                                   |  6 ++--
+ docs/ai4se/phase-1-scaffold.md                     |  2 +-
+ docs/engine-postgres.md                            |  6 ++--
+ docs/kickoff.md                                    |  6 ++--
+ docs/roadmap.md                                    |  6 ++--
+ docs/roles.md                                      | 38 +++++++++++++---------
+ docs/tasks/m2.md                                   | 10 +++---
+ packs/movie-dw/README.md                           |  6 ++--
+ packs/movie-dw/fixtures/README.md                  | 17 ++++++++--
+ packs/movie-dw/fixtures/queryresult/B01-hive.json  |  4 ++-
+ packs/movie-dw/fixtures/queryresult/B01-neo4j.json |  4 ++-
+ .../fixtures/queryresult/B01-postgres.json         |  4 ++-
+ packs/movie-dw/queries/postgres/README.md          |  4 +--
+ packs/movie-dw/suite.yaml                          |  6 ++--
+ 16 files changed, 74 insertions(+), 53 deletions(-)
+
+diff --git a/README.md b/README.md
+index 192d06b..8f07686 100644
+--- a/README.md
++++ b/README.md
+@@ -126,7 +126,7 @@ datatrust/
+ - [x] Flyway V1 基线 + V2 验收模型；14 个实体 + Repository
+ - [x] Docker Compose（PostgreSQL / Neo4j / ActiveMQ）
+ - [x] CI 骨架；`mvn test`、`npm run build`、compose config 本地通过
+-- [x] 17 条契约 / 35 个实现声明；19 个真实 golden；B01 三引擎 fixture
++- [x] 17 条契约 / 33 个实现声明；19 个真实 golden；B01 三引擎 fixture
+ - [x] 分工、契约 v1.0、流程、任务卡、开工说明、AI4SE 文档
+ - [ ] `movie_dw` 导入脚本 + PG executor + B01 端到端（M2，W1）
+ - [ ] 比较引擎实现 + 25 个单测（M2，W1）
+diff --git a/backend/src/main/java/com/example/datatrust/executor/postgres/README.md b/backend/src/main/java/com/example/datatrust/executor/postgres/README.md
+index afe59da..fd97ee5 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/postgres/README.md
++++ b/backend/src/main/java/com/example/datatrust/executor/postgres/README.md
+@@ -7,7 +7,7 @@
+ - JDBC 连接池、只读连接、语句超时、最大行数。
+ - PostgreSQL 方言处理：类型映射、`numeric`/`float8` 精度、时区。
+ - 结构自省：表、字段、主键、外键、行数。
+-- 实现 **13 条查询**：B01–B09、B11–B14。
++- 实现 **11 条查询**：B01、B02、B05–B09、B11–B14。
+ - Testcontainers PostgreSQL 集成测试。
+ 
+ ## 关键点
+@@ -21,12 +21,12 @@
+ 
+ - D1：Testcontainers + 连接配置。
+ - D2：introspection + B01/B02。
+-- D3–D4：B03–B09。
++- D3–D4：B05–B09。
+ - D5：24 项断言清单 + 前 6 项实现。
+ 
+ ## DoD
+ 
+-- 13 条查询与 golden 一致（允许 `1e-6` 浮点容差）。
++- 11 条查询与 golden 一致（允许 `1e-6` 浮点容差）。
+ - 只读与超时生效。
+ - 集成测试在 CI 可跑。
+ - `docs/engine-postgres.md` 记录方言差异与坑。
+diff --git a/docs/ai4se/m1.md b/docs/ai4se/m1.md
+index 588723b..dbc337e 100644
+--- a/docs/ai4se/m1.md
++++ b/docs/ai4se/m1.md
+@@ -30,7 +30,7 @@
+   - 14 个 JPA 实体与 Repository，`ddl-auto=validate` 通过。
+   - 三个深度块端口：`ComparisonEngine`、`RunOrchestrator`、`LineageService` 及 DTO。
+   - `scripts/import_golden.py`：把 ETL bench 的 19 个 golden 转成契约格式，不重算数值。
+-  - `suite.yaml` 对齐 17 条契约的真实参数/输出，填满 35 个 implementations。
++  - `suite.yaml` 对齐 17 条契约的真实参数/输出，填满 33 个 implementations。
+   - `FakeQueryExecutor`、B01 三引擎 fixture、`docs/kickoff.md`。
+   - 运行手册补 `sample.sqlite` 的来源、SHA-256、行数与 PG 导入责任边界。
+ - 接受 / 修改 / 拒绝：
+@@ -41,14 +41,14 @@
+   - `mvn -B -f backend/pom.xml test` → BUILD SUCCESS，1 个上下文测试通过，Flyway V1+V2 成功。
+   - `cd frontend && npm run build` → built in 1.73s。
+   - `docker compose -f docker/docker-compose.yml config --quiet` → OK。
+-  - 自写校验：178 个相对链接、全部文本 UTF-8 无 BOM、17 契约/35 实现/19 golden/3 fixture。
++  - 自写校验：178 个相对链接、全部文本 UTF-8 无 BOM、17 契约/33 实现/19 golden/3 fixture。
+ - 证据（文件 + commit）：
+   - `git log --oneline w1-kickoff`：`07659b7` → `ecab12b` → `291be2d` → 本次提交。
+   - tag `w1-kickoff` 指向最新提交。
+ - 遗留：
+   - `movie_dw` 导入脚本与 PG 建表 DDL 归 M2（依赖交付包 `建表参考.sql`）。
+   - 前端 mock 的问题状态仍是 4 态，需按 6 态统一（等状态机拍板）。
+-  - 35 vs 33、Hive fixture、组员认领待确认。
++  - 实现数量已定 33；Hive fixture、组员认领待确认。
+ 
+ ---
+ 
+diff --git a/docs/ai4se/phase-1-scaffold.md b/docs/ai4se/phase-1-scaffold.md
+index 1372363..a2f02a7 100644
+--- a/docs/ai4se/phase-1-scaffold.md
++++ b/docs/ai4se/phase-1-scaffold.md
+@@ -78,7 +78,7 @@
+ | M4 第一周做 B09/S01 | 增加 B01/B02，提前验证执行器 | 先打通最小链路 |
+ | M1 负责所有报告导出 | 质量报告渲染交给 M2 | 负载再平衡 |
+ 
+-> **2026-12-10 调整（本记录之后发生，保留原文以便追溯）**：前端主责由 M4 改为 M1；比较引擎归 M2，异步编排归 M3；B03/B04 也做 PG，因此 M2 实际为 **13 条**（原表写 11 条）。三块深度分工见 [`../roadmap.md`](../roadmap.md) 与 [`../roles.md`](../roles.md)。
++> **2026-12-10 调整（本记录之后发生，保留原文以便追溯）**：前端主责由 M4 改为 M1；比较引擎归 M2，异步编排归 M3；B03/B04 按 ETL 契约只做 Hive，因此 M2 为 **11 条**（与最初一致）。三块深度分工见 [`../roadmap.md`](../roadmap.md) 与 [`../roles.md`](../roles.md)。
+ 
+ ### 拒绝 / 未采纳
+ 
+diff --git a/docs/engine-postgres.md b/docs/engine-postgres.md
+index 702833b..188de39 100644
+--- a/docs/engine-postgres.md
++++ b/docs/engine-postgres.md
+@@ -9,9 +9,9 @@
+ - 驱动：`org.postgresql:postgresql`
+ - 连接串示例：`jdbc:postgresql://localhost:5432/movie_dw`
+ 
+-## 查询范围（13 条）
++## 查询范围（11 条）
+ 
+-B01–B09、B11–B14（共 13 条；B03/B04 也做 PG 实现）。
++B01、B02、B05–B09、B11–B14（共 11 条；B03/B04 按 ETL 契约只做 Hive）。
+ 
+ ## 方言与坑
+ 
+@@ -41,7 +41,7 @@ mvn -f backend/pom.xml test -Dtest=PostgresExecutorTest
+ 
+ ## 待办
+ 
+-- [ ] 第一周补全 13 条 SQL 与文件头注释。
++- [ ] 第一周补全 11 条 SQL 与文件头注释。
+ - [ ] 记录每条查询的实际耗时与执行计划。
+ - [ ] 与 bench 的 Python 结果做 B01/B02/B09 交叉验证。
+ - [ ] 补充索引建议（只记录，不改上游 schema）。
+diff --git a/docs/kickoff.md b/docs/kickoff.md
+index 6184ab3..201a181 100644
+--- a/docs/kickoff.md
++++ b/docs/kickoff.md
+@@ -13,7 +13,7 @@
+ | 12 张表实体 + Repository | `backend/src/main/java/.../{catalog,suite,assertion,issue,gate,lineage,observation,report}/` | ✅ |
+ | 三个深度块端口 | `compare/ComparisonEngine.java`、`suite/RunOrchestrator.java`、`lineage/LineageService.java` | ✅ 冻结 |
+ | 契约 v1.0 | [`contracts.md`](contracts.md) | ✅ 冻结 |
+-| 17 条契约 / 35 个实现 | `packs/movie-dw/suite.yaml` | ✅ |
++| 17 条契约 / 33 个实现 | `packs/movie-dw/suite.yaml` | ✅ |
+ | 真实 golden（19 个） | `packs/movie-dw/golden/` | ✅ 来自 ETL bench |
+ | B01 三引擎回放 | `packs/movie-dw/fixtures/queryresult/` | ✅ |
+ | 测试替身 | `backend/src/test/java/.../testsupport/FakeQueryExecutor.java` | ✅ |
+@@ -93,7 +93,7 @@ main                     保护分支，始终可构建
+ |---|---|---|
+ | 每周一、四 21:00 | 站会（15 分钟） | 昨天 / 今天 / 阻塞 |
+ | 每周三、六 | 集成 | `main` 可构建，CI 绿 |
+-| W2 末 | 全量联调 | 17 条用例、35 个实现可跑 |
++| W2 末 | 全量联调 | 17 条用例、33 个实现可跑 |
+ | W3 中 | 彩排 | 6 页无 mock，报告可导出 |
+ | 2026-12-30 | 答辩 | 20 分钟英文 + Q&A |
+ 
+@@ -101,7 +101,7 @@ main                     保护分支，始终可构建
+ 
+ | # | 事项 | 当前默认 | 需要谁确认 |
+ |---|---|---|---|
+-| 1 | 35 个实现（B03/B04 也做 PG） | 35 | 全员 |
++| 1 | 实现数量 | 33（严格按 ETL 契约，B03/B04 只做 Hive） | 已定 |
+ | 2 | 问题状态机 6 态 | OPEN/TRIAGED/FIXING/VERIFIED/CLOSED/ACCEPTED | M1 + M2 |
+ | 3 | Gate WARN 只用于已接受豁免 | 是 | 全员 |
+ | 4 | Hive 只做 fixture 回放，不现场启动 | 是 | M3 |
+diff --git a/docs/roadmap.md b/docs/roadmap.md
+index f433e5e..be01732 100644
+--- a/docs/roadmap.md
++++ b/docs/roadmap.md
+@@ -200,7 +200,7 @@ M1 前置（第 6 节）
+ | **12-12** | 目录发布 | 三人拿到任务卡，`mvn test` 绿，能独立提交 PR |
+ | W1 末 | 三个深度块有第一版 | 比较引擎单测绿；编排能跑 Fake；血缘能出 B05 图 |
+ | W2 中点 | 真实链路打通 | B01 在 PG 上端到端；前端 3 页接真实 API |
+-| W2 末 | 全量 | 17 条用例、35 个实现可跑；断言/问题/Gate 可用 |
++| W2 末 | 全量 | 17 条用例、33 个实现可跑；断言/问题/Gate 可用 |
+ | W3 末 | 彩排 | 6 页无 mock；报告可导出；PDF/slides 完成 |
+ 
+ ## 6. 发布目录前必须完成（M1 前置，不列入路线图）
+@@ -214,7 +214,7 @@ M1 前置（第 6 节）
+ | 3 | 12 张表的实体 + Repository | `catalog/`、`suite/` 等 | M3/M4 | ✅ |
+ | 4 | 三个端口接口落成 Java 文件 | `ComparisonEngine`、`RunOrchestrator`、`LineageService` | M2/M3/M4 | ✅ |
+ | 5 | `contracts.md` v1.0 冻结 | 接口、DTO、golden schema、状态机、血缘 kind | 全员 | ✅ |
+-| 6 | `suite.yaml` 填满 35 条 implementations | 配置 | M2/M3/M4 | ✅ |
++| 6 | `suite.yaml` 填满 33 条 implementations | 配置 | M2/M3/M4 | ✅ |
+ | 7 | 19 个 golden + B01 三引擎 fixture | 真实 bench 数据 | M2 | ✅ |
+ | 8 | `FakeQueryExecutor` | 测试替身 | M3 | ✅ |
+ | 9 | 任务卡 `docs/tasks/m2.md`、`m3.md`、`m4.md` | 文档 | 全员 | ✅ |
+@@ -228,7 +228,7 @@ M1 前置（第 6 节）
+ 
+ | # | 问题 | 影响 | 当前默认 | 状态 |
+ |---|---|---|---|---|
+-| 1 | 35 还是 33 个实现 | 查询分配与工作量 | 35（B03/B04 也做 PG） | 已按 35 落档，待组员确认 |
++| 1 | 实现数量 | 查询分配与工作量 | 33（B03/B04 只做 Hive） | ✅ 已定 |
+ | 2 | 问题状态机几态 | DB 与前端不一致 | 6 态 + `WONTFIX` 兼容位 | 已按 6 态落 V2，前端待改 |
+ | 3 | Gate 的 WARN 语义 | 100% 口径下是否允许 | 只允许“已接受豁免”用 WARN | 已落 `gate.yaml` |
+ | 4 | golden 来源 | 是否重新录制 | 从 ETL bench 导入 | ✅ 19 个已导入 |
+diff --git a/docs/roles.md b/docs/roles.md
+index d10bdf6..f5dc6af 100644
+--- a/docs/roles.md
++++ b/docs/roles.md
+@@ -61,14 +61,14 @@
+ | `docker` / CI | M3 | M1 | 容器、Actions |
+ | `docs` / AI4SE | M1 | 全员 | 架构、日志汇总 |
+ 
+-## 5. 查询实现分配（35 条）
++## 5. 查询实现分配（33 条）
+ 
+ | 查询 | Tier | Stores | M2 PG | M3 Hive | M4 Neo4j |
+ |---|---|---|---|---|---|
+ | B01 | core | 三库 | ✓ | ✓ | ✓ |
+ | B02 | core | 三库 | ✓ | ✓ | ✓ |
+-| B03 | coverage | PG+Hive | ✓ | ✓ | - |
+-| B04 | coverage | PG+Hive | ✓ | ✓ | - |
++| B03 | coverage | Hive | - | ✓ | - |
++| B04 | coverage | Hive | - | ✓ | - |
+ | B05 | core | 三库 | ✓ | ✓ | ✓ |
+ | B06 | core | 三库 | ✓ | ✓ | ✓ |
+ | B07 | core | 三库 | ✓ | ✓ | ✓ |
+@@ -85,10 +85,10 @@
+ 
+ **工作量**
+ 
+-- M2：8 条 core + B03/B04 + B12–B14 = **13 条**
++- M2：8 条 core + B12–B14 = **11 条**
+ - M3：8 条 core + B03/B04 = **10 条**
+ - M4：8 条 core + B10 + S01–S03 = **12 条**
+-- 合计 **35 条**
++- 合计 **33 条**
+ 
+ > core 的 8 条三库都要实现，但各引擎由各自 owner 负责；跨引擎比较是 M2 的比较引擎，不是某个 owner 的私活。
+ 
+@@ -134,13 +134,13 @@
+ 
+ - PG 执行器：只读、超时、行数上限、方言。
+ - PG introspection。
+-- 13 条 PG 查询。
++- 11 条 PG 查询。
+ - Testcontainers PG 集成测试。
+ 
+ **DoD**
+ 
+ - 比较引擎单测全绿，8 类边界齐全。
+-- 13 条查询与 golden 一致。
++- 11 条查询与 golden 一致。
+ - 差异 JSON 与前端差异页字段对齐。
+ 
+ ---
+@@ -227,7 +227,7 @@
+ | 周 | M1 | M2 | M3 | M4 |
+ |---|---|---|---|---|
+ | W1 | 迁移、实体、导入、契约 v1.0、发布目录 | 比较引擎 + 8 类边界单测 | 状态机 + 幂等 + 重试 | 节点/边模型 + BFS |
+-| W2 | 断言、问题、Gate、报告、API、前端 3 页 | PG 适配器 + 13 条查询 + 跨引擎联调 | Hive/fixture + 10 条查询 + CI | Neo4j + 图归一化 + 12 条 Cypher |
++| W2 | 断言、问题、Gate、报告、API、前端 3 页 | PG 适配器 + 11 条查询 + 跨引擎联调 | Hive/fixture + 10 条查询 + CI | Neo4j + 图归一化 + 12 条 Cypher |
+ | W3 | 前端剩余 3 页 + 集成 + AI4SE 汇总 | 差异页联调 + 测试/文档 | Docker/CI 收尾 + 测试/文档 | 覆盖页联调 + 测试/文档 |
+ 
+ > 全员 W3 共同：彩排、报告、slides、提交包。
+@@ -239,7 +239,7 @@
+ | 12-12 | 目录发布 | 三人拿到任务卡；`mvn test` 绿；能独立提 PR |
+ | W1 末 | 三个深度块第一版 | 比较单测绿；编排能跑 Fake；血缘能出 B05 图 |
+ | W2 中点 | 真实链路 | B01 在 PG 端到端；前端 3 页接真实 API |
+-| W2 末 | 全量 | 17 条用例、35 个实现可跑；断言/问题/Gate 可用 |
++| W2 末 | 全量 | 17 条用例、33 个实现可跑；断言/问题/Gate 可用 |
+ | W3 末 | 彩排 | 6 页无 mock；报告可导出；PDF/slides 完成 |
+ 
+ ## 11. 负载平衡
+@@ -247,7 +247,7 @@
+ | 风险 | 信号 | 对策 |
+ |---|---|---|
+ | M1 过载 | 前端接线超 2 人日/周 | 断言配置交 M2；报告渲染交 M2；运行页交 M3 |
+-| M2 过载 | 13 条查询 + 比较引擎 | B03/B04 的 PG 版本交 M1 写 SQL（比较引擎仍归 M2） |
++| M2 过载 | 11 条查询 + 比较引擎 | 报告渲染交 M1；S02/S03 可延后（比较引擎仍归 M2） |
+ | M3 较轻 | 编排提前完成 | 接前端 CI、Docker 收尾、1 个页面 reviewer |
+ | M4 过载 | 12 条 Cypher + 血缘 | S01–S03 降级为 fixture；血缘先出矩阵再出图 |
+ | Hive 环境重 | 连不上/启动慢 | fixture 回放；现场只承诺 PG/Neo4j |
+@@ -268,11 +268,17 @@
+ > 3 个主亮点：**JMS（M3）**、**全面测试（M2）**、**API 文档（M1）**；Docker/CI 是 L5 支撑。
+ > 其余 20%（创意 5%、协作 5%、源码 5%、文档 5%）由全员共同承担。
+ 
+-## 13. 待确认
++## 13. 决策状态
++
++**已定**
++
++- 实现数量：**33**（严格按 ETL 契约，B03/B04 只做 Hive；M2 11 / M3 10 / M4 12）。
++- golden 来源：从 ETL bench 导入，不重新录制。
++- 前端主责：M1；比较引擎：M2；异步编排：M3；血缘：M4。
++
++**待确认**
+ 
+ 1. 角色认领：谁做 M1/M2/M3/M4？
+-2. 35 条实现（B03/B04 含 PG）是否确认？
+-3. 问题状态机是否统一为 6 态？
+-4. golden 是否从 ETL bench 结果导入？
+-5. Hive 是否接受 fixture 作为演示口径？
+-6. 节奏：每日站会 + 每周 2 次集成 + 1 次彩排是否可行？
++2. 问题状态机：6 态 + `WONTFIX` 兼容位，还是严格 6 态？
++3. Hive：接受 fixture 作为演示口径，还是有可用环境录一次真实结果？
++4. 节奏：每日站会 + 每周 2 次集成 + 1 次彩排是否可行？
+diff --git a/docs/tasks/m2.md b/docs/tasks/m2.md
+index b545a49..493f596 100644
+--- a/docs/tasks/m2.md
++++ b/docs/tasks/m2.md
+@@ -6,7 +6,7 @@
+ ## 1. 目标
+ 
+ 1. 交付 `ComparisonEngine`：对 golden 和跨引擎两种场景，给出可定位的差异。
+-2. 交付 PostgreSQL 执行器与 13 条查询，作为比较引擎的真实输入。
++2. 交付 PostgreSQL 执行器与 11 条查询，作为比较引擎的真实输入。
+ 
+ ## 2. 为什么归你
+ 
+@@ -20,7 +20,7 @@
+ backend/src/main/java/com/example/datatrust/
+ ├─ compare/                 # 你的主战场
+ └─ executor/postgres/       # 你的适配器
+-packs/movie-dw/queries/postgres/   # 13 个 .sql
++packs/movie-dw/queries/postgres/   # 11 个 .sql
+ docs/compare.md                    # 你写
+ docs/engine-postgres.md            # 你维护
+ ```
+@@ -58,7 +58,7 @@ ComparisonOutcome compare(ComparisonInput input);
+ | D1 | `Normalizer` + `RowHasher` + 单测 |
+ | D2 | `ComparisonEngineImpl` + `Diff` + 单测 |
+ | D3 | PG 执行器 + introspector |
+-| D4 | 13 条查询（B01–B14 中你的部分） |
++| D4 | 11 条查询（B01、B02、B05–B09、B11–B14） |
+ | D5 | 跨引擎比较联调 + `docs/compare.md` |
+ 
+ ## 7. 验收命令
+@@ -70,14 +70,14 @@ mvn -Dtest='Postgres*Test' test      # 需要 Docker
+ 
+ - 8 类边界全绿；
+ - 1 万行 < 1 秒；
+-- 13 条查询结果与 golden 一致（B01 先跑通）。
++- 11 条查询结果与 golden 一致（B01 先跑通）。
+ 
+ ## 8. DoD
+ 
+ - [ ] 接口实现 + 单测 ≥ 25 个
+ - [ ] 差异 JSON 字段与前端差异页对齐
+ - [ ] PG 执行器只读、超时、行数上限
+-- [ ] 13 条 `.sql` 可执行
++- [ ] 11 条 `.sql` 可执行
+ - [ ] `docs/compare.md` 写清“为什么不选另一种规则”
+ - [ ] PR 至少 1 人评审（M1）
+ 
+diff --git a/packs/movie-dw/README.md b/packs/movie-dw/README.md
+index 2b258dd..7f02251 100644
+--- a/packs/movie-dw/README.md
++++ b/packs/movie-dw/README.md
+@@ -7,7 +7,7 @@
+ 
+ ```text
+ packs/movie-dw/
+-├─ suite.yaml              17 条契约 / 35 个引擎实现
++├─ suite.yaml              17 条契约 / 33 个引擎实现
+ ├─ rules.yaml              数据质量规则（24 项断言的子集 + 导入说明）
+ ├─ gate.yaml               Gate 策略（100% 口径）
+ ├─ engines/
+@@ -15,7 +15,7 @@ packs/movie-dw/
+ │  ├─ hive.yaml            M3
+ │  └─ neo4j.yaml           M4
+ ├─ queries/
+-│  ├─ postgres/            M2：B01–B09、B11–B14
++│  ├─ postgres/            M2：B01、B02、B05–B09、B11–B14
+ │  ├─ hive/                M3：B01–B09、B11
+ │  └─ neo4j/               M4：B01、B02、B05–B11、S01–S03
+ ├─ golden/                 19 个 golden（17 条契约 + B03/B14 变体）
+@@ -25,7 +25,7 @@ packs/movie-dw/
+ ## 契约与实现
+ 
+ - **17 条契约**：B01–B14（业务）、S01–S03（展示）。
+-- **35 个实现**：同一契约在不同引擎上的查询实现；分配见 [`../../docs/roles.md`](../../docs/roles.md) §5。
++- **33 个实现**：同一契约在不同引擎上的查询实现；分配见 [`../../docs/roles.md`](../../docs/roles.md) §5。
+ - `suite.yaml` 只引用文件，不内联 SQL/Cypher；查询正文在 `queries/{engine}/`。
+ - 参数、输出列、排序与 golden 的对应关系以 `suite.yaml` 为准。
+ 
+diff --git a/packs/movie-dw/fixtures/README.md b/packs/movie-dw/fixtures/README.md
+index aff94dc..b4a7845 100644
+--- a/packs/movie-dw/fixtures/README.md
++++ b/packs/movie-dw/fixtures/README.md
+@@ -21,7 +21,9 @@ fixtures/
+   "columns": ["year", "entity_count"],
+   "rows": [[1900, 1], [1903, 1]],
+   "elapsedMs": 12,
+-  "truncated": false
++  "truncated": false,
++  "source": "synthetic-from-golden",
++  "note": "仅用于比较引擎开发；不是真实引擎执行结果。"
+ }
+ ```
+ 
+@@ -30,6 +32,17 @@ fixtures/
+ - 三个引擎的 `B01` 行集**完全相同**，只是顺序不同；比较结果应为 PASS。
+ - 当前只有 B01 样例；M3 按需为其余用例录制/生成 fixture。
+ 
++## 两种 fixture，不能混用
++
++| `source` | 含义 | 能用在哪 |
++|---|---|---|
++| `synthetic-from-golden` | 从 golden 复制并打乱行序 | 比较引擎单测、前端联调、CI |
++| `recorded` | 从真实引擎执行后录制 | 验收证据、演示、报告 |
++
++- **synthetic 不能当作 Hive/PG/Neo4j 的验收证据**：那等于拿标准答案和标准答案比较，比较结果没有验证意义。
++- 验收运行时，`test_result` 必须记录 `source`；Gate 和报告要区分“现场”与“回放”。
++- 录制真实 fixture 时，在文件里补：`source: recorded`、`recordedAt`、`engineVersion`、`queryHash`、`recordedBy`。
++
+ ## 用法
+ 
+ - `FakeQueryExecutor`：测试里按 caseId 返回预置 `QueryResult`。
+@@ -38,5 +51,5 @@ fixtures/
+ ## 与 golden 的关系
+ 
+ - fixture 是“被测引擎返回了什么”，golden 是“标准答案应该是什么”。
+-- 生成方式：以 `golden/B01.json` 为基准，固定随机种子打乱行序；不修改数值。
++- 当前 B01 三个 fixture 是 synthetic：以 `golden/B01.json` 为基准，固定随机种子打乱行序；不修改数值。
+ - 真实回放由 M3 从目标库执行后录制，数值必须来自实际查询，不能手写。
+diff --git a/packs/movie-dw/fixtures/queryresult/B01-hive.json b/packs/movie-dw/fixtures/queryresult/B01-hive.json
+index 68c1ee6..695bf4b 100644
+--- a/packs/movie-dw/fixtures/queryresult/B01-hive.json
++++ b/packs/movie-dw/fixtures/queryresult/B01-hive.json
+@@ -488,5 +488,7 @@
+   ],
+   "engine": "hive",
+   "elapsedMs": 48,
+-  "truncated": false
++  "truncated": false,
++  "source": "synthetic-from-golden",
++  "note": "仅用于比较引擎开发；不是真实引擎执行结果。"
+ }
+diff --git a/packs/movie-dw/fixtures/queryresult/B01-neo4j.json b/packs/movie-dw/fixtures/queryresult/B01-neo4j.json
+index bd7a348..9eae054 100644
+--- a/packs/movie-dw/fixtures/queryresult/B01-neo4j.json
++++ b/packs/movie-dw/fixtures/queryresult/B01-neo4j.json
+@@ -488,5 +488,7 @@
+   ],
+   "engine": "neo4j",
+   "elapsedMs": 23,
+-  "truncated": false
++  "truncated": false,
++  "source": "synthetic-from-golden",
++  "note": "仅用于比较引擎开发；不是真实引擎执行结果。"
+ }
+diff --git a/packs/movie-dw/fixtures/queryresult/B01-postgres.json b/packs/movie-dw/fixtures/queryresult/B01-postgres.json
+index 70b5e7e..5df4228 100644
+--- a/packs/movie-dw/fixtures/queryresult/B01-postgres.json
++++ b/packs/movie-dw/fixtures/queryresult/B01-postgres.json
+@@ -488,5 +488,7 @@
+   ],
+   "engine": "postgres",
+   "elapsedMs": 12,
+-  "truncated": false
++  "truncated": false,
++  "source": "synthetic-from-golden",
++  "note": "仅用于比较引擎开发；不是真实引擎执行结果。"
+ }
+diff --git a/packs/movie-dw/queries/postgres/README.md b/packs/movie-dw/queries/postgres/README.md
+index 3b99368..7f0cfc0 100644
+--- a/packs/movie-dw/queries/postgres/README.md
++++ b/packs/movie-dw/queries/postgres/README.md
+@@ -1,6 +1,6 @@
+ # queries/postgres — PostgreSQL 查询实现
+ 
+-> Owner：**M2** ｜ 数量：**13 条**
++> Owner：**M2** ｜ 数量：**11 条**
+ 
+ ## 文件
+ 
+@@ -8,8 +8,6 @@
+ |---|---|---|
+ | `B01.sql` | 年度电影数 | 先做；`entity.year` 非空 |
+ | `B02.sql` | 年度评论量与均分 | 过滤 `v8_class='movie'` |
+-| `B03.sql` | 月度/季度评论量 | `granularity` 参数；无评论期间补 0 |
+-| `B04.sql` | 周几评论量 | 固定 7 行；周一=1 |
+ | `B05.sql` | 片名检索与版本数 | 标题大小写不敏感 |
+ | `B06.sql` | 导演作品数 | `strict` 口径 |
+ | `B07.sql` | 演员参演/主演作品数 | `ordering` 数字判断 |
+diff --git a/packs/movie-dw/suite.yaml b/packs/movie-dw/suite.yaml
+index f7288dc..83edc30 100644
+--- a/packs/movie-dw/suite.yaml
++++ b/packs/movie-dw/suite.yaml
+@@ -45,26 +45,24 @@ suite:
+       title: 月度/季度评论量
+       tier: coverage
+       severity: MEDIUM
+-      owners: [M2, M3]
++      owners: [M3]
+       params: { year: 2010, granularity: month }
+       output: [period, review_count]
+       golden: golden/B03.json
+       goldenVariants:
+         quarter: golden/B03.quarter.json
+       implementations:
+-        - { engine: postgres, language: SQL, file: queries/postgres/B03.sql }
+         - { engine: hive,     language: SQL, file: queries/hive/B03.sql }
+ 
+     - queryId: B04
+       title: 周几评论量
+       tier: coverage
+       severity: MEDIUM
+-      owners: [M2, M3]
++      owners: [M3]
+       params: { year_from: 1900, year_to: 2030 }
+       output: [weekday, review_count]
+       golden: golden/B04.json
+       implementations:
+-        - { engine: postgres, language: SQL, file: queries/postgres/B04.sql }
+         - { engine: hive,     language: SQL, file: queries/hive/B04.sql }
+ 
+     - queryId: B05

@@ -1,0 +1,54 @@
+# 被引用 commit 的 `git show` 存档
+
+> 由 `scripts/export_ai4se_commits.py` 生成，请勿手改；交付前重新运行即可刷新。
+> 覆盖范围：`HEAD` 可达的全部 45 个 commit（截至生成时）。
+> 每个文件是对应 commit 的完整 `git show --format=fuller --stat --patch` 输出；
+> 合并提交使用 `-m --first-parent`，展示相对第一父提交带进来的改动。
+
+| Commit | 日期 | 主题 | 被引用于 |
+|---|---|---|---|
+| [`07659b7`](07659b7.txt) | 2026-12-10 | chore: initial scaffold for DataTrust acceptance platform | m1.md、phase-1-scaffold.md、stages.md |
+| [`ecab12b`](ecab12b.txt) | 2026-12-10 | feat(pack): import real bench golden, align suite with 17 contracts, add kickoff | m1.md、stages.md |
+| [`291be2d`](291be2d.txt) | 2026-12-10 | docs: align query counts, gate policy v1.0, add scripts README | m1.md、stages.md |
+| [`1dcdef3`](1dcdef3.txt) | 2026-12-10 | docs: refresh README status for w1-kickoff | — |
+| [`0611d79`](0611d79.txt) | 2026-12-10 | docs(ai4se): record W1 kickoff work and fix stale frontend owner | — |
+| [`3d4811e`](3d4811e.txt) | 2026-12-10 | refactor(scope): follow ETL contract with 33 implementations | stages.md |
+| [`2f59031`](2f59031.txt) | 2026-12-10 | feat(issue): collapse lifecycle to 4 states | stages.md |
+| [`78b62ea`](78b62ea.txt) | 2026-12-11 | feat(evidence): track evidence source per test result | stages.md |
+| [`6f373fe`](6f373fe.txt) | 2026-12-11 | docs: clarify golden vs actual, and single-node Hive sufficiency | stages.md |
+| [`067f906`](067f906.txt) | 2026-12-11 | feat(docker): add single-node Spark for Hive, drop synthetic fixtures | stages.md |
+| [`daa346d`](daa346d.txt) | 2026-12-11 | docs: align release docs with V1-V4 and live Hive | — |
+| [`788845b`](788845b.txt) | 2026-12-11 | docs(contracts): document gate score and fixture sources | — |
+| [`249ec03`](249ec03.txt) | 2026-12-11 | docs: align kickoff date and M2 AI4SE ownership | — |
+| [`e1ba32a`](e1ba32a.txt) | 2026-12-11 | docs(frontend): mark mock numbers as demo-only | — |
+| [`8eefe69`](8eefe69.txt) | 2026-12-11 | feat(api): import suite.yaml, run API, issue ledger, unified errors | stages.md |
+| [`ce1f148`](ce1f148.txt) | 2026-12-11 | feat(gate): evaluate acceptance gate and sync the issue ledger | stages.md |
+| [`599792a`](599792a.txt) | 2026-12-11 | feat(web): wire the console to the real API | stages.md |
+| [`466482f`](466482f.txt) | 2026-12-11 | feat(issues): let people log findings by hand | stages.md |
+| [`93f791f`](93f791f.txt) | 2026-12-14 | feat(contract): carry evidence source on results and register engines from the pack | m1.md、stages.md |
+| [`21e3630`](21e3630.txt) | 2026-12-14 | feat(suite): add the single-case execution path from plan to evidence | m1.md、stages.md |
+| [`65fcf72`](65fcf72.txt) | 2026-12-14 | feat(diff): show golden and engine rows side by side per case | m1.md、stages.md |
+| [`4f649ef`](4f649ef.txt) | 2026-12-14 | docs: pin down the assertion contract and record the seam work | — |
+| [`b71878b`](b71878b.txt) | 2026-12-14 | docs(contract): bump to v1.1 and list the additive changes | stages.md |
+| [`30bf253`](30bf253.txt) | 2026-12-14 | fix(ui): stop the run status from impersonating the gate verdict | stages.md |
+| [`9f5a710`](9f5a710.txt) | 2026-12-14 | feat(pack): show where contract files go and what is still missing | stages.md |
+| [`61bb255`](61bb255.txt) | 2026-12-14 | docs: align the task cards with the code before the team starts | stages.md |
+| [`b98d3da`](b98d3da.txt) | 2026-12-14 | feat(data): build the acceptance database the golden files were made from | stages.md |
+| [`395becf`](395becf.txt) | 2026-12-14 | docs(runbook): say plainly that the delivery package is the full dataset, not the sample | — |
+| [`73b616b`](73b616b.txt) | 2026-12-14 | docs(runbook): note that sample.sqlite is a generated file, absent after a fresh clone | m4.md |
+| [`a2ae025`](a2ae025.txt) | 2026-12-17 | 完成归一化和行哈希 | m2.md、stages.md |
+| [`feb8e5b`](feb8e5b.txt) | 2026-12-17 | fix(suite): retain null filters in movie golden parameters | m4.md、stages.md |
+| [`0b4d09c`](0b4d09c.txt) | 2026-12-17 | feat(neo4j): run read-only Cypher and normalize graph cells | m4.md、stages.md |
+| [`22cc724`](22cc724.txt) | 2026-12-17 | feat(pack): implement the twelve movie queries for Neo4j | m4.md、stages.md |
+| [`1271a8d`](1271a8d.txt) | 2026-12-17 | test(neo4j): verify imported suite plans against sample goldens | m4.md、stages.md |
+| [`19262bc`](19262bc.txt) | 2026-12-17 | 完成比较引擎，实现哈希匹配、浮点容差增广路匹配、字段级差异分析及Golden验证测试 | m2.md、stages.md |
+| [`27b21fb`](27b21fb.txt) | 2026-12-17 | feat(lineage): trace downstream impact and historical gate evidence | m4.md、stages.md |
+| [`e5c2b47`](e5c2b47.txt) | 2026-12-17 | docs(m4): record acceptance checks and review notes | stages.md |
+| [`c5ef506`](c5ef506.txt) | 2026-12-17 | 完成PostgreSQL查询执行器、数据库连接管理与Schema元数据探查，补充单元测试及集成测试 | m2.md、stages.md |
+| [`5f04ede`](5f04ede.txt) | 2026-12-17 | 完成11条PostgreSQL基准查询，补充Golden一致性验证、API测试及相关文档 | m2.md、stages.md |
+| [`be001d1`](be001d1.txt) | 2026-12-17 | 完成24项PostgreSQL数据质量规则配置，补充规则校验、抽样库验收测试及相关文档 | m2.md、stages.md |
+| [`0bbd99e`](0bbd99e.txt) | 2026-12-17 | 完成比较引擎索引优化与B09查询性能优化，补充性能基准测试、Python Bench交叉验证及测试证据归档 | m2.md、stages.md |
+| [`7cb4345`](7cb4345.txt) | 2026-12-17 | 完善一致性比较引擎文档，补充差异定位说明、PostgreSQL索引优化建议 | m2.md、stages.md |
+| [`b2443b0`](b2443b0.txt) | 2026-12-17 | AI4SE | stages.md |
+| [`e44f638`](e44f638.txt) | 2026-12-18 | Merge pull request #2 from napper-d/feat/M2 | stages.md |
+| [`bb83af6`](bb83af6.txt) | 2026-12-18 | Merge remote-tracking branch 'origin/feat/m4-lineage' | stages.md |

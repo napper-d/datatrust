@@ -1,0 +1,143 @@
+commit 7cb4345079c328084525f7d1357fd8db55d1585d
+Author:     huangmaojun666 <3487602092@qq.com>
+AuthorDate: Thu Dec 17 20:04:51 2026 +0800
+Commit:     huangmaojun666 <3487602092@qq.com>
+CommitDate: Thu Dec 17 20:04:51 2026 +0800
+
+    完善一致性比较引擎文档，补充差异定位说明、PostgreSQL索引优化建议
+---
+ .../java/com/example/datatrust/compare/README.md   | 59 ++--------------------
+ docs/README.md                                     |  1 +
+ docs/compare.md                                    | 29 +++++++++++
+ docs/engine-postgres.md                            |  5 +-
+ 4 files changed, 39 insertions(+), 55 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/compare/README.md b/backend/src/main/java/com/example/datatrust/compare/README.md
+index 96a36a7..3776d2d 100644
+--- a/backend/src/main/java/com/example/datatrust/compare/README.md
++++ b/backend/src/main/java/com/example/datatrust/compare/README.md
+@@ -1,56 +1,7 @@
+-# compare — 归一化、比较与差异
++# compare — 一致性比较引擎
+ 
+-> Owner：**M2**（一致性比较引擎）
++[比较规则与联调说明](../../../../../../../../docs/compare.md)涵盖列对齐、重复行、浮点容差及差异页字段。
+ 
+-## 职责
+-
+-- 列映射与类型归一化：数值、字符串、时间、布尔。
+-- NULL / NaN / Infinity / `-0.0` 统一处理。
+-- 浮点容差（默认 `1e-6`），小数位按契约配置。
+-- 行序无关比较：按规范化行哈希查找候选行，并保留重复次数。
+-- 差异输出：缺失行、多余行、字段级不一致、行数不一致。
+-- 与 golden 比较，产出 `PASS` / `FAIL` 与可读 diff。
+-
+-## 已交付的地基（M1，可以直接用）
+-
+-- [`ValueEquality`](ValueEquality.java)：取值相等与行 key 的唯一规则（`null`、数值容差、`trim + lowercase`）。
+-  比较引擎和差异视图都调用它，**不要另写一套**，否则会出现「Gate 说 PASS、差异页说 MISMATCH」。
+-- `ComparisonEngine` / `ComparisonInput` / `ComparisonOutcome` / `Diff` 四个类型已冻结，见契约 §9.1。
+-  [ComparisonEngineImpl](ComparisonEngineImpl.java) 已注册为 Spring Bean。CaseRunner 先对齐列，再通过 KeyedComparisonEngine 传入套件的 key 列。
+-
+-## 算法要点
+-
+-1. 默认按行标识的规范文本、行哈希排序。行标识精确匹配，数值容差只用于其他字段。位置模式直接逐行比较。
+-2. 对实际行建立哈希索引，逐值复核并一对一配对。哈希不同的浮点数仍可能在容差内相等。
+-3. 对未配对行，在相同行标识内寻找增广路，允许调整已有配对。排序成本为 O(n log n)，哈希索引平均为 O(n)。无键或大量重复键且存在容差歧义时，重新匹配可能显著变慢。
+-4. missing 和 extra 分别统计两侧未匹配行。mismatched 对同键差异补充字段解释，rowIndex 为排序后的期望行下标。三类数量不能直接相加。无键且无序的多行结果仅报告行差集。
+-5. resultHash 覆盖实际结果的列定义和所有行指纹。最终结论取决于配对结果。
+-
+-- 不逐行两两扫描（bench 的 `compare.py` 是 O(n×m)，这里是实质改进）。
+-- 哈希必须包含列顺序与归一化后的值。
+-- 差异保留原始值，便于定位。
+-
+-## 不做
+-
+-- 模糊匹配、语义等价、LLM 判断。
+-- 跨引擎的“自动修数据”。
+-
+-## 第一周
+-
+-排期以 [`docs/tasks/m2.md`](../../../../../../../../docs/tasks/m2.md) 为准：
+-
+-- D1：`Normalizer` + `RowHasher` + 单测。
+-- D2：`ComparisonEngineImpl` + `Diff` + 单测。
+-- D3–D4：PG 执行器 + 11 条查询。
+-- D5：跨引擎比较联调 + `docs/compare.md`。
+-
+-## DoD
+-
+-- 单元测试覆盖 NULL、浮点、`-0.0`、行序、重复行、空结果。
+-- 1 万行比较在 1 秒内完成（本地基准）。
+-- 差异可直接渲染到 UI。
+-
+-## 相关
+-
+-- [契约](../../../../../../../../docs/contracts.md)
+-- [测试策略](../../../../../../../../docs/testing.md)
++- [ComparisonEngineImpl](ComparisonEngineImpl.java) 实现无状态的一对一行匹配。
++- [ValueEquality](ValueEquality.java) 供比较引擎和差异页共用。变更相等规则时同步核对 [Normalizer](Normalizer.java)、[RowHasher](RowHasher.java) 和候选索引，避免漏掉可匹配行。
++- 在 backend 目录运行 `mvn "-Dtest=Comparison*Test,ValueEqualityTest,ResultAlignmentTest,CaseDiffComposerTest" test`。性能基准[单独运行](../../../../../../../../docs/evidence/m2-stage6/README.md)。
+diff --git a/docs/README.md b/docs/README.md
+index 4ae6dbc..d8b82f1 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -28,6 +28,7 @@
+ | [contracts.md](contracts.md) | SPI、YAML schema、API、错误模型、冻结流程 | M1 |
+ | [workflow.md](workflow.md) | 分支、PR、会议、DoD、提交规范 | M1 |
+ | [testing.md](testing.md) | 测试金字塔、Testcontainers、交叉验证、CI | M2 |
++| [compare.md](compare.md) | 一致性判定、匹配算法与差异页字段 | M2 |
+ | [runbook.md](runbook.md) | 环境、命令、端口、排错 | M3 |
+ | [engine-postgres.md](engine-postgres.md) | PG 方言、坑、验证 | M2 |
+ | [engine-hive.md](engine-hive.md) | Hive 限制、fixture、验证 | M3 |
+diff --git a/docs/compare.md b/docs/compare.md
+new file mode 100644
+index 0000000..2f849ef
+--- /dev/null
++++ b/docs/compare.md
+@@ -0,0 +1,29 @@
++# 一致性判定与差异定位
++
++每个引擎独立与同一版本的 golden 比较。两个引擎可能同时漏掉同一行，所以引擎间的横向对照只帮助定位问题。验收使用 `movie_dw_sample` 和 `20261202-sample`。抽样库的 24 项质量规则仅作冒烟测试，不能推断全量质量。例如 `entity.year` 空值率在抽样库约为 1%，全量库约为 61.78%。
++
++## 接入流程
++
++1. `CaseRunner` 调用 `ResultAlignment.align`，按 golden 列名重排列，忽略列名的大小写和首尾空白。缺列、多列或返回列重名会报错。直接调用比较器时，调用方须先对齐两侧列，因为 `ComparisonInput` 只携带一份列名。当前运行路径固定按名对齐，未根据 `mapByColumnName` 切换。
++2. 有 [套件](../packs/movie-dw/suite.yaml) 行键时，通过 `KeyedComparisonEngine.compare(input, keyColumns)` 传入。复合键按分量精确匹配，数值去除末尾多余的零，文本去首尾空白并保留大小写。键不使用浮点容差，避免不同 ID 被合并。
++3. [比较器](../backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java) 返回 `pass`、实际结果摘要 `resultHash`、差异 `diff` 和比较耗时 `elapsedMs`。以 `pass` 判定，容差内相等的值可能有不同摘要。
++
++## 相等规则与匹配
++
++逐格复用 `ValueEquality.equal`。NULL 只等于 NULL，现有两个 NullPolicy 取值行为相同。普通文本忽略首尾空白和大小写，带时区的时间按同一瞬间比较。NaN 与 NaN 相等，无穷大需同号，正负零相等。有限数值满足以下条件即相等，默认容差为 1e-6。
++
++```text
++|a - b| <= tolerance × max(1, |a|, |b|)
++```
++
++默认忽略行序并保留重复次数。普通集合会丢失重复行，直接按位置比较会误报乱序结果。需要检验顺序时设置 `ignoreRowOrder=false`。
++
++无序模式先按键和 SHA-256 行摘要排序，用哈希桶查找精确候选，复核后每行只配对一次。剩余行在同键组内通过增广路重新分配。例如容差为 0.1、无键时，期望值为 0 和 0.09，实际值为 0 和 -0.09。若固定第一对 0，剩下两值相差 0.18。调整为 0 对 -0.09、0.09 对 0 后两对都合格。
++
++排序耗时 O(n log n)，哈希建表平均 O(n)。至少 32 行且容差小于 1 的候选组尝试按区分度选列，用文本分桶或数值二分缩小范围。混合类型等情况可回退到组内扫描，大量歧义配对仍可能较慢。详见[基准数据](evidence/m2-stage6/README.md)。
++
++## 读懂差异
++
++以 B01 为例，若同一年期望 71 部、实际 70 部，内部 `Diff` 的 `missing` 和 `extra` 各记录一行，`mismatched` 再指出 `entity_count` 从 71 变成 70。三者描述同一处变化，不能相加。重复行按 `count` 计数。无序比较中 `rowIndex` 是排序后的期望行下标。无键多行在无序模式下只报告行差集。
++
++差异页读取 `CaseDiffComposer` 生成的 `rows` 和 `summary.missing/extra/mismatch`。该视图按键只保留首行，无键多行按位置展示。新增用例应优先选唯一键。排查重复键或无键乱序时，应核对比较器的行差集和原始结果。
+diff --git a/docs/engine-postgres.md b/docs/engine-postgres.md
+index 28ac1b4..5c75ffb 100644
+--- a/docs/engine-postgres.md
++++ b/docs/engine-postgres.md
+@@ -102,7 +102,10 @@ B09 在严格模式下读取 42,894 条演员关系，自连接产生 187,703 
+ ## 进度
+ 
+ - [x] 与 Python Bench 交叉验证 11 条查询和 B14.series。
+-- [ ] 补充索引建议（只记录，不改上游 schema）。
++
++## 索引建议
++
++B09 默认参数读取 42,894 条演员关系，覆盖关系表的大部分行。抽样库保留顺序扫描。全量展示库若在窗口排序上耗时较多，可在独立副本评估以 `(person_id, entity_id)` 为键、仅包含严格来源演员的部分索引。它不能覆盖非严格模式。对比相同参数下的 `EXPLAIN (ANALYZE, BUFFERS)`、排序开销和多轮中位数后再决定是否采用。当前未新增数据库索引。
+ 
+ ## 相关
+ 

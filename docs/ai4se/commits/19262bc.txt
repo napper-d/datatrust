@@ -1,0 +1,733 @@
+commit 19262bc07d79d5658ccfb7b401bb0813ea5b1960
+Author:     huangmaojun666 <3487602092@qq.com>
+AuthorDate: Thu Dec 17 19:03:38 2026 +0800
+Commit:     huangmaojun666 <3487602092@qq.com>
+CommitDate: Thu Dec 17 19:03:38 2026 +0800
+
+    完成比较引擎，实现哈希匹配、浮点容差增广路匹配、字段级差异分析及Golden验证测试
+---
+ .../datatrust/compare/ComparisonEngineImpl.java    | 229 +++++++++++++++++++++
+ .../datatrust/compare/KeyedComparisonEngine.java   |  13 ++
+ .../java/com/example/datatrust/compare/README.md   |  17 +-
+ .../com/example/datatrust/compare/RowHasher.java   |  10 +
+ .../com/example/datatrust/suite/CasePlanner.java   |  17 +-
+ .../com/example/datatrust/suite/CaseRunner.java    |  11 +-
+ .../com/example/datatrust/suite/GoldenCase.java    |   5 +-
+ .../datatrust/compare/ComparisonEngineTest.java    | 154 ++++++++++++++
+ .../datatrust/compare/ComparisonGoldenTest.java    |  54 +++++
+ .../example/datatrust/suite/CasePlannerTest.java   |  12 ++
+ .../example/datatrust/suite/CaseRunnerTest.java    |  31 +++
+ 11 files changed, 534 insertions(+), 19 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java b/backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java
+new file mode 100644
+index 0000000..b62bdff
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java
+@@ -0,0 +1,229 @@
++package com.example.datatrust.compare;
++
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Comparator;
++import java.util.HashMap;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.concurrent.TimeUnit;
++import org.springframework.stereotype.Component;
++
++/** 无状态比较器。所有匹配状态都属于单次调用，可供不同引擎并行使用。 */
++@Component
++public final class ComparisonEngineImpl implements KeyedComparisonEngine {
++    private record Row(List<Object> values, List<String> key, String hash) {}
++
++    @Override
++    public ComparisonOutcome compare(ComparisonInput input, List<String> keyColumns) {
++        long start = System.nanoTime();
++        var options = input.options();
++        if (!Double.isFinite(options.tolerance())) {
++            throw new IllegalArgumentException("容差必须是有限数值");
++        }
++        var columns = input.columns();
++        int[] keys = keyColumns.stream().mapToInt(name -> {
++            for (int i = 0; i < columns.size(); i++) {
++                if (columns.get(i).equalsIgnoreCase(name)) {
++                    return i;
++                }
++            }
++            throw new IllegalArgumentException("行标识列不存在：" + name);
++        }).toArray();
++
++        var expected = rows(input.expected(), columns, keys, options.ignoreRowOrder());
++        var actual = rows(input.actual(), columns, keys, options.ignoreRowOrder());
++        var matching = new Matching(expected, actual, options.tolerance());
++        if (options.ignoreRowOrder()) {
++            matching.matchUnordered();
++        } else {
++            matching.matchPositions();
++        }
++        Diff diff = matching.diff(columns, keys.length > 0, options.ignoreRowOrder());
++        String hash = RowHasher.resultHash(columns, actual.stream().map(Row::hash).toList(),
++                options.ignoreRowOrder());
++        return new ComparisonOutcome(diff.isEmpty(), hash, diff,
++                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
++    }
++
++    private static List<Row> rows(List<List<Object>> values, List<String> columns, int[] keys, boolean sort) {
++        List<Row> rows = new ArrayList<>(values.size());
++        for (var row : values) {
++            String hash = RowHasher.hash(columns, row);
++            // 分列保存复合键，避免分隔符或字符串 "null" 与空值发生碰撞。
++            List<String> key = new ArrayList<>(keys.length);
++            for (int index : keys) {
++                Object value = row.get(index);
++                key.add(value == null ? null : ValueEquality.cell(value));
++            }
++            rows.add(new Row(row, key, hash));
++        }
++        if (sort) {
++            rows.sort((a, b) -> {
++                for (int i = 0; i < keys.length; i++) {
++                    int order = Comparator.nullsFirst(String::compareTo).compare(a.key.get(i), b.key.get(i));
++                    if (order != 0) {
++                        return order;
++                    }
++                }
++                return a.hash.compareTo(b.hash);
++            });
++        }
++        return rows;
++    }
++
++    private static final class Matching {
++        private final List<Row> expected;
++        private final List<Row> actual;
++        private final double tolerance;
++        private final int[] partner;
++        private final int[] owner;
++
++        Matching(List<Row> expected, List<Row> actual, double tolerance) {
++            this.expected = expected;
++            this.actual = actual;
++            this.tolerance = tolerance;
++            partner = new int[expected.size()];
++            owner = new int[actual.size()];
++            Arrays.fill(partner, -1);
++            Arrays.fill(owner, -1);
++        }
++
++        private boolean equal(int i, int j) {
++            Row left = expected.get(i);
++            Row right = actual.get(j);
++            if (!left.key.equals(right.key)) {
++                return false;
++            }
++            for (int k = 0; k < left.values.size(); k++) {
++                if (!ValueEquality.equal(left.values.get(k), right.values.get(k), tolerance)) {
++                    return false;
++                }
++            }
++            return true;
++        }
++
++        private void pair(int i, int j) {
++            partner[i] = j;
++            owner[j] = i;
++        }
++
++        void matchPositions() {
++            for (int i = 0; i < Math.min(expected.size(), actual.size()); i++) {
++                if (equal(i, i)) {
++                    pair(i, i);
++                }
++            }
++        }
++
++        void matchUnordered() {
++            Map<String, ArrayDeque<Integer>> exact = new HashMap<>();
++            for (int j = 0; j < actual.size(); j++) {
++                exact.computeIfAbsent(actual.get(j).hash, h -> new ArrayDeque<>()).add(j);
++            }
++            int matched = 0;
++            for (int i = 0; i < expected.size(); i++) {
++                var bucket = exact.get(expected.get(i).hash);
++                if (bucket != null && !bucket.isEmpty() && equal(i, bucket.peek())) {
++                    pair(i, bucket.remove());
++                    matched++;
++                }
++            }
++            if (matched == Math.min(expected.size(), actual.size())) {
++                return;
++            }
++
++            // 浮点容差不具传递性。即使已有精确配对，也可能需要重新分配。
++            Map<List<String>, List<Integer>> candidates = new HashMap<>();
++            for (int j = 0; j < actual.size(); j++) {
++                candidates.computeIfAbsent(actual.get(j).key, k -> new ArrayList<>()).add(j);
++            }
++            int[] visited = new int[actual.size()];
++            int[] previous = new int[actual.size()];
++            for (int i = 0; i < expected.size(); i++) {
++                if (partner[i] < 0) {
++                    var group = candidates.get(expected.get(i).key);
++                    if (group != null) {
++                        augment(i, group, visited, previous);
++                    }
++                }
++            }
++        }
++
++        /** 广度优先寻找增广路，找到空位后反向重排，每个实际行最多使用一次。 */
++        private void augment(int start, List<Integer> group, int[] visited, int[] previous) {
++            var queue = new ArrayDeque<Integer>();
++            queue.add(start);
++            while (!queue.isEmpty()) {
++                int i = queue.remove();
++                for (int j : group) {
++                    if (visited[j] == start + 1 || !equal(i, j)) {
++                        continue;
++                    }
++                    visited[j] = start + 1;
++                    previous[j] = i;
++                    if (owner[j] >= 0) {
++                        queue.add(owner[j]);
++                        continue;
++                    }
++                    int free = j;
++                    while (free >= 0) {
++                        int left = previous[free];
++                        int old = partner[left];
++                        pair(left, free);
++                        free = old;
++                    }
++                    return;
++                }
++            }
++        }
++
++        Diff diff(List<String> columns, boolean keyed, boolean unordered) {
++            var missing = differences(expected, partner);
++            var extra = differences(actual, owner);
++            List<FieldDiff> fields = new ArrayList<>();
++            // 保留两侧行差集，另为同键行提供字段级解释。无键多行无法可靠推断对应关系。
++            if (keyed || !unordered || (expected.size() == 1 && actual.size() == 1)) {
++                Map<List<String>, ArrayDeque<Integer>> unmatched = new HashMap<>();
++                for (int j = 0; j < actual.size(); j++) {
++                    if (owner[j] < 0) {
++                        unmatched.computeIfAbsent(actual.get(j).key, k -> new ArrayDeque<>()).add(j);
++                    }
++                }
++                for (int i = 0; i < expected.size(); i++) {
++                    if (partner[i] >= 0) {
++                        continue;
++                    }
++                    Row left = expected.get(i);
++                    var bucket = unmatched.get(left.key);
++                    if (bucket == null || bucket.isEmpty()) {
++                        continue;
++                    }
++                    Row right = actual.get(bucket.remove());
++                    for (int k = 0; k < columns.size(); k++) {
++                        Object a = left.values.get(k);
++                        Object b = right.values.get(k);
++                        if (!ValueEquality.equal(a, b, tolerance)) {
++                            fields.add(new FieldDiff(i, columns.get(k), a, b));
++                        }
++                    }
++                }
++            }
++            return new Diff(missing, extra, fields, expected.size(), actual.size());
++        }
++
++        private static List<RowDiff> differences(List<Row> rows, int[] matches) {
++            Map<String, RowDiff> counts = new LinkedHashMap<>();
++            for (int i = 0; i < rows.size(); i++) {
++                if (matches[i] < 0) {
++                    Row row = rows.get(i);
++                    counts.merge(row.hash, new RowDiff(row.values, 1),
++                            (a, b) -> new RowDiff(a.row(), a.count() + b.count()));
++                }
++            }
++            return List.copyOf(counts.values());
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/compare/KeyedComparisonEngine.java b/backend/src/main/java/com/example/datatrust/compare/KeyedComparisonEngine.java
+new file mode 100644
+index 0000000..8b6bd20
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/compare/KeyedComparisonEngine.java
+@@ -0,0 +1,13 @@
++package com.example.datatrust.compare;
++
++import java.util.List;
++
++/** 用例声明了行标识时提供额外的定位信息，原有调用者仍可直接比较多重集。 */
++public interface KeyedComparisonEngine extends ComparisonEngine {
++    ComparisonOutcome compare(ComparisonInput input, List<String> keyColumns);
++
++    @Override
++    default ComparisonOutcome compare(ComparisonInput input) {
++        return compare(input, List.of());
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/compare/README.md b/backend/src/main/java/com/example/datatrust/compare/README.md
+index 731dd3d..96a36a7 100644
+--- a/backend/src/main/java/com/example/datatrust/compare/README.md
++++ b/backend/src/main/java/com/example/datatrust/compare/README.md
+@@ -7,7 +7,7 @@
+ - 列映射与类型归一化：数值、字符串、时间、布尔。
+ - NULL / NaN / Infinity / `-0.0` 统一处理。
+ - 浮点容差（默认 `1e-6`），小数位按契约配置。
+-- 行序无关比较：canonical row hash + count map，O(n)。
++- 行序无关比较：按规范化行哈希查找候选行，并保留重复次数。
+ - 差异输出：缺失行、多余行、字段级不一致、行数不一致。
+ - 与 golden 比较，产出 `PASS` / `FAIL` 与可读 diff。
+ 
+@@ -16,18 +16,15 @@
+ - [`ValueEquality`](ValueEquality.java)：取值相等与行 key 的唯一规则（`null`、数值容差、`trim + lowercase`）。
+   比较引擎和差异视图都调用它，**不要另写一套**，否则会出现「Gate 说 PASS、差异页说 MISMATCH」。
+ - `ComparisonEngine` / `ComparisonInput` / `ComparisonOutcome` / `Diff` 四个类型已冻结，见契约 §9.1。
+-  目前没有 Spring Bean，`CaseRunner` 找不到实现时把结果记成 `ERROR`（不伪造 PASS）。
++  [ComparisonEngineImpl](ComparisonEngineImpl.java) 已注册为 Spring Bean。CaseRunner 先对齐列，再通过 KeyedComparisonEngine 传入套件的 key 列。
+ 
+ ## 算法要点
+ 
+-```text
+-for each row:
+-    key = canonicalRowHash(row)
+-    counts[key] += 1
+-compare counts(expected) vs counts(actual)
+-    missing = expected - actual
+-    extra   = actual - expected
+-```
++1. 默认按行标识的规范文本、行哈希排序。行标识精确匹配，数值容差只用于其他字段。位置模式直接逐行比较。
++2. 对实际行建立哈希索引，逐值复核并一对一配对。哈希不同的浮点数仍可能在容差内相等。
++3. 对未配对行，在相同行标识内寻找增广路，允许调整已有配对。排序成本为 O(n log n)，哈希索引平均为 O(n)。无键或大量重复键且存在容差歧义时，重新匹配可能显著变慢。
++4. missing 和 extra 分别统计两侧未匹配行。mismatched 对同键差异补充字段解释，rowIndex 为排序后的期望行下标。三类数量不能直接相加。无键且无序的多行结果仅报告行差集。
++5. resultHash 覆盖实际结果的列定义和所有行指纹。最终结论取决于配对结果。
+ 
+ - 不逐行两两扫描（bench 的 `compare.py` 是 O(n×m)，这里是实质改进）。
+ - 哈希必须包含列顺序与归一化后的值。
+diff --git a/backend/src/main/java/com/example/datatrust/compare/RowHasher.java b/backend/src/main/java/com/example/datatrust/compare/RowHasher.java
+index 4757f41..5e84b30 100644
+--- a/backend/src/main/java/com/example/datatrust/compare/RowHasher.java
++++ b/backend/src/main/java/com/example/datatrust/compare/RowHasher.java
+@@ -25,6 +25,16 @@ final class RowHasher {
+         return HexFormat.of().formatHex(digest.digest());
+     }
+ 
++    /** 每个行指纹都参与摘要，保留重复次数。空结果也包含列定义。 */
++    static String resultHash(List<String> columns, List<String> hashes, boolean ignoreOrder) {
++        MessageDigest digest = sha256();
++        append(digest, Integer.toString(columns.size()));
++        columns.forEach(column -> append(digest, column));
++        var stream = hashes.stream();
++        (ignoreOrder ? stream.sorted() : stream).forEach(hash -> append(digest, hash));
++        return HexFormat.of().formatHex(digest.digest());
++    }
++
+     // 以 UTF-8 字节数划定边界，-1 表示 SQL NULL。值内可包含任意分隔符。
+     private static void append(MessageDigest digest, String text) {
+         byte[] bytes = text == null ? null : text.getBytes(StandardCharsets.UTF_8);
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java b/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java
+index 3e5534b..f250f15 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java
++++ b/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java
+@@ -80,12 +80,15 @@ public class CasePlanner {
+                 limits.timeoutMs(),
+                 limits.maxRows());
+ 
+-        CompareOptions options = new CompareOptions(
+-                tolerance(suite), true, true, NullPolicy.NULL_EQUALS_NULL);
++        CompareOptions options = comparisonOptions(suite);
+         return new CasePlan(queryCase.getId(), queryCase.getQueryId(), normalizedEngine, engineType,
+                 request, golden, options);
+     }
+ 
++    List<String> keyColumns(QueryCase queryCase) {
++        return toList(readJson(queryCase.getDefinition(), "用例 " + queryCase.getQueryId()).path("key"));
++    }
++
+     /** 读取用例的 golden。差异视图复用，避免它自己再解析一遍路径。 */
+     public GoldenCase golden(TestSuite suite, QueryCase queryCase) {
+         JsonNode definition = readJson(queryCase.getDefinition(), "用例 " + queryCase.getQueryId());
+@@ -214,10 +217,12 @@ public class CasePlanner {
+                 maxRows > 0 ? maxRows : DEFAULT_MAX_ROWS);
+     }
+ 
+-    private double tolerance(TestSuite suite) {
++    private CompareOptions comparisonOptions(TestSuite suite) {
+         JsonNode defaults = readJson(suite.getDefinition(), "套件 " + suite.getName()).path("defaults");
+         double tolerance = defaults.path("tolerance").asDouble(1e-6);
+-        return tolerance >= 0 ? tolerance : 1e-6;
++        return new CompareOptions(tolerance >= 0 ? tolerance : 1e-6,
++                defaults.path("ignoreRowOrder").asBoolean(true),
++                defaults.path("mapByColumnName").asBoolean(true), NullPolicy.NULL_EQUALS_NULL);
+     }
+ 
+     private static QueryLanguage language(JsonNode implementation, String engine) {
+@@ -249,8 +254,8 @@ public class CasePlanner {
+         if (node == null || !node.isObject()) {
+             return Map.of();
+         }
+-        Map<String, Object> map = json.convertValue(node, new TypeReference<LinkedHashMap<String, Object>>() { });
+-        return Map.copyOf(map);
++        // QueryRequest 负责只读复制；Map.copyOf 会拒绝合法的空筛选参数。
++        return json.convertValue(node, new TypeReference<LinkedHashMap<String, Object>>() { });
+     }
+ 
+     private List<String> toList(JsonNode node) {
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java b/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java
+index 0dfda8b..471caad 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java
++++ b/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java
+@@ -3,6 +3,7 @@ package com.example.datatrust.suite;
+ import com.example.datatrust.compare.ComparisonEngine;
+ import com.example.datatrust.compare.ComparisonInput;
+ import com.example.datatrust.compare.ComparisonOutcome;
++import com.example.datatrust.compare.KeyedComparisonEngine;
+ import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.EvidenceSource;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+@@ -107,6 +108,9 @@ public class CaseRunner {
+ 
+         List<List<Object>> actual;
+         try {
++            if (!plan.options().mapByColumnName() && !plan.golden().columns().equals(result.columns())) {
++                throw new ColumnMismatchException(plan.golden().columns(), result.columns());
++            }
+             actual = ResultAlignment.align(plan.golden().columns(), result);
+         } catch (ColumnMismatchException ex) {
+             return error(run, queryCase, normalizedEngine, ex.getMessage());
+@@ -120,8 +124,11 @@ public class CaseRunner {
+ 
+         ComparisonOutcome outcome;
+         try {
+-            outcome = comparator.compare(new ComparisonInput(
+-                    plan.caseId(), plan.golden().columns(), plan.golden().rows(), actual, plan.options()));
++            ComparisonInput input = new ComparisonInput(
++                    plan.caseId(), plan.golden().columns(), plan.golden().rows(), actual, plan.options());
++            outcome = comparator instanceof KeyedComparisonEngine keyed
++                    ? keyed.compare(input, planner.keyColumns(queryCase))
++                    : comparator.compare(input);
+         } catch (RuntimeException ex) {
+             log.warn("{} on {} 比较失败", plan.caseId(), normalizedEngine, ex);
+             return error(run, queryCase, normalizedEngine,
+diff --git a/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java b/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java
+index 13b2742..1dd2466 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java
++++ b/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java
+@@ -1,6 +1,8 @@
+ package com.example.datatrust.suite;
+ 
+ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
++import java.util.Collections;
++import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Map;
+ 
+@@ -27,7 +29,8 @@ public record GoldenCase(
+     public GoldenCase {
+         columns = columns == null ? List.of() : List.copyOf(columns);
+         rows = rows == null ? List.of() : List.copyOf(rows);
+-        params = params == null ? Map.of() : Map.copyOf(params);
++        // 与 QueryRequest 保持一致：未指定的筛选条件（如 genre_id）允许显式为 null。
++        params = params == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(params));
+     }
+ 
+     public int actualRowCount() {
+diff --git a/backend/src/test/java/com/example/datatrust/compare/ComparisonEngineTest.java b/backend/src/test/java/com/example/datatrust/compare/ComparisonEngineTest.java
+new file mode 100644
+index 0000000..85a1392
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/compare/ComparisonEngineTest.java
+@@ -0,0 +1,154 @@
++package com.example.datatrust.compare;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
++import org.junit.jupiter.api.Test;
++
++class ComparisonEngineTest {
++    private final ComparisonEngineImpl engine = new ComparisonEngineImpl();
++
++    private static List<Object> row(Object... cells) {
++        return Arrays.asList(cells);
++    }
++
++    private ComparisonOutcome compare(List<List<Object>> left, List<List<Object>> right) {
++        return engine.compare(new ComparisonInput("sample", List.of("value"), left, right, null));
++    }
++
++    private ComparisonOutcome keyed(List<List<Object>> left, List<List<Object>> right) {
++        return engine.compare(new ComparisonInput("B01", List.of("year", "entity_count"),
++                left, right, null), List.of("year"));
++    }
++
++    @Test
++    void emptyResultsMatch() {
++        var result = compare(List.of(), List.of());
++        assertThat(result.pass()).isTrue();
++        assertThat(result.diff().isEmpty()).isTrue();
++        assertThat(result.resultHash()).matches("[0-9a-f]{64}");
++    }
++
++    @Test
++    void comparesNullCellsWithoutReplacingThem() {
++        var rows = List.of(row((Object) null));
++        assertThat(compare(rows, rows).pass()).isTrue();
++        var diff = compare(rows, List.of(row(0))).diff();
++        assertThat(diff.mismatched()).containsExactly(new FieldDiff(0, "value", null, 0));
++        assertThat(diff.missing().getFirst().row().getFirst()).isNull();
++    }
++
++    @Test
++    void comparesSignedZeroAndNaN() {
++        assertThat(compare(List.of(row(-0.0), row(Double.NaN)),
++                List.of(row(Float.NaN), row(0))).pass()).isTrue();
++        assertThat(compare(List.of(row(Double.NaN)), List.of(row(0))).pass()).isFalse();
++    }
++
++    @Test
++    void verifiesToleranceEvenWhenFingerprintsDiffer() {
++        assertThat(compare(List.of(row(0.1 + 0.2)), List.of(row(0.3))).pass()).isTrue();
++        assertThat(compare(List.of(row(0)), List.of(row(1e-6))).pass()).isTrue();
++        assertThat(compare(List.of(row(0)), List.of(row(1.01e-6))).pass()).isFalse();
++        assertThat(compare(List.of(row(1000)), List.of(row(1000.0009))).pass()).isTrue();
++    }
++
++    @Test
++    void reassignsExactMatchWhenOnlyOneOtherPairingWorks() {
++        // 0 与 0 先配对，但 0.0000009 只能匹配 0。必须把前一对拆开。
++        var left = List.of(row(0), row(9e-7));
++        var right = List.of(row(0), row(-9e-7));
++        assertThat(compare(left, right).pass()).isTrue();
++        assertThat(compare(right.reversed(), left).pass()).isTrue();
++    }
++
++    @Test
++    void comparesRowsIndependentOfOrderAndKeepsHashStable() {
++        var rows = List.of(row("A"), row("B"), row("A"));
++        var result = compare(rows, rows.reversed().subList(1, 3));
++        assertThat(result.pass()).isFalse();
++        var permuted = compare(rows, List.of(row(" b "), row("A"), row("a")));
++        assertThat(permuted.pass()).isTrue();
++        assertThat(permuted.resultHash()).isEqualTo(compare(rows, rows).resultHash())
++                .isNotEqualTo(result.resultHash());
++    }
++
++    @Test
++    void honorsPositionalMode() {
++        var rows = List.of(row("A"), row("B"));
++        var options = new CompareOptions(0, false, true, NullPolicy.NULL_AS_VALUE);
++        var changed = engine.compare(new ComparisonInput("x", List.of("id"), rows, rows.reversed(), options));
++        var same = engine.compare(new ComparisonInput("x", List.of("id"), rows, rows, options));
++        assertThat(changed.pass()).isFalse();
++        assertThat(changed.diff().mismatched()).hasSize(2);
++        assertThat(changed.resultHash()).isNotEqualTo(same.resultHash());
++    }
++
++    @Test
++    void countsMissingAndExtraDuplicates() {
++        var result = compare(List.of(row(1), row(1), row(2)), List.of(row(1), row(2), row(2)));
++        assertThat(result.pass()).isFalse();
++        assertThat(result.diff().missing()).containsExactly(new RowDiff(row(1), 1));
++        assertThat(result.diff().extra()).containsExactly(new RowDiff(row(2), 1));
++        assertThat(result.diff().mismatched()).isEmpty();
++    }
++
++    @Test
++    void aggregatesRepeatedSurplusWithoutReusingRows() {
++        var result = compare(List.of(row(1)), List.of(row(1), row(1), row(1)));
++        assertThat(result.diff().extra()).containsExactly(new RowDiff(row(1), 2));
++        assertThat(result.diff().expectedRows()).isEqualTo(1);
++        assertThat(result.diff().actualRows()).isEqualTo(3);
++    }
++
++    @Test
++    void identifiesChangedFieldAtSortedExpectedIndex() {
++        var left = List.of(row(2002, 71), row(2000, 120), row(2001, 150));
++        var right = List.of(row(2001.0, 148), row(2000, 120));
++        var result = keyed(left, right);
++        assertThat(result.pass()).isFalse();
++        assertThat(result.diff().mismatched()).containsExactly(new FieldDiff(1, "entity_count", 150, 148));
++        assertThat(result.diff().missing()).contains(new RowDiff(row(2002, 71), 1));
++        assertThat(keyed(left.reversed(), right.reversed()).diff()).isEqualTo(result.diff());
++    }
++
++    @Test
++    void keepsCompositeKeyBoundariesAndOriginalFieldValues() {
++        var input = new ComparisonInput("B09", List.of("first", "second", "name"),
++                List.of(row("a|b", "c", " Original "), row("a", "b|c", "x")),
++                List.of(row("a", "b|c", "x"), row("a|b", "c", "new")), null);
++        var result = engine.compare(input, List.of("first", "second"));
++        assertThat(result.diff().mismatched()).containsExactly(new FieldDiff(1, "name", " Original ", "new"));
++    }
++
++    @Test
++    void neverAppliesNumericToleranceToDistinctIdentifiers() {
++        var result = keyed(List.of(row(1000000, 1)), List.of(row(1000001, 1)));
++        assertThat(result.pass()).isFalse();
++        assertThat(result.diff().mismatched()).isEmpty();
++    }
++
++    @Test
++    void rejectsMissingKeyAndMalformedRows() {
++        var input = new ComparisonInput("B01", List.of("year"), List.of(), List.of(), null);
++        assertThatThrownBy(() -> engine.compare(input, List.of("id"))).isInstanceOf(IllegalArgumentException.class);
++        assertThatThrownBy(() -> compare(List.of(row(1, 2)), List.of())).isInstanceOf(IllegalArgumentException.class);
++    }
++
++    @Test
++    void comparesTenThousandShuffledRows() {
++        List<List<Object>> rows = new ArrayList<>();
++        for (int i = 0; i < 10_000; i++) {
++            rows.add(row(i, i % 100));
++        }
++        var shuffled = new ArrayList<>(rows);
++        Collections.shuffle(shuffled, new java.util.Random(42));
++        var result = keyed(rows, shuffled);
++        assertThat(result.pass()).isTrue();
++        System.out.println("10,000 keyed shuffled rows: " + result.elapsedMs() + " ms");
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/compare/ComparisonGoldenTest.java b/backend/src/test/java/com/example/datatrust/compare/ComparisonGoldenTest.java
+new file mode 100644
+index 0000000..6f78b57
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/compare/ComparisonGoldenTest.java
+@@ -0,0 +1,54 @@
++package com.example.datatrust.compare;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import com.example.datatrust.suite.GoldenCase;
++import com.example.datatrust.suite.SuiteYamlParser;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.io.IOException;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.List;
++import org.junit.jupiter.api.DynamicTest;
++import org.junit.jupiter.api.TestFactory;
++
++/** 在内存中改动标准答案副本，检查每种真实列结构。无需任何数据库。 */
++class ComparisonGoldenTest {
++    private final Path pack = Path.of("../packs/movie-dw");
++    private final ObjectMapper json = new ObjectMapper();
++    private final ComparisonEngineImpl engine = new ComparisonEngineImpl();
++
++    @TestFactory
++    List<DynamicTest> replayMovieCases() {
++        var suite = new SuiteYamlParser().parse(pack.resolve("suite.yaml"));
++        List<DynamicTest> tests = new ArrayList<>();
++        for (var query : suite.cases()) {
++            var files = new ArrayList<>(query.goldenVariants().values());
++            files.add(query.golden());
++            for (String file : files) {
++                tests.add(DynamicTest.dynamicTest(file, () -> replay(file, query.key())));
++            }
++        }
++        return tests;
++    }
++
++    private void replay(String file, List<String> keys) throws IOException {
++        var golden = json.readValue(pack.resolve(file).toFile(), GoldenCase.class);
++        var rows = golden.rows();
++        var columns = golden.columns();
++        var reversed = new ComparisonInput(golden.caseId(), columns, rows, rows.reversed(), null);
++        assertThat(engine.compare(reversed, keys).pass()).as(file).isTrue();
++
++        if (!rows.isEmpty()) {
++            var actual = new ArrayList<>(rows);
++            var changed = new ArrayList<>(rows.getFirst());
++            String measure = columns.stream().filter(c -> !keys.contains(c)).findFirst().orElseThrow();
++            changed.set(columns.indexOf(measure), "__test_change__");
++            actual.set(0, changed);
++            var input = new ComparisonInput(golden.caseId(), columns, rows, actual, null);
++            var result = engine.compare(input, keys);
++            assertThat(result.pass()).isFalse();
++            assertThat(result.diff().mismatched()).extracting(FieldDiff::column).containsExactly(measure);
++        }
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/suite/CasePlannerTest.java b/backend/src/test/java/com/example/datatrust/suite/CasePlannerTest.java
+index c20d096..b969fdd 100644
+--- a/backend/src/test/java/com/example/datatrust/suite/CasePlannerTest.java
++++ b/backend/src/test/java/com/example/datatrust/suite/CasePlannerTest.java
+@@ -83,6 +83,18 @@ class CasePlannerTest {
+         planner = new CasePlanner(new PackLocator(new PackProperties(root.toString())), engines, json);
+     }
+ 
++    @Test
++    void keepsExplicitNullFiltersReadOnlyInRequestAndGolden() throws IOException {
++        queryCase.setDefinition(queryCase.getDefinition().replace("\"year_from\": 1900", "\"genre_id\": null"));
++        var file = root.resolve("movie-dw/golden/B01.json");
++        Files.writeString(file, Files.readString(file).replace("\"year_from\": 1900", "\"genre_id\": null"));
++        var plan = planner.plan(suite, queryCase, "postgres");
++        assertThat(plan.request().parameters()).containsEntry("genre_id", null);
++        assertThat(plan.golden().params()).containsEntry("genre_id", null);
++        assertThatThrownBy(() -> plan.request().parameters().clear()).isInstanceOf(UnsupportedOperationException.class);
++        assertThatThrownBy(() -> plan.golden().params().clear()).isInstanceOf(UnsupportedOperationException.class);
++    }
++
+     @Test
+     void assemblesRequestFromPackAndCaseSnapshot() {
+         CasePlan plan = planner.plan(suite, queryCase, "postgres");
+diff --git a/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java b/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java
+index a23ac3f..c875ba2 100644
+--- a/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java
++++ b/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java
+@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
+ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
+ import com.example.datatrust.compare.ComparisonEngine;
++import com.example.datatrust.compare.ComparisonEngineImpl;
+ import com.example.datatrust.compare.ComparisonOutcome;
+ import com.example.datatrust.compare.Diff;
+ import com.example.datatrust.compare.FieldDiff;
+@@ -141,6 +142,36 @@ class CaseRunnerTest {
+         return captor.getValue();
+     }
+ 
++    @Test
++    void realComparatorUsesContractKeysAfterColumnAlignment() throws IOException {
++        queryCase.setDefinition(queryCase.getDefinition().replace("\"params\":{}", "\"key\":[\"year\"]"));
++        Files.writeString(root.resolve("movie-dw/golden/B01.json"), """
++                {"caseId":"B01","goldenVersion":"20261202-sample",
++                 "columns":["year","entity_count"],"rows":[[2000,120],[2001,150],[2002,71]]}
++                """);
++        var result = new QueryResult(List.of("entity_count", "year"),
++                List.of(List.of(148, 2001), List.of(120, 2000)), 2L, false);
++        var outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", result)),
++                new ComparisonEngineImpl()).run(1L, "B01", "postgres");
++        assertThat(outcome.status()).isEqualTo("FAIL");
++        var saved = captured();
++        assertThat(saved.getActual()).isEqualTo("[[2001,148],[2000,120]]");
++        var diff = json.readTree(saved.getDiff());
++        assertThat(diff.at("/mismatched/0/column").asText()).isEqualTo("entity_count");
++        assertThat(diff.at("/mismatched/0/expected").asInt()).isEqualTo(150);
++        assertThat(diff.at("/mismatched/0/actual").asInt()).isEqualTo(148);
++        assertThat(diff.at("/missing/1/row/0").asInt()).isEqualTo(2002);
++    }
++
++    @Test
++    void rejectsReorderedColumnsInStrictMode() {
++        suite.setDefinition("{\"source\":\"packs/movie-dw\",\"defaults\":{\"mapByColumnName\":false}}");
++        var result = new QueryResult(List.of("entity_count", "year"), List.of(List.of(1, 1900)), 1L, false);
++        var outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", result)),
++                new ComparisonEngineImpl()).run(1L, "B01", "postgres");
++        assertThat(outcome.status()).isEqualTo("ERROR");
++    }
++
+     @Test
+     void writesPassEvidenceWithEveryRequiredField() {
+         CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())),

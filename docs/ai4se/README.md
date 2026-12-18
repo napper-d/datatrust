@@ -34,16 +34,22 @@ Assignment B 的 AI4SE 占 **15%**。评分看的不是“用了 AI”，而是�
 docs/ai4se/
 ├─ README.md              本文件：规则与索引
 ├─ template.md            复制用模板
+├─ stages.md              项目级五阶段索引（Requirements / Design / Implementation / Testing & review / Delivery）
 ├─ phase-1-scaffold.md    阶段 1：骨架与分工落地
 ├─ m1.md                  M1 个人日志
 ├─ m2.md                  M2 个人日志
-├─ m3.md                  M3 个人日志
-└─ m4.md                  M4 个人日志
+├─ m3.md                  M3 个人日志（待 M3 补）
+├─ m4.md                  M4 个人日志
+├─ inputs/                需求与设计输入（工作区根目录三份设计文档的归档）
+└─ commits/               被引用 commit 的 git show 存档 + INDEX.md（脚本生成，勿手改）
 ```
 
-- **阶段日志**记录团队级决策与产出。
+- **阶段日志**记录团队级决策与产出；`stages.md` 按作业要求的五个阶段汇总（目标 / 让 AI 做的步骤 / 团队产出 / 如何检查 / 证据路径 / commit）。
 - **个人日志**记录各自负责模块的 prompt、取舍与验证。
 - 同一件事可以在两处出现，但个人日志要写“我做了什么判断”。
+- **commit 存档**：Assignment B 要求源码文件夹里包含 Markdown 日志与每个被引用 commit 的改动。
+  在仓库根目录运行 `python scripts/export_ai4se_commits.py` 即可重新生成 `commits/`（每个 commit 一份
+  `git show --format=fuller --stat --patch` 输出，合并提交用 `-m --first-parent`）。交付前重跑一次。
 
 ## 4. 证据标准
 

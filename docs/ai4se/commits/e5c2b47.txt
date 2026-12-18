@@ -1,0 +1,112 @@
+commit e5c2b47aed2fb0d891b9b3bdaded74dab62375f3
+Author:     Scilana <yipengli699@gmail.com>
+AuthorDate: Thu Dec 17 19:04:28 2026 +0800
+Commit:     Scilana <yipengli699@gmail.com>
+CommitDate: Thu Dec 17 19:04:28 2026 +0800
+
+    docs(m4): record acceptance checks and review notes
+---
+ docs/ai4se/m4.md | 27 ++++++++++++++++++++++-----
+ docs/roles.md    |  2 +-
+ docs/tasks/m4.md | 22 ++++++++++++----------
+ 3 files changed, 35 insertions(+), 16 deletions(-)
+
+diff --git a/docs/ai4se/m4.md b/docs/ai4se/m4.md
+index e929838..0e033cf 100644
+--- a/docs/ai4se/m4.md
++++ b/docs/ai4se/m4.md
+@@ -1,13 +1,30 @@
+ # M4 · AI4SE 日志
+ 
+-> Owner：待认领 ｜ 主责：Neo4j、血缘、影响分析
++> Owner：M4 ｜ 主责：Neo4j、血缘、影响分析
+ > 记录规范：[README.md](README.md) ｜ 模板：[template.md](template.md)
+ 
+-## 认领后先做
++## 2026-12-17 · 提交前复查
+ 
+-1. 读 [`../roles.md`](../roles.md) 第 6 节 M4 部分。
+-2. 确认 12 条图查询的优先级：B01/B02/B09 → S01 → B05–B08/B11 → B10 → S02/S03。
+-3. 在下方补一条“UI 与图查询范围”记录（哪些页面先做、哪些延后）。
++- 目标与 Prompt 摘要：按 M4 任务卡和验收要求审查、补漏并提交 PR，等 M1 审核。
++- 约束：保留冻结接口、下游遍历语义及 M1 的前端所有权。验证历史问题的来源、真实套件组装和抽样数据一致性。
++- AI 复查与修正：原实现从最新结果构图，复测通过后无法直接按历史问题定位原 Gate。指定证据 ID 时改为读取对应结果，并加入失败后复测通过的 HTTP 回归测试。补充 B09 的可选类型依赖表。抽样测试改走 Spring、真实套件导入与 CasePlanner。
++- 取舍：保留 impact 的下游语义，反查来源使用问题详情的 detail.runId 和 detail.resultId。没有在图里加入反向边，避免把无关用例带入影响范围。
++- 验证：沿用以下完整 verify 命令，113 项全部通过，未跳过。上游 SQLite 参考 SQL 另跑 12 条，行序、列名和全部值与 golden 相同。mmdc 渲染 74 个节点，前端构建、Compose 配置和契约包校验通过。
++- 提交证据：feb8e5b（空参数）、0b4d09c（Neo4j 执行器）、22cc724（查询与包状态测试）、1271a8d（真实套件抽样验证）、27b21fb（血缘、HTTP 与回归测试）。待 M1 审核与合并。
++
++## 2026-12-17 · 血缘与 Neo4j 首轮开发
++
++- 目标：从现有接口搭建覆盖与影响分析，执行 12 条 Neo4j 查询并核对标准答案。
++- 约束：只读参考上游 ETL 的图结构和 SQL 语义。保留 v1.1 接口、套件、golden 和 M1 前端，测试数据隔离。
++- Prompt 摘要：开始搭建 M4 分工，参考本机 ETL 项目和 napper-d/amazon-movie-warehouse。
++- 开始前核对：上游 114759e 的本地抽样库与运行手册所列文件哈希不同。先核对行数，再逐项比对结果。
++
++- AI 产出：[血缘服务和接口](../lineage.md)、[执行器与测试](../engine-neo4j.md)、[12 条 Cypher](../../packs/movie-dw/queries/neo4j/)。覆盖页仅作数据口径评审，建议见血缘文档。
++- 实现取舍（AI 建议，待组员复核）：按每个结果区分运行节点，避免同批 B01 的问题被错误连接到 B05。读取已有证据生成图，避免维护重复状态。B09、B10 按原始人物边现场统计，S02 先按实体计算评论数。
++- 调试：首次实测发现容器自定义启动命令跳过初始密码设置，改为显式初始化随机密码。6 个 golden 含 null 参数，原 GoldenCase 使用 Map.copyOf 导致读取失败，改为不可修改的防御性拷贝。包状态测试改为核对当前检出的文件。
++- 验证：设置 DATATRUST_NEO4J_CSV 后执行 `mvn -B -ntp -f backend/pom.xml "-Dtest=*Test,*Tests,Neo4jSampleIT" verify`，112 项通过，0 失败、0 错误、0 跳过。12 条抽样查询共 271 行、943 个单元格按平台规则一致。`python scripts/validate_pack.py` 通过，mmdc 渲染集成测试生成的 74 节点图成功。
++- 证据：`backend/target/surefire-reports/`、`backend/target/lineage-test.mmd` 和上述文档中的复现命令。基于 73b616b，分支 feat/m4-lineage。
++- 遗留：核对团队抽样库哈希，交 M1 评审共享读取逻辑、接口和覆盖页接线。抽样比对不代表三引擎联合验收。
+ 
+ ## 2026-12-09 · 阶段 1（发起人 + AI 完成）
+ 
+diff --git a/docs/roles.md b/docs/roles.md
+index c1bfab1..f897346 100644
+--- a/docs/roles.md
++++ b/docs/roles.md
+@@ -20,7 +20,7 @@
+ | M1 | 待认领 | 平台组装、API、前端、文档 | 无（薄而宽的组装层） | R1 |
+ | M2 | 待认领 | PostgreSQL、一致性比较、24 项规则 | **比较引擎** | R2 |
+ | M3 | 待认领 | Hive/Spark、Docker/CI | **异步编排（JMS）** | R3 |
+-| M4 | 待认领 | Neo4j、血缘 | **影响分析** | R4 |
++| M4 | Scilana | Neo4j、血缘 | **影响分析** | R4 |
+ 
+ > 认领后把姓名填进上表，并在 `docs/ai4se/mN.md` 写下自己的第一条记录。
+ 
+diff --git a/docs/tasks/m4.md b/docs/tasks/m4.md
+index fbad778..3dfc0c7 100644
+--- a/docs/tasks/m4.md
++++ b/docs/tasks/m4.md
+@@ -1,6 +1,6 @@
+ # M4 任务卡 · 血缘与影响分析 + Neo4j
+ 
+-> 认领人：待填 ｜ 发布：2026-12-12 ｜ 更新：2026-12-14 ｜ 契约：`docs/contracts.md` v1.1
++> 认领人：Scilana ｜ 发布：2026-12-12 ｜ 更新：2026-12-17 ｜ 契约：`docs/contracts.md` v1.1
+ > 你的深度块：**从证据链回答“改动会影响谁”**。不是画图。
+ >
+ > **你的起点不是空目录**：`lineage/` 里已经有接口 `LineageService`、实体 `LineageNode` /
+@@ -71,8 +71,10 @@ public interface LineageService {
+ ## 7. 验收命令
+ 
+ ```bash
+-mvn -Dtest='Lineage*Test' test
+-mvn -Dtest='Neo4j*Test' test        # 需要 Docker
++mvn -f backend/pom.xml "-Dtest=Lineage*Test" test
++mvn -f backend/pom.xml "-Dtest=Neo4j*Test,GraphNormalizerTest" test
++# 按 docs/engine-neo4j.md 准备抽样 CSV，设置 DATATRUST_NEO4J_CSV 后运行
++mvn -f backend/pom.xml "-Dtest=Neo4jSampleIT" test
+ ```
+ 
+ - B05 返回 3 实现 + 2 发现 + Gate；
+@@ -82,13 +84,13 @@ mvn -Dtest='Neo4j*Test' test        # 需要 Docker
+ 
+ ## 8. DoD
+ 
+-- [ ] 覆盖矩阵正确（缺实现要能标出）
+-- [ ] 影响分析有环/深度/去重测试
+-- [ ] Mermaid 导出可用
+-- [ ] 图结果归一化成稳定表格
+-- [ ] 12 条 Cypher 可执行
+-- [ ] `docs/lineage.md` 写清节点/边定义
+-- [ ] 评审 M1 的 `Lineage.jsx`（数据口径，不改样式）
++- [x] 覆盖矩阵正确（17 × 3，33 格有声明、18 格 MISSING，文件就绪度另见 /api/packs）
++- [x] 影响分析有环/深度/去重测试，覆盖复测通过后查询原始阻断证据
++- [x] Mermaid 导出可用（mmdc 实际渲染测试图）
++- [x] 图结果归一化成稳定表格
++- [x] 12 条 Cypher 可执行，见[抽样验证与数据版本说明](../engine-neo4j.md)
++- [x] [血缘文档](../lineage.md)写清节点/边定义
++- [x] 评审 M1 的 `Lineage.jsx`（数据口径，不改样式），见[联调建议](../lineage.md#验证与前端衔接)
+ - [ ] PR 至少 1 人评审（M1）
+ 
+ ## 9. 不要做

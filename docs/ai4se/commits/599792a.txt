@@ -1,0 +1,4466 @@
+commit 599792a25ab9187c406fad2f31c5e30e2c51d986
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Fri Dec 11 17:12:53 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Fri Dec 11 17:12:53 2026 +0800
+
+    feat(web): wire the console to the real API
+---
+ .../com/example/datatrust/issue/IssueService.java  |  15 +
+ .../com/example/datatrust/suite/RunService.java    |  61 ++
+ .../datatrust/suite/SuiteImportService.java        |  32 +
+ .../com/example/datatrust/web/IssueController.java |   7 +
+ .../com/example/datatrust/web/RunController.java   |   7 +
+ .../com/example/datatrust/web/SuiteController.java |   8 +
+ .../datatrust/web/dto/AssertionResultView.java     |  18 +
+ .../example/datatrust/web/dto/IssueEventView.java  |  14 +
+ .../example/datatrust/web/dto/QueryCaseView.java   |  25 +
+ .../com/example/datatrust/web/dto/RunSummary.java  |  14 +-
+ .../example/datatrust/web/SuiteAndRunApiTest.java  |  20 +
+ docs/ai4se/m1.md                                   |  32 +
+ docs/contracts.md                                  |  45 +-
+ docs/runbook.md                                    |  19 +
+ frontend/src/App.jsx                               | 468 +++++-----
+ frontend/src/api/client.js                         |  87 +-
+ frontend/src/components/ui.jsx                     |   2 +
+ frontend/src/data/adapters.js                      | 371 ++++++++
+ frontend/src/data/mock.js                          | 952 ---------------------
+ frontend/src/data/uiConfig.js                      |  21 +
+ frontend/src/data/usePlatform.js                   | 259 ++++++
+ frontend/src/pages/Diff.jsx                        | 233 +++--
+ frontend/src/pages/Evidence.jsx                    | 162 ++--
+ frontend/src/pages/Findings.jsx                    |  35 +-
+ frontend/src/pages/Lineage.jsx                     |  86 +-
+ frontend/src/pages/Overview.jsx                    |  79 +-
+ frontend/src/pages/README.md                       |  19 +-
+ frontend/src/pages/Runs.jsx                        | 199 +++--
+ frontend/src/styles.css                            |  16 +-
+ 29 files changed, 1854 insertions(+), 1452 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/issue/IssueService.java b/backend/src/main/java/com/example/datatrust/issue/IssueService.java
+index d3b6103..5fb699f 100644
+--- a/backend/src/main/java/com/example/datatrust/issue/IssueService.java
++++ b/backend/src/main/java/com/example/datatrust/issue/IssueService.java
+@@ -2,6 +2,7 @@ package com.example.datatrust.issue;
+ 
+ import com.example.datatrust.web.ApiException;
+ import com.example.datatrust.web.ErrorCode;
++import com.example.datatrust.web.dto.IssueEventView;
+ import com.example.datatrust.web.dto.IssueView;
+ import com.example.datatrust.web.dto.PatchIssueRequest;
+ import com.fasterxml.jackson.core.JsonProcessingException;
+@@ -45,6 +46,20 @@ public class IssueService {
+         return toView(require(id));
+     }
+ 
++    @Transactional(readOnly = true)
++    public List<IssueEventView> events(long id) {
++        require(id);
++        return events.findByIssueIdOrderByCreatedAtAsc(id).stream()
++                .map(event -> new IssueEventView(
++                        event.getId(),
++                        event.getFromStatus(),
++                        event.getToStatus(),
++                        event.getActor(),
++                        event.getNote(),
++                        event.getCreatedAt()))
++                .toList();
++    }
++
+     /**
+      * 人工流转。同状态视为幂等（不写事件），非法流转返回 409。
+      */
+diff --git a/backend/src/main/java/com/example/datatrust/suite/RunService.java b/backend/src/main/java/com/example/datatrust/suite/RunService.java
+index 4ff9445..5855b19 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/RunService.java
++++ b/backend/src/main/java/com/example/datatrust/suite/RunService.java
+@@ -2,8 +2,13 @@ package com.example.datatrust.suite;
+ 
+ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.assertion.AssertionResult;
++import com.example.datatrust.assertion.AssertionResultRepository;
++import com.example.datatrust.gate.GateResult;
++import com.example.datatrust.gate.GateResultRepository;
+ import com.example.datatrust.web.ApiException;
+ import com.example.datatrust.web.ErrorCode;
++import com.example.datatrust.web.dto.AssertionResultView;
+ import com.example.datatrust.web.dto.CreateRunRequest;
+ import com.example.datatrust.web.dto.ProgressView;
+ import com.example.datatrust.web.dto.ResultDiff;
+@@ -15,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import java.time.Instant;
+ import java.util.LinkedHashMap;
++import java.util.LinkedHashSet;
+ import java.util.List;
+ import java.util.Locale;
+ import java.util.Map;
+@@ -43,6 +49,8 @@ public class RunService {
+     private final QueryCaseRepository cases;
+     private final TestResultRepository results;
+     private final EngineProfileRepository engines;
++    private final AssertionResultRepository assertionResults;
++    private final GateResultRepository gates;
+     private final RunOrchestrator orchestrator;
+     private final ObjectMapper json;
+ 
+@@ -52,6 +60,8 @@ public class RunService {
+             QueryCaseRepository cases,
+             TestResultRepository results,
+             EngineProfileRepository engines,
++            AssertionResultRepository assertionResults,
++            GateResultRepository gates,
+             RunOrchestrator orchestrator,
+             ObjectMapper json) {
+         this.runs = runs;
+@@ -59,6 +69,8 @@ public class RunService {
+         this.cases = cases;
+         this.results = results;
+         this.engines = engines;
++        this.assertionResults = assertionResults;
++        this.gates = gates;
+         this.orchestrator = orchestrator;
+         this.json = json;
+     }
+@@ -166,6 +178,14 @@ public class RunService {
+                 .toList();
+     }
+ 
++    @Transactional(readOnly = true)
++    public List<AssertionResultView> assertions(long runId) {
++        requireRun(runId);
++        return assertionResults.findByRunId(runId).stream()
++                .map(this::toAssertionView)
++                .toList();
++    }
++
+     // ------------------------------------------------------------------
+     // 内部
+     // ------------------------------------------------------------------
+@@ -217,9 +237,32 @@ public class RunService {
+     }
+ 
+     private RunSummary toSummary(TestRun run) {
++        String suiteName = suites.findById(run.getSuiteId())
++                .map(TestSuite::getName)
++                .orElse("unknown");
++        String gate = gates.findTopByRunIdOrderByCreatedAtDesc(run.getId())
++                .map(GateResult::getDecision)
++                .orElse(null);
++
++        Map<Long, String> engineNames = engineNames();
++        int passed = 0;
++        int failed = 0;
++        int error = 0;
++        Set<String> usedEngines = new LinkedHashSet<>();
++        for (TestResult row : results.findByRunIdOrderByIdAsc(run.getId())) {
++            switch (row.getStatus()) {
++                case "PASS" -> passed++;
++                case "FAIL" -> failed++;
++                case "ERROR" -> error++;
++                default -> { }
++            }
++            usedEngines.add(engineNames.getOrDefault(row.getEngineProfileId(), "?"));
++        }
++
+         return new RunSummary(
+                 run.getId(),
+                 run.getSuiteId(),
++                suiteName,
+                 run.getStatus(),
+                 run.getTriggeredBy(),
+                 run.getContractVersion(),
+@@ -227,11 +270,29 @@ public class RunService {
+                 run.getSutCommit(),
+                 run.getTotalCases(),
+                 run.getCompletedCases(),
++                gate,
++                passed,
++                failed,
++                error,
++                List.copyOf(usedEngines),
+                 run.getCreatedAt(),
+                 run.getStartedAt(),
+                 run.getFinishedAt());
+     }
+ 
++    private AssertionResultView toAssertionView(AssertionResult assertion) {
++        return new AssertionResultView(
++                assertion.getId(),
++                assertion.getRuleId(),
++                assertion.getRuleType(),
++                assertion.getTarget(),
++                assertion.getSeverity(),
++                assertion.getStatus(),
++                readJson(assertion.getActualValue()),
++                readJson(assertion.getEvidence()),
++                assertion.getCreatedAt());
++    }
++
+     private Map<Long, String> caseIds(Long suiteId) {
+         return cases.findBySuiteIdOrderByQueryIdAsc(suiteId).stream()
+                 .collect(Collectors.toMap(QueryCase::getId, QueryCase::getQueryId, (a, b) -> a));
+diff --git a/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java b/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
+index 0d8d8f8..afc0cf7 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
++++ b/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
+@@ -5,6 +5,7 @@ import com.example.datatrust.catalog.DatasetRepository;
+ import com.example.datatrust.config.PackLocator;
+ import com.example.datatrust.web.ApiException;
+ import com.example.datatrust.web.ErrorCode;
++import com.example.datatrust.web.dto.QueryCaseView;
+ import com.example.datatrust.web.dto.SuiteImportResult;
+ import com.example.datatrust.web.dto.SuiteSummary;
+ import com.fasterxml.jackson.core.JsonProcessingException;
+@@ -12,6 +13,7 @@ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
++import java.util.ArrayList;
+ import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Map;
+@@ -112,6 +114,36 @@ public class SuiteImportService {
+                 new ApiException(ErrorCode.NOT_FOUND, "套件不存在：" + suiteId, Map.of("suiteId", suiteId)));
+     }
+ 
++    @Transactional(readOnly = true)
++    public List<QueryCaseView> cases(long suiteId) {
++        require(suiteId);
++        return cases.findBySuiteIdOrderByQueryIdAsc(suiteId).stream()
++                .map(this::toCaseView)
++                .toList();
++    }
++
++    private QueryCaseView toCaseView(QueryCase entity) {
++        JsonNode definition = readJson(entity.getDefinition());
++        List<String> engines = new ArrayList<>();
++        definition.path("implementations").forEach(node -> engines.add(node.path("engine").asText()));
++        List<String> owners = new ArrayList<>();
++        definition.path("owners").forEach(node -> owners.add(node.asText()));
++        List<String> output = new ArrayList<>();
++        definition.path("output").forEach(node -> output.add(node.asText()));
++        return new QueryCaseView(
++                entity.getId(),
++                entity.getQueryId(),
++                entity.getTitle(),
++                entity.getTier(),
++                entity.getSeverity(),
++                engines,
++                owners,
++                output,
++                definition.path("golden").asText(null),
++                engines.size(),
++                definition.path("params"));
++    }
++
+     private SuiteSummary toSummary(TestSuite suite) {
+         JsonNode definition = readJson(suite.getDefinition());
+         String datasetName = datasets.findById(suite.getDatasetId())
+diff --git a/backend/src/main/java/com/example/datatrust/web/IssueController.java b/backend/src/main/java/com/example/datatrust/web/IssueController.java
+index a42e935..b72b1ea 100644
+--- a/backend/src/main/java/com/example/datatrust/web/IssueController.java
++++ b/backend/src/main/java/com/example/datatrust/web/IssueController.java
+@@ -2,6 +2,7 @@ package com.example.datatrust.web;
+ 
+ import com.example.datatrust.issue.IssueService;
+ import com.example.datatrust.issue.IssueStatus;
++import com.example.datatrust.web.dto.IssueEventView;
+ import com.example.datatrust.web.dto.IssueView;
+ import com.example.datatrust.web.dto.PatchIssueRequest;
+ import io.swagger.v3.oas.annotations.Operation;
+@@ -44,6 +45,12 @@ public class IssueController {
+         return issues.get(id);
+     }
+ 
++    @Operation(summary = "问题状态流转记录")
++    @GetMapping("/{id}/events")
++    public List<IssueEventView> events(@PathVariable long id) {
++        return issues.events(id);
++    }
++
+     @Operation(summary = "状态流转：OPEN / FIXING / CLOSED / ACCEPTED")
+     @PatchMapping("/{id}")
+     public IssueView patch(@PathVariable long id, @RequestBody PatchIssueRequest request) {
+diff --git a/backend/src/main/java/com/example/datatrust/web/RunController.java b/backend/src/main/java/com/example/datatrust/web/RunController.java
+index f60e20e..fefdb54 100644
+--- a/backend/src/main/java/com/example/datatrust/web/RunController.java
++++ b/backend/src/main/java/com/example/datatrust/web/RunController.java
+@@ -2,6 +2,7 @@ package com.example.datatrust.web;
+ 
+ import com.example.datatrust.suite.RunService;
+ import com.example.datatrust.suite.TestRun;
++import com.example.datatrust.web.dto.AssertionResultView;
+ import com.example.datatrust.web.dto.CreateRunRequest;
+ import com.example.datatrust.web.dto.ResultDiff;
+ import com.example.datatrust.web.dto.RunDetail;
+@@ -68,6 +69,12 @@ public class RunController {
+         return runs.diffs(id);
+     }
+ 
++    @Operation(summary = "运行的数据可靠性断言结果")
++    @GetMapping("/{id}/assertions")
++    public List<AssertionResultView> assertions(@PathVariable long id) {
++        return runs.assertions(id);
++    }
++
+     @Operation(summary = "取消运行")
+     @PostMapping("/{id}/cancel")
+     public RunSummary cancel(@PathVariable long id) {
+diff --git a/backend/src/main/java/com/example/datatrust/web/SuiteController.java b/backend/src/main/java/com/example/datatrust/web/SuiteController.java
+index 19cd9ec..2b3429b 100644
+--- a/backend/src/main/java/com/example/datatrust/web/SuiteController.java
++++ b/backend/src/main/java/com/example/datatrust/web/SuiteController.java
+@@ -1,12 +1,14 @@
+ package com.example.datatrust.web;
+ 
+ import com.example.datatrust.suite.SuiteImportService;
++import com.example.datatrust.web.dto.QueryCaseView;
+ import com.example.datatrust.web.dto.SuiteImportResult;
+ import com.example.datatrust.web.dto.SuiteSummary;
+ import io.swagger.v3.oas.annotations.Operation;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import java.util.List;
+ import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PathVariable;
+ import org.springframework.web.bind.annotation.PostMapping;
+ import org.springframework.web.bind.annotation.RequestMapping;
+ import org.springframework.web.bind.annotation.RequestParam;
+@@ -37,4 +39,10 @@ public class SuiteController {
+     public List<SuiteSummary> list() {
+         return suites.list();
+     }
++
++    @Operation(summary = "套件里的查询契约目录")
++    @GetMapping("/{id}/cases")
++    public List<QueryCaseView> cases(@PathVariable long id) {
++        return suites.cases(id);
++    }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/AssertionResultView.java b/backend/src/main/java/com/example/datatrust/web/dto/AssertionResultView.java
+new file mode 100644
+index 0000000..a59c3cd
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/AssertionResultView.java
+@@ -0,0 +1,18 @@
++package com.example.datatrust.web.dto;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import java.time.Instant;
++
++/** 一条数据可靠性断言的执行结果。{@code actualValue} / {@code evidence} 原样返回 JSON。 */
++public record AssertionResultView(
++        Long id,
++        String ruleId,
++        String ruleType,
++        String target,
++        String severity,
++        String status,
++        JsonNode actualValue,
++        JsonNode evidence,
++        Instant createdAt
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/IssueEventView.java b/backend/src/main/java/com/example/datatrust/web/dto/IssueEventView.java
+new file mode 100644
+index 0000000..bc30b91
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/IssueEventView.java
+@@ -0,0 +1,14 @@
++package com.example.datatrust.web.dto;
++
++import java.time.Instant;
++
++/** 问题状态流转记录，按时间正序返回。 */
++public record IssueEventView(
++        Long id,
++        String fromStatus,
++        String toStatus,
++        String actor,
++        String note,
++        Instant createdAt
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java b/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java
+new file mode 100644
+index 0000000..6ba48ba
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java
+@@ -0,0 +1,25 @@
++package com.example.datatrust.web.dto;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import java.util.List;
++
++/**
++ * 套件里的一条查询契约，供前端目录、覆盖矩阵与运行详情使用。
++ *
++ * @param engines        该用例声明的引擎实现，例如 {@code [postgres, hive, neo4j]}
++ * @param implementations 实现项数量，用于 Gate 覆盖率口径
++ */
++public record QueryCaseView(
++        long id,
++        String queryId,
++        String title,
++        String tier,
++        String severity,
++        List<String> engines,
++        List<String> owners,
++        List<String> output,
++        String golden,
++        int implementations,
++        JsonNode params
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java b/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java
+index bd416e7..d11b367 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java
+@@ -1,11 +1,18 @@
+ package com.example.datatrust.web.dto;
+ 
+ import java.time.Instant;
++import java.util.List;
+ 
+-/** 运行摘要，用于列表与创建后的响应。 */
++/**
++ * 运行摘要，用于列表与创建后的响应。
++ *
++ * <p>{@code gate} 为最近一次 Gate 结论，未评估时为 {@code null}；
++ * {@code passed/failed/error} 与 {@code engines} 由结果行汇总，列表页不需要再逐条查详情。
++ */
+ public record RunSummary(
+         Long id,
+         Long suiteId,
++        String suiteName,
+         String status,
+         String trigger,
+         String contractVersion,
+@@ -13,6 +20,11 @@ public record RunSummary(
+         String sutCommit,
+         int totalCases,
+         int completedCases,
++        String gate,
++        int passed,
++        int failed,
++        int error,
++        List<String> engines,
+         Instant createdAt,
+         Instant startedAt,
+         Instant finishedAt
+diff --git a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+index c7f450b..fb614e2 100644
+--- a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
++++ b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+@@ -87,6 +87,26 @@ class SuiteAndRunApiTest {
+         mvc.perform(get("/api/runs/" + runId + "/diff"))
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$").isEmpty());
++
++        mvc.perform(get("/api/runs/" + runId + "/assertions"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$").isEmpty());
++    }
++
++    @Test
++    void suiteCasesExposeEnginesAndImplementationCounts() throws Exception {
++        MvcResult imported = mvc.perform(post("/api/suites/import"))
++                .andExpect(status().isOk())
++                .andReturn();
++        long suiteId = json.readTree(imported.getResponse().getContentAsString())
++                .path("suiteId").asLong();
++
++        mvc.perform(get("/api/suites/" + suiteId + "/cases"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(17))
++                .andExpect(jsonPath("$[0].queryId").value("B01"))
++                .andExpect(jsonPath("$[0].engines", hasItem("postgres")))
++                .andExpect(jsonPath("$[0].implementations").value(3));
+     }
+ 
+     @Test
+diff --git a/docs/ai4se/m1.md b/docs/ai4se/m1.md
+index 883598c..61829cb 100644
+--- a/docs/ai4se/m1.md
++++ b/docs/ai4se/m1.md
+@@ -161,6 +161,38 @@
+ 
+ ---
+ 
++## 2026-12-11 · 第三组：前端接真实 API
++
++- 目标：把 6 个页面从 `mock.js` 切到真实 API，在 M2/M3/M4 交付前先让空态、加载态、错误态可用；不伪造后端还没产出的数据。
++- Prompt（摘要）：处理前端接线，仍是空的也没关系；不要碰报告。
++- AI 产出：
++  - 后端补三个只读子资源：`GET /api/suites/{id}/cases`、`GET /api/runs/{id}/assertions`、`GET /api/issues/{id}/events`；`RunSummary` 增加 `suiteName / gate / passed / failed / error / engines`，运行列表不再逐条查详情。
++  - `frontend/src/data/adapters.js`：把 DTO 映射成页面形状，集中处理时间、耗时、状态、问题负责人、Gate 文案与空值降级。
++  - `frontend/src/data/usePlatform.js`：加载套件（空库自动导入 movie-dw）、运行、问题与选中运行的 results/diff/assertions/gate；PENDING/RUNNING 时每 4 秒轮询，结束自动停止。
++  - `frontend/src/App.jsx` 与 6 个页面改为 props 驱动；新建运行直接 `POST /api/runs`，问题流转直接 `PATCH /api/issues/{id}`，Gate 重新评估调用 `POST /api/gates/evaluate`。
++  - 删除 `frontend/src/data/mock.js`；`docs/contracts.md` §7 / §9.1 / §9.6、`docs/runbook.md` §3.2、`frontend/src/pages/README.md` 同步。
++- 接受 / 修改 / 拒绝：
++  - 接受：前端按 `caseId|engine` 聚合 `test_result`，一致性证据按用例展示；可靠性证据只展示 `assertion_result`，不猜字段。
++  - 修改：初版 `RunSummary` 只有基础字段，运行列表要逐条查 results；改为后端汇总 `passed/failed/error/engines/gate`。
++  - 修改：差异页初版直接读 mock 行；改为读 `test_result.diff` 的 `{summary, rows}` 契约，缺失时显示空态。
++  - 拒绝：为了页面好看在 M2/M3 交付前伪造差异行、断言结果或 Gate 结论。
++- 验证（命令 + 结果）：
++  - `cd frontend && npm run build` → `built`，43 modules，无编译错误。
++  - `mvn -o -B -f backend/pom.xml test` → 40 tests, 0 failures（新增 `suiteCasesExposeEnginesAndImplementationCounts`）。
++  - `python scripts/validate_pack.py` → 17 cases / 33 implementations。
++  - 前端已无 `mock.js` 引用；后端新增端点编译通过。
++  - 浏览器冒烟（临时种子数据，验证后已从库里删除）：运行列表、运行详情、差异页、证据页、发现页、覆盖页均能渲染真实数据；`PATCH /api/issues/{id}` 把问题从 `OPEN` 推到 `FIXING` 并写入 `issue_event`；`POST /api/gates/evaluate` 返回 `BLOCK` 并自动建单。
++- 证据（文件 + commit）：
++  - `frontend/src/{App.jsx,api/client.js,data/{adapters,uiConfig,usePlatform}.js,pages/*}`；`backend/src/main/java/com/example/datatrust/web/dto/{QueryCaseView,AssertionResultView,IssueEventView}.java`。
++  - 本次提交（`git log -1` 可见）。
++- 遗留：
++  - 差异页与证据页的真实内容依赖 M2 的比较层与断言执行器；没有数据时显示空态。
++  - 覆盖页由套件、运行、问题推导，尚未接 M4 的 `LineageService` 图数据。
++  - 证据包导出、报告导出仍未实现。
++  - 新建发现按钮目前只提示“待接入”，后端还没有 `POST /api/issues`。
++
++---
++
+ ## 记录模板
+ 
+ ```text
+diff --git a/docs/contracts.md b/docs/contracts.md
+index d7c71b5..366d73b 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -192,15 +192,18 @@ gate:
+ | GET | `/api/datasets/{id}/schema` | 表/字段 |
+ | POST | `/api/suites/import?packId=movie-dw` | 导入套件（幂等；`packId` 缺省 `movie-dw`） |
+ | GET | `/api/suites` | 套件列表 |
++| GET | `/api/suites/{id}/cases` | 套件里的查询契约目录（含 engines / owners / golden） |
+ | POST | `/api/runs` | 触发运行（202） |
+ | GET | `/api/runs` | 最近运行 |
+ | GET | `/api/runs/{id}` | 运行状态（摘要 + 进度 + 结果计数） |
+ | GET | `/api/runs/{id}/results` | 结果 |
+ | GET | `/api/runs/{id}/diff` | 差异 |
++| GET | `/api/runs/{id}/assertions` | 数据可靠性断言结果 |
+ | POST | `/api/runs/{id}/cancel` | 取消运行 |
+ | GET | `/api/reports/{runId}` | 导出报告 |
+ | GET | `/api/issues` | 问题列表 |
+ | GET | `/api/issues/{id}` | 问题详情 |
++| GET | `/api/issues/{id}/events` | 问题状态流转记录（按时间正序） |
+ | PATCH | `/api/issues/{id}` | 状态流转 |
+ | GET | `/api/lineage/{nodeId}/impact` | 影响分析 |
+ | POST | `/api/gates/evaluate` | Gate 评估（同时同步问题台账） |
+@@ -208,7 +211,7 @@ gate:
+ | POST | `/api/observations/import` | 导入性能数据 |
+ | GET | `/api/compare` | 质量/性能对比 |
+ 
+-> 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组。其余端点等对应模块交付。
++> 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组，含前端读侧需要的 `cases`、`assertions`、`events` 三个子资源。其余端点等对应模块交付。
+ 
+ ### 错误模型
+ 
+@@ -290,6 +293,31 @@ public record Diff(
+ - 差异保留原始值，便于前端定位。
+ - 纯函数，无数据库依赖，可单测。
+ 
++持久化到 `test_result.diff` 的 JSON 形状（前端读侧）：
++
++```json
++{
++  "summary": { "matched": 118, "missing": 4, "extra": 2, "mismatch": 7, "total": 131 },
++  "rows": [
++    {
++      "key": "EB000L213HD",
++      "title": "Harry Potter and the Chamber of Secrets",
++      "year": 2002,
++      "status": "MISMATCH",
++      "golden": { "versions": 10, "products": 41, "reviews": 15208 },
++      "postgres": { "versions": 10, "products": 41, "reviews": 15208 },
++      "hive": { "versions": 9, "products": 41, "reviews": 15208 },
++      "neo4j": { "versions": 10, "products": 41, "reviews": 15208 },
++      "note": "Hive 的 version_count 少 1。",
++      "owner": "M3",
++      "issue": "ISS-013"
++    }
++  ]
++}
++```
++
++`status` 取值 `MATCH / MISSING / EXTRA / MISMATCH`；某个引擎没有该行时对应字段为 `null`。`summary.total` 是归一化后的总行数，`rows` 只保留差异行（最多 10 行，其余由 `total` 表达）。前端 `frontend/src/data/adapters.js` 按这个形状渲染；字段缺失时降级为空态，不伪造差异。
++
+ ### 9.2 RunOrchestrator（M3）
+ 
+ ```java
+@@ -402,5 +430,18 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
+ 
+ ### 9.6 前端读侧 DTO（M1）
+ 
+-前端只读，不写业务规则。6 个页面需要的字段在 `frontend/src/data/mock.js` 里已有形状，接 API 时以本文 DTO 为准；改字段必须同步改 `mock.js` 并通知全员。
++前端只读，不写业务规则。6 个页面已改为直接调用本节的 REST API，映射集中在 `frontend/src/data/adapters.js`，数据加载集中在 `frontend/src/data/usePlatform.js`；页面不再引用 `mock.js`。
++
++| 页面 | 数据来源 |
++|---|---|
++| 概览 | `GET /api/runs`、`GET /api/issues`、`GET /api/gates/{runId}` |
++| 运行 | `GET /api/runs`、`GET /api/runs/{id}/results` |
++| 差异 | `GET /api/runs/{id}/diff` |
++| 证据 | `GET /api/runs/{id}/results`、`/assertions`、`GET /api/gates/{runId}` |
++| 发现 | `GET /api/issues`、`GET /api/issues/{id}/events`、`PATCH /api/issues/{id}` |
++| 覆盖 | `GET /api/suites/{id}/cases`、`/runs`、`/results`、`/issues`、`/gates/{runId}` |
++
++`RunSummary` 在基础字段外补充 `suiteName`、`gate`、`passed`、`failed`、`error`、`engines`，运行列表不需要再逐条查详情。`GET /api/runs/{id}/diff` 返回 `{resultId, caseId, engine, diff}`，其中 `diff` 的比较结果契约见 §9.1；比较层尚未写入时返回空数组，前端显示空态。
++
++后端尚未提供的字段一律降级显示（`—` 或空态），不在前端伪造数据。
+ 
+diff --git a/docs/runbook.md b/docs/runbook.md
+index 9fd8884..13177b1 100644
+--- a/docs/runbook.md
++++ b/docs/runbook.md
+@@ -122,6 +122,25 @@ curl -s "http://localhost:8080/api/runs/999999" | jq .
+ >
+ > 不想装 `jq` 就去 Swagger UI：<http://localhost:8080/swagger-ui.html>。
+ 
++### 3.2 前端自检（第三组已实现）
++
++```bash
++cd frontend
++npm install
++npm run dev
++```
++
++打开 <http://localhost:5173>，预期：
++
++- 首次打开若库里没有套件，会自动调用 `POST /api/suites/import`；侧边栏显示 `17 cases · 33 impls`。
++- 概览页显示最近运行；没有运行时显示空态，不报错。
++- 新建运行后跳到运行页；M3 编排器未接入时状态为 `FAIL`，Gate 为 `PENDING`。
++- 证据页点“重新评估”后 Gate 变为 `BLOCK`，发现页出现自动建单的问题。
++- 差异页在没有比较结果时显示空态，不伪造差异行。
++- 覆盖页按契约 → 实现 → 运行 → 发现 → Gate 展示证据链；没有运行时显示空态。
++
++前端只读真实 API，映射集中在 `frontend/src/data/adapters.js`，数据加载在 `frontend/src/data/usePlatform.js`；页面不再引用 `mock.js`（该文件已删除）。
++
+ ## 4. 环境变量
+ 
+ | 变量 | 默认值 | 说明 |
+diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
+index 3b74d28..9b32f98 100644
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -1,8 +1,7 @@
+-import { useCallback, useEffect, useRef, useState } from 'react';
++import { useCallback, useEffect, useMemo, useState } from 'react';
+ import Icon from './components/Icon.jsx';
+-import { Badge, Modal, StatusBadge, Toast } from './components/ui.jsx';
+-import { getApiInfo, getHealth } from './api/client.js';
+-import { dataset, engines, initialRuns, issues as seedIssues } from './data/mock.js';
++import { Modal, Toast } from './components/ui.jsx';
++import { usePlatform } from './data/usePlatform.js';
+ import Overview from './pages/Overview.jsx';
+ import Runs from './pages/Runs.jsx';
+ import Diff from './pages/Diff.jsx';
+@@ -43,48 +42,33 @@ const PAGE_LABEL = {
+ 
+ const PAGE_KEYS = Object.keys(PAGE_LABEL);
+ 
+-function initialPage() {
+-  const key = window.location.hash.replace('#', '');
+-  return PAGE_KEYS.includes(key) ? key : 'overview';
+-}
+-
+-const SUITES = [
+-  { value: 'movie-dw / acceptance', label: 'movie-dw / acceptance', hint: '全部 17 条用例' },
+-  { value: 'movie-dw / smoke', label: 'movie-dw / smoke', hint: '核心 8 条用例' },
+-  { value: 'movie-dw / contract-regression', label: 'movie-dw / contract-regression', hint: '契约回归' }
+-];
+-
+-const CONTRACTS = ['movie-dw@1.0', 'movie-dw@0.9'];
+-const BUILDS = ['etl-2026.12.10', 'etl-2026.12.10-rc1'];
+ const TRIGGERS = [
+   { value: 'manual', label: '人工验收' },
+   { value: 'ci', label: 'CI 触发' },
+   { value: 'contract_change', label: '契约变更' }
+ ];
+ 
+-function NewRunModal({ open, onClose, onCreate }) {
+-  const [suite, setSuite] = useState(SUITES[0].value);
++function initialPage() {
++  const key = window.location.hash.replace('#', '');
++  return PAGE_KEYS.includes(key) ? key : 'overview';
++}
++
++function NewRunModal({ open, onClose, onCreate, suites, latestRun, busy }) {
++  const [suiteId, setSuiteId] = useState('');
+   const [trigger, setTrigger] = useState('manual');
+-  const [contractVersion, setContractVersion] = useState(CONTRACTS[0]);
+-  const [sutBuild, setSutBuild] = useState(BUILDS[0]);
+-  const [selected, setSelected] = useState({ postgres: true, hive: true, neo4j: true });
+-  const [scope, setScope] = useState('all');
++  const [sutBuild, setSutBuild] = useState('');
++  const [sutCommit, setSutCommit] = useState('');
+ 
+   useEffect(() => {
+-    if (open) {
+-      setSuite(SUITES[0].value);
+-      setTrigger('manual');
+-      setContractVersion(CONTRACTS[0]);
+-      setSutBuild(BUILDS[0]);
+-      setSelected({ postgres: true, hive: true, neo4j: true });
+-      setScope('all');
+-    }
+-  }, [open]);
++    if (!open) return;
++    setSuiteId(String(suites[0]?.id ?? ''));
++    setTrigger('manual');
++    setSutBuild(latestRun?.sutBuild ?? 'etl-local');
++    setSutCommit(latestRun?.sutCommit ?? 'working');
++  }, [open, suites, latestRun]);
+ 
+-  const toggle = (id) => setSelected((previous) => ({ ...previous, [id]: !previous[id] }));
+-  const chosen = Object.entries(selected)
+-    .filter(([, value]) => value)
+-    .map(([id]) => id);
++  const suite = suites.find((item) => String(item.id) === suiteId) ?? suites[0] ?? null;
++  const contractVersion = suite ? `${suite.name}@${suite.version}` : '—';
+ 
+   return (
+     <Modal
+@@ -100,21 +84,24 @@ function NewRunModal({ open, onClose, onCreate }) {
+           <button
+             type="button"
+             className="btn primary"
+-            disabled={chosen.length === 0}
+-            onClick={() => onCreate({ suite, trigger, contractVersion, sutBuild, engines: chosen, scope })}
++            disabled={!suite || busy}
++            onClick={() =>
++              onCreate({ suiteId: suite?.id, trigger, contractVersion, sutBuild, sutCommit })
++            }
+           >
+             <Icon name="zap" size={16} />
+-            启动验收
++            {busy ? '提交中…' : '启动验收'}
+           </button>
+         </>
+       }
+     >
+       <label className="form-field">
+         <span>测试套件</span>
+-        <select value={suite} onChange={(event) => setSuite(event.target.value)}>
+-          {SUITES.map((item) => (
+-            <option value={item.value} key={item.value}>
+-              {item.label}（{item.hint}）
++        <select value={suiteId} onChange={(event) => setSuiteId(event.target.value)}>
++          {suites.length === 0 && <option value="">尚未导入套件</option>}
++          {suites.map((item) => (
++            <option value={String(item.id)} key={item.id}>
++              {item.name}（{item.cases} 用例 / {item.implementations} 实现）
+             </option>
+           ))}
+         </select>
+@@ -123,26 +110,27 @@ function NewRunModal({ open, onClose, onCreate }) {
+       <div className="form-row">
+         <label className="form-field">
+           <span>契约版本</span>
+-          <select value={contractVersion} onChange={(event) => setContractVersion(event.target.value)}>
+-            {CONTRACTS.map((item) => (
+-              <option value={item} key={item}>
+-                {item}
+-              </option>
+-            ))}
+-          </select>
++          <input value={contractVersion} readOnly />
+         </label>
+         <label className="form-field">
+           <span>被测构建</span>
+-          <select value={sutBuild} onChange={(event) => setSutBuild(event.target.value)}>
+-            {BUILDS.map((item) => (
+-              <option value={item} key={item}>
+-                {item}
+-              </option>
+-            ))}
+-          </select>
++          <input
++            value={sutBuild}
++            onChange={(event) => setSutBuild(event.target.value)}
++            placeholder="etl-2026.12.10"
++          />
+         </label>
+       </div>
+ 
++      <label className="form-field">
++        <span>被测提交</span>
++        <input
++          value={sutCommit}
++          onChange={(event) => setSutCommit(event.target.value)}
++          placeholder="a1b2c3d"
++        />
++      </label>
++
+       <div className="form-field">
+         <span>触发方式</span>
+         <div className="radio-row">
+@@ -161,53 +149,6 @@ function NewRunModal({ open, onClose, onCreate }) {
+         </div>
+       </div>
+ 
+-      <div className="form-field">
+-        <span>目标引擎</span>
+-        <div className="engine-picker">
+-          {engines.map((engine) => (
+-            <label className={`engine-option ${selected[engine.id] ? 'active' : ''}`} key={engine.id}>
+-              <input
+-                type="checkbox"
+-                checked={selected[engine.id]}
+-                onChange={() => toggle(engine.id)}
+-              />
+-              <span className="engine-dot" style={{ background: engine.color }} />
+-              <span className="engine-option-main">
+-                <strong>{engine.name}</strong>
+-                <small>{engine.mode === 'FIXTURE' ? 'fixture 回放' : 'live 连接'}</small>
+-              </span>
+-              <StatusBadge status={engine.mode} dot={false} />
+-            </label>
+-          ))}
+-        </div>
+-      </div>
+-
+-      <div className="form-field">
+-        <span>用例范围</span>
+-        <div className="radio-row">
+-          <label className={scope === 'all' ? 'active' : ''}>
+-            <input
+-              type="radio"
+-              name="scope"
+-              value="all"
+-              checked={scope === 'all'}
+-              onChange={() => setScope('all')}
+-            />
+-            全部 17 条
+-          </label>
+-          <label className={scope === 'core' ? 'active' : ''}>
+-            <input
+-              type="radio"
+-              name="scope"
+-              value="core"
+-              checked={scope === 'core'}
+-              onChange={() => setScope('core')}
+-            />
+-            仅核心 8 条
+-          </label>
+-        </div>
+-      </div>
+-
+       <div className="callout">
+         <Icon name="zap" size={16} />
+         <span>
+@@ -218,16 +159,64 @@ function NewRunModal({ open, onClose, onCreate }) {
+   );
+ }
+ 
++function Loading() {
++  return (
++    <div className="page">
++      <div className="empty-state">
++        <Icon name="refresh" size={22} />
++        <strong>正在加载平台数据</strong>
++        <span>读取套件、运行与问题台账…</span>
++      </div>
++    </div>
++  );
++}
++
++function ErrorState({ message, onRetry }) {
++  return (
++    <div className="page">
++      <div className="empty-state">
++        <Icon name="alert" size={22} />
++        <strong>无法连接后端 API</strong>
++        <span className="mono">{message}</span>
++        <button type="button" className="btn primary" onClick={onRetry}>
++          <Icon name="refresh" size={16} />
++          重试
++        </button>
++      </div>
++    </div>
++  );
++}
++
+ export default function App() {
++  const platform = usePlatform();
++  const {
++    loading,
++    error,
++    suites,
++    runs,
++    issues,
++    dataset,
++    trend,
++    engines,
++    selectedRun,
++    setSelectedRunId,
++    runRows,
++    diffs,
++    assertions,
++    gate,
++    refresh,
++    reload,
++    createRun,
++    patchIssue,
++    evaluateGate
++  } = platform;
++
+   const [active, setActive] = useState(initialPage);
+-  const [runs, setRuns] = useState(initialRuns);
+-  const [issues, setIssues] = useState(seedIssues);
+-  const [selectedRunId, setSelectedRunId] = useState(null);
+   const [runModal, setRunModal] = useState(false);
++  const [drawerOpen, setDrawerOpen] = useState(false);
++  const [creating, setCreating] = useState(false);
++  const [evaluating, setEvaluating] = useState(false);
+   const [toast, setToast] = useState(null);
+-  const [health, setHealth] = useState('连接中');
+-  const [apiInfo, setApiInfo] = useState(null);
+-  const seqRef = useRef(43);
+ 
+   const navigate = useCallback((key) => {
+     setActive(key);
+@@ -255,68 +244,152 @@ export default function App() {
+     return () => window.clearTimeout(timer);
+   }, [toast]);
+ 
+-  const checkHealth = useCallback(async () => {
+-    const [healthResult, infoResult] = await Promise.allSettled([getHealth(), getApiInfo()]);
+-    if (healthResult.status === 'fulfilled') {
+-      setHealth(healthResult.value.status ?? 'UP');
+-    } else {
+-      setHealth('OFFLINE');
+-    }
+-    if (infoResult.status === 'fulfilled') {
+-      setApiInfo(infoResult.value);
+-    }
+-  }, []);
+-
+-  useEffect(() => {
+-    checkHealth();
+-  }, [checkHealth]);
+-
+   const openRun = (id) => {
+-    setSelectedRunId(id);
++    const run = runs.find((item) => item.id === id || item.runId === id);
++    setSelectedRunId(run?.runId ?? id);
++    setDrawerOpen(true);
+     navigate('runs');
+   };
+ 
+-  const createRun = ({ suite, trigger, contractVersion, sutBuild, engines: selectedEngines, scope }) => {
+-    const seq = String(seqRef.current++).padStart(4, '0');
+-    const id = `RUN-20261210-${seq}`;
+-    const cases = scope === 'core' ? 8 : 17;
+-    const startedAt = new Date().toLocaleString('sv-SE').slice(0, 16);
+-    const run = {
+-      id,
+-      suite,
+-      trigger,
+-      status: 'RUNNING',
+-      gate: 'PENDING',
+-      cases,
+-      passed: 0,
+-      failed: 0,
+-      duration: '—',
+-      startedAt,
+-      contractVersion,
+-      sutBuild,
+-      sutCommit: 'working',
+-      engines: selectedEngines
+-    };
++  const handleCreateRun = async (payload) => {
++    setCreating(true);
++    try {
++      const created = await createRun(payload);
++      setRunModal(false);
++      setDrawerOpen(true);
++      navigate('runs');
++      notify(`已创建 ${created.id}，等待执行`, 'info');
++    } catch (err) {
++      notify(`创建失败：${err.message}`, 'error');
++    } finally {
++      setCreating(false);
++    }
++  };
+ 
+-    setRuns((previous) => [run, ...previous]);
+-    setRunModal(false);
+-    navigate('runs');
+-    notify(`已创建 ${id}，消息已投递到 quality.run.queue`, 'info');
+-
+-    window.setTimeout(() => {
+-      setRuns((previous) =>
+-        previous.map((item) =>
+-          item.id === id
+-            ? { ...item, status: 'PASS', gate: 'PASS', passed: cases, failed: 0, duration: '2m 41s' }
+-            : item
+-        )
+-      );
+-      notify(`${id} 执行完成：${cases}/${cases} 通过`, 'success');
+-    }, 6000);
++  const handleEvaluate = async () => {
++    if (!selectedRun) return;
++    setEvaluating(true);
++    try {
++      const result = await evaluateGate(selectedRun.runId);
++      notify(`Gate 已重新评估：${result.decision}`, 'success');
++    } catch (err) {
++      notify(`评估失败：${err.message}`, 'error');
++    } finally {
++      setEvaluating(false);
++    }
+   };
+ 
++  const handlePatchIssue = async (issue, status) => {
++    try {
++      await patchIssue(issue.issueId, status);
++      notify(`${issue.id} 已更新为 ${status}`, 'success');
++    } catch (err) {
++      notify(`更新失败：${err.message}`, 'error');
++    }
++  };
++
++  const lineageDetails = useMemo(() => {
++    const out = {};
++    for (const item of platform.cases) {
++      const findings = issues.filter((issue) => issue.caseId === item.id).map((issue) => issue.id);
++      if (findings.length) out[item.id] = { diff: null, findings, gate: 'BLOCK' };
++    }
++    return out;
++  }, [platform.cases, issues]);
++
+   const openFindingCount = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status)).length;
+ 
++  const content = () => {
++    if (loading) return <Loading />;
++    if (error) return <ErrorState message={error} onRetry={reload} />;
++    if (active === 'overview') {
++      return (
++        <Overview
++          runs={runs}
++          issues={issues}
++          dataset={dataset}
++          gate={gate}
++          engines={engines}
++          assertions={assertions}
++          trend={trend}
++          datasetStats={[]}
++          onOpenRun={openRun}
++          onNavigate={navigate}
++        />
++      );
++    }
++    if (active === 'runs') {
++      return (
++        <Runs
++          runs={runs}
++          caseCatalog={platform.cases}
++          engines={engines}
++          runRows={runRows}
++          selectedRun={selectedRun}
++          drawerOpen={drawerOpen}
++          onSelectRun={(id) => {
++            setSelectedRunId(id);
++            setDrawerOpen(true);
++          }}
++          onCloseRun={() => setDrawerOpen(false)}
++          onRefresh={async () => {
++            await refresh();
++            notify('运行列表已刷新', 'info');
++          }}
++          notify={notify}
++          onNavigate={navigate}
++        />
++      );
++    }
++    if (active === 'diff') {
++      return (
++        <Diff
++          run={selectedRun}
++          runs={runs}
++          diffs={diffs}
++          engines={engines}
++          onSelectRun={setSelectedRunId}
++          notify={notify}
++          onNavigate={navigate}
++        />
++      );
++    }
++    if (active === 'evidence') {
++      return (
++        <Evidence
++          run={selectedRun}
++          assertions={assertions}
++          gate={gate}
++          evaluating={evaluating}
++          onEvaluate={handleEvaluate}
++          notify={notify}
++          onNavigate={navigate}
++        />
++      );
++    }
++    if (active === 'findings') {
++      return <Findings items={issues} onPatch={handlePatchIssue} notify={notify} />;
++    }
++    if (active === 'lineage') {
++      return (
++        <Lineage
++          caseCatalog={platform.cases}
++          dataset={dataset}
++          engines={engines}
++          initialRuns={runs}
++          issues={issues}
++          lineageDetails={lineageDetails}
++          runCaseResults={runRows}
++          gate={gate}
++          notify={notify}
++          onNavigate={navigate}
++          onOpenRun={openRun}
++        />
++      );
++    }
++    return null;
++  };
++
+   return (
+     <div className="app-shell">
+       <aside className="sidebar">
+@@ -330,7 +403,12 @@ export default function App() {
+           </div>
+         </div>
+ 
+-        <button type="button" className="workspace" onClick={() => notify('数据集切换（演示）', 'info')}>
++        <button
++          type="button"
++          className="workspace"
++          aria-label={`${dataset.name}：${dataset.cases} cases · ${dataset.implementations} impls`}
++          onClick={() => notify(`当前数据集：${dataset.name}`, 'info')}
++        >
+           <span className="workspace-icon">
+             <Icon name="database" size={16} />
+           </span>
+@@ -352,6 +430,8 @@ export default function App() {
+                   type="button"
+                   key={item.key}
+                   className={`nav-item ${active === item.key ? 'active' : ''}`}
++                  aria-label={item.label}
++                  title={item.label}
+                   onClick={() => navigate(item.key)}
+                 >
+                   <Icon name={item.icon} size={17} />
+@@ -370,7 +450,8 @@ export default function App() {
+             <div className="env-head">
+               <span>契约 {dataset.contractVersion}</span>
+               <span className="env-state">
+-                <i className="dot ok" /> 3 / 3
++                <i className="dot ok" /> {engines.filter((engine) => engine.status === 'UP').length} /{' '}
++                {engines.length}
+               </span>
+             </div>
+             {engines.map((engine) => (
+@@ -382,9 +463,9 @@ export default function App() {
+             ))}
+           </div>
+           <div className="api-foot">
+-            <span className={`dot ${health === 'UP' ? 'ok' : 'bad'}`} />
+-            <span>API {health}</span>
+-            <span className="api-ver">{apiInfo?.version ?? 'v0.1.0'} · local</span>
++            <span className={`dot ${error ? 'bad' : 'ok'}`} />
++            <span>API {error ? 'OFFLINE' : 'UP'}</span>
++            <span className="api-ver">v0.1.0 · local</span>
+           </div>
+         </div>
+       </aside>
+@@ -400,26 +481,22 @@ export default function App() {
+             <span className="crumb-current">{PAGE_LABEL[active]}</span>
+           </div>
+           <div className="topbar-right">
+-            <span className={`health-pill ${health === 'UP' ? 'ok' : 'bad'}`}>
+-              <i className={`dot ${health === 'UP' ? 'ok' : 'bad'}`} />
+-              API {health}
++            <span className={`health-pill ${error ? 'bad' : 'ok'}`}>
++              <i className={`dot ${error ? 'bad' : 'ok'}`} />
++              API {error ? 'OFFLINE' : 'UP'}
+             </span>
+             <button
+               type="button"
+               className="icon-btn"
+-              aria-label="刷新状态"
+-              title="刷新状态"
++              aria-label="刷新数据"
++              title="刷新数据"
+               onClick={async () => {
+-                await checkHealth();
+-                notify('环境状态已刷新', 'info');
++                await refresh();
++                notify('数据已刷新', 'info');
+               }}
+             >
+               <Icon name="refresh" size={17} />
+             </button>
+-            <button type="button" className="icon-btn" aria-label="通知" title="通知">
+-              <Icon name="bell" size={17} />
+-              <span className="icon-badge" />
+-            </button>
+             <button type="button" className="btn primary" onClick={() => setRunModal(true)}>
+               <Icon name="plus" size={16} />
+               新建运行
+@@ -427,32 +504,17 @@ export default function App() {
+           </div>
+         </header>
+ 
+-        <main className="content">
+-          {active === 'overview' && (
+-            <Overview runs={runs} issues={issues} onOpenRun={openRun} onNavigate={navigate} />
+-          )}
+-          {active === 'runs' && (
+-            <Runs
+-              runs={runs}
+-              selectedRunId={selectedRunId}
+-              onSelectRun={setSelectedRunId}
+-              onCloseRun={() => setSelectedRunId(null)}
+-              notify={notify}
+-              onNavigate={navigate}
+-            />
+-          )}
+-          {active === 'diff' && <Diff notify={notify} onNavigate={navigate} />}
+-          {active === 'evidence' && <Evidence notify={notify} onNavigate={navigate} />}
+-          {active === 'findings' && (
+-            <Findings items={issues} setItems={setIssues} notify={notify} />
+-          )}
+-          {active === 'lineage' && (
+-            <Lineage notify={notify} onNavigate={navigate} onOpenRun={openRun} />
+-          )}
+-        </main>
++        <main className="content">{content()}</main>
+       </div>
+ 
+-      <NewRunModal open={runModal} onClose={() => setRunModal(false)} onCreate={createRun} />
++      <NewRunModal
++        open={runModal}
++        onClose={() => setRunModal(false)}
++        onCreate={handleCreateRun}
++        suites={suites}
++        latestRun={runs[0]}
++        busy={creating}
++      />
+       <Toast toast={toast} />
+     </div>
+   );
+diff --git a/frontend/src/api/client.js b/frontend/src/api/client.js
+index 19941cb..c78998b 100644
+--- a/frontend/src/api/client.js
++++ b/frontend/src/api/client.js
+@@ -1,17 +1,38 @@
+ const JSON_HEADERS = { Accept: 'application/json' };
+ 
++function parseBody(text) {
++  if (!text) return null;
++  try {
++    return JSON.parse(text);
++  } catch {
++    return text;
++  }
++}
++
+ async function request(path, options = {}) {
++  const hasBody = options.body != null;
+   const response = await fetch(path, {
+-    headers: JSON_HEADERS,
+-    ...options
++    ...options,
++    headers: {
++      ...JSON_HEADERS,
++      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
++      ...(options.headers ?? {})
++    }
+   });
++  const data = parseBody(await response.text());
+   if (!response.ok) {
+-    const text = await response.text();
+-    throw new Error(`${response.status} ${response.statusText}: ${text}`);
++    const error = new Error(
++      (data && data.message) || `${response.status} ${response.statusText}`
++    );
++    error.status = response.status;
++    error.code = data?.code;
++    error.details = data?.details;
++    throw error;
+   }
+-  return response.json();
++  return data;
+ }
+ 
++// ---- 平台自身 ----
+ export function getHealth() {
+   return request('/actuator/health');
+ }
+@@ -20,18 +41,70 @@ export function getApiInfo() {
+   return request('/api');
+ }
+ 
+-export function listRuns() {
+-  return request('/api/runs');
++// ---- 套件 ----
++export function listSuites() {
++  return request('/api/suites');
++}
++
++export function importSuite(packId = 'movie-dw') {
++  return request(`/api/suites/import?packId=${encodeURIComponent(packId)}`, { method: 'POST' });
++}
++
++export function listSuiteCases(suiteId) {
++  return request(`/api/suites/${suiteId}/cases`);
++}
++
++// ---- 运行 ----
++export function listRuns(limit = 20) {
++  return request(`/api/runs?limit=${limit}`);
++}
++
++export function createRun(body) {
++  return request('/api/runs', { method: 'POST', body: JSON.stringify(body ?? {}) });
+ }
+ 
+ export function getRun(runId) {
+   return request(`/api/runs/${runId}`);
+ }
+ 
++export function getRunResults(runId) {
++  return request(`/api/runs/${runId}/results`);
++}
++
+ export function getRunDiff(runId) {
+   return request(`/api/runs/${runId}/diff`);
+ }
+ 
++export function getRunAssertions(runId) {
++  return request(`/api/runs/${runId}/assertions`);
++}
++
++export function cancelRun(runId) {
++  return request(`/api/runs/${runId}/cancel`, { method: 'POST' });
++}
++
++// ---- 问题 ----
+ export function listIssues() {
+   return request('/api/issues');
+ }
++
++export function getIssue(issueId) {
++  return request(`/api/issues/${issueId}`);
++}
++
++export function getIssueEvents(issueId) {
++  return request(`/api/issues/${issueId}/events`);
++}
++
++export function patchIssue(issueId, body) {
++  return request(`/api/issues/${issueId}`, { method: 'PATCH', body: JSON.stringify(body) });
++}
++
++// ---- Gate ----
++export function getGate(runId) {
++  return request(`/api/gates/${runId}`);
++}
++
++export function evaluateGate(runId) {
++  return request('/api/gates/evaluate', { method: 'POST', body: JSON.stringify({ runId }) });
++}
+diff --git a/frontend/src/components/ui.jsx b/frontend/src/components/ui.jsx
+index ad9b7e1..550d13b 100644
+--- a/frontend/src/components/ui.jsx
++++ b/frontend/src/components/ui.jsx
+@@ -5,6 +5,7 @@ const STATUS = {
+   PASS: { label: '通过', tone: 'green' },
+   WARN: { label: '告警', tone: 'amber' },
+   FAIL: { label: '失败', tone: 'red' },
++  ERROR: { label: '错误', tone: 'red' },
+   BLOCK: { label: '阻断', tone: 'red' },
+   RUNNING: { label: '运行中', tone: 'blue' },
+   PENDING: { label: '待执行', tone: 'gray' },
+@@ -22,6 +23,7 @@ const STATUS = {
+   EXTRA: { label: '多出', tone: 'violet' },
+   MISMATCH: { label: '不一致', tone: 'amber' },
+   HIGH: { label: '高', tone: 'red' },
++  CRITICAL: { label: '严重', tone: 'red' },
+   MEDIUM: { label: '中', tone: 'amber' },
+   LOW: { label: '低', tone: 'gray' }
+ };
+diff --git a/frontend/src/data/adapters.js b/frontend/src/data/adapters.js
+new file mode 100644
+index 0000000..067417e
+--- /dev/null
++++ b/frontend/src/data/adapters.js
+@@ -0,0 +1,371 @@
++// 把后端 DTO 映射成页面使用的视图形状。
++// 页面只关心“显示什么”，不关心 API 的字段命名；所有降级都在这里集中处理。
++
++const OWNER_BY_ENGINE = {
++  postgres: 'M2',
++  hive: 'M3',
++  neo4j: 'M4'
++};
++
++const pad = (value, size = 2) => String(value).padStart(size, '0');
++
++export function formatDateTime(value) {
++  if (!value) return '—';
++  const date = new Date(value);
++  if (Number.isNaN(date.getTime())) return '—';
++  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
++    date.getHours()
++  )}:${pad(date.getMinutes())}`;
++}
++
++export function formatDuration(start, end) {
++  if (!start || !end) return '—';
++  const ms = new Date(end).getTime() - new Date(start).getTime();
++  if (!Number.isFinite(ms) || ms < 0) return '—';
++  const seconds = Math.round(ms / 1000);
++  if (seconds < 60) return `${seconds}s`;
++  return `${Math.floor(seconds / 60)}m ${pad(seconds % 60)}s`;
++}
++
++export function runLabel(id) {
++  return id == null ? '—' : `RUN-${pad(id, 4)}`;
++}
++
++export function issueLabel(id) {
++  return id == null ? '—' : `ISS-${pad(id, 3)}`;
++}
++
++function runStatus(status) {
++  switch (String(status ?? '').toUpperCase()) {
++    case 'SUCCESS':
++      return 'PASS';
++    case 'FAILED':
++      return 'FAIL';
++    case 'CANCELLED':
++      return 'BLOCK';
++    case 'RUNNING':
++      return 'RUNNING';
++    default:
++      return 'PENDING';
++  }
++}
++
++export function toRun(api) {
++  return {
++    id: runLabel(api.id),
++    runId: api.id,
++    suite: api.suiteName ? `${api.suiteName} / acceptance` : '—',
++    suiteName: api.suiteName ?? '—',
++    trigger: String(api.trigger ?? 'MANUAL').toLowerCase(),
++    status: runStatus(api.status),
++    rawStatus: api.status,
++    gate: api.gate ?? 'PENDING',
++    cases: api.totalCases ?? 0,
++    completed: api.completedCases ?? 0,
++    passed: api.passed ?? 0,
++    failed: api.failed ?? 0,
++    error: api.error ?? 0,
++    duration: formatDuration(api.startedAt ?? api.createdAt, api.finishedAt),
++    startedAt: formatDateTime(api.startedAt ?? api.createdAt),
++    createdAt: api.createdAt,
++    finishedAt: api.finishedAt,
++    contractVersion: api.contractVersion ?? '—',
++    sutBuild: api.sutBuild ?? '—',
++    sutCommit: api.sutCommit ?? '—',
++    engines: api.engines ?? []
++  };
++}
++
++export function toCaseCatalog(cases) {
++  return cases.map((item) => ({
++    id: item.queryId,
++    title: item.title,
++    tier: item.tier,
++    severity: item.severity,
++    engines: item.engines ?? [],
++    owners: item.owners ?? [],
++    output: item.output ?? [],
++    golden: item.golden ?? '—',
++    implementations: item.implementations ?? (item.engines ?? []).length,
++    tables: item.tables ?? []
++  }));
++}
++
++// 把逐条 test_result 汇总成“一个用例一行”，供运行抽屉与覆盖图使用。
++export function toRunRows(results) {
++  const grouped = new Map();
++  for (const row of results) {
++    if (!grouped.has(row.caseId)) grouped.set(row.caseId, []);
++    grouped.get(row.caseId).push(row);
++  }
++  return [...grouped.entries()].map(([caseId, rows]) => {
++    const entry = { id: caseId, rows: 0, ms: 0 };
++    for (const row of rows) {
++      entry[row.engine] = row.status;
++      if (row.rowCount != null) entry.rows = Math.max(entry.rows, row.rowCount);
++      entry.ms += row.elapsedMs ?? 0;
++      if (!entry.evidenceSource) entry.evidenceSource = row.evidenceSource;
++    }
++    return entry;
++  });
++}
++
++export function toIssue(api, events = []) {
++  const detail = api.detail ?? {};
++  const owner = detail.owner ?? OWNER_BY_ENGINE[api.engine] ?? '—';
++  return {
++    id: issueLabel(api.id),
++    issueId: api.id,
++    title: api.title,
++    status: api.status,
++    severity: api.severity,
++    owner,
++    engine: api.engine,
++    caseId: api.caseId,
++    contractVersion: api.contractVersion ?? '—',
++    firstSeenRun: runLabel(api.firstSeenRun),
++    lastSeenRun: runLabel(api.lastSeenRun),
++    firstSeenAt: formatDateTime(api.createdAt),
++    lastSeenAt: formatDateTime(api.updatedAt),
++    description:
++      detail.description ??
++      `运行 ${runLabel(api.lastSeenRun)} 中 ${api.caseId} 在 ${api.engine} 上的结果与 golden 不一致。`,
++    impact: detail.impact ?? `${api.caseId} 的跨引擎一致性证据不完整。`,
++    evidence: detail.evidence ?? `result#${detail.resultId ?? '—'}`,
++    timeline: events.length
++      ? events.map((event) => ({
++          time: formatDateTime(event.createdAt),
++          text: event.note ?? `${event.fromStatus ?? '—'} → ${event.toStatus}`,
++          actor: event.actor ?? 'system'
++        }))
++      : [
++          {
++            time: formatDateTime(api.updatedAt ?? api.createdAt),
++            text: `由 ${runLabel(api.firstSeenRun)} 自动登记。`,
++            actor: 'system'
++          }
++        ]
++  };
++}
++
++function summarize(value) {
++  if (value == null) return '—';
++  if (typeof value === 'object') {
++    if ('value' in value) return String(value.value);
++    if ('actual' in value) return String(value.actual);
++    const text = JSON.stringify(value);
++    return text.length > 60 ? `${text.slice(0, 60)}…` : text;
++  }
++  return String(value);
++}
++
++// 一致性证据来自 test_result（按用例聚合），可靠性证据来自 assertion_result。
++export function toAssertions(runResults, assertionResults, cases, issues) {
++  const out = [];
++  const byCase = new Map();
++  for (const row of runResults) {
++    if (!byCase.has(row.caseId)) byCase.set(row.caseId, []);
++    byCase.get(row.caseId).push(row);
++  }
++
++  for (const [caseId, rows] of byCase.entries()) {
++    const meta = cases.find((item) => item.id === caseId);
++    const statuses = rows.map((row) => row.status);
++    const result = statuses.some((status) => status === 'FAIL' || status === 'ERROR')
++      ? 'FAIL'
++      : statuses.some((status) => status === 'WARN')
++        ? 'WARN'
++        : statuses.every((status) => status === 'PASS')
++          ? 'PASS'
++          : 'PENDING';
++    const issue = issues.find((item) => item.caseId === caseId && item.status !== 'CLOSED');
++    const engines = [...new Set(rows.map((row) => row.engine))];
++    const maxRows = rows.reduce((best, row) => Math.max(best, row.rowCount ?? 0), 0);
++    const worst = rows.find((row) => row.status === 'FAIL' || row.status === 'ERROR') ?? rows[0];
++    out.push({
++      id: `C-${caseId}`,
++      layer: 'CONFORMANCE',
++      type: 'QUERY_CONFORMANCE',
++      category: '查询一致性',
++      name: `${caseId} 跨引擎结果一致`,
++      target: `${caseId} · ${meta?.title ?? caseId}`,
++      severity: meta?.severity ?? 'HIGH',
++      result,
++      observed: `${maxRows} 行 · ${engines.length} 引擎`,
++      threshold: '逐行一致',
++      owner: OWNER_BY_ENGINE[worst?.engine] ?? meta?.owners?.[0] ?? '—',
++      issue: issue?.id ?? null,
++      detail:
++        result === 'PASS'
++          ? `${engines.join(' / ')} 归一化后逐行一致。`
++          : `${engines.join(' / ')} 存在未通过结果，详见差异页。`,
++      query: `compare(${caseId}, ${engines.join(', ')})`
++    });
++  }
++
++  for (const assertion of assertionResults) {
++    const issue = issues.find(
++      (item) => item.caseId === assertion.ruleId || item.caseId === assertion.target
++    );
++    out.push({
++      id: assertion.ruleId,
++      layer: 'RELIABILITY',
++      type: 'DATA_ASSERTION',
++      category: '数据可靠性',
++      name: assertion.ruleId,
++      target: assertion.target,
++      severity: assertion.severity,
++      result: assertion.status,
++      observed: summarize(assertion.actualValue),
++      threshold: assertion.evidence?.threshold ?? '—',
++      owner: 'M2',
++      issue: issue?.id ?? null,
++      detail:
++        assertion.evidence?.message ??
++        `${assertion.ruleType} 规则在 ${assertion.target} 上执行，结果 ${assertion.status}。`,
++      query: assertion.evidence?.query ?? assertion.ruleType
++    });
++  }
++
++  return out;
++}
++
++export function toGate(view, run) {
++  if (!view) {
++    return {
++      status: 'PENDING',
++      score: 0,
++      label: '未评估',
++      policy: '运行结束后由 GateEvaluator 自动评估；当前没有 Gate 结论。',
++      decidedAt: '—',
++      blockers: 0,
++      high: 0,
++      medium: 0,
++      conformance: { passed: run?.passed ?? 0, total: run?.cases ?? 0 },
++      reliability: { passed: 0, total: 0 },
++      reasons: []
++    };
++  }
++  const reasons = view.reasons ?? [];
++  const counts = view.counts ?? {};
++  return {
++    status: view.decision,
++    score: view.score ?? 0,
++    label: view.label ?? view.decision,
++    policy: reasons.length ? reasons.map((reason) => reason.message).join('；') : '全部用例通过。',
++    decidedAt: formatDateTime(view.decidedAt),
++    blockers: counts.BLOCKER ?? 0,
++    high: reasons.filter((reason) => reason.severity === 'BLOCKER').length,
++    medium: reasons.filter((reason) => reason.severity === 'WARNING').length,
++    conformance: view.conformance ?? { passed: 0, total: 0 },
++    reliability: view.reliability ?? { passed: 0, total: 0 },
++    reasons
++  };
++}
++
++// 差异契约：比较层把 {summary, rows[]} 写入 test_result.diff。
++// 这里对缺失字段做降级，保证比较层尚未交付时页面能显示空态而不是崩溃。
++export function toDiffs(apiDiffs, run, cases) {
++  if (!apiDiffs?.length) return [];
++  const byCase = new Map();
++  for (const item of apiDiffs) {
++    if (!byCase.has(item.caseId)) byCase.set(item.caseId, []);
++    byCase.get(item.caseId).push(item);
++  }
++
++  return [...byCase.entries()]
++    .map(([caseId, items]) => {
++      const meta = cases.find((item) => item.id === caseId);
++      const raw = items.find((item) => item.diff && Object.keys(item.diff).length > 0)?.diff ?? {};
++      const summary = raw.summary ?? {};
++      const hasDiff =
++        (raw.rows?.length ?? 0) > 0 ||
++        (summary.missing ?? 0) + (summary.extra ?? 0) + (summary.mismatch ?? 0) > 0;
++      if (!hasDiff) return null;
++      const rows = (raw.rows ?? []).map((row, index) => ({
++        id: row.key ?? row.id ?? `${caseId}-${index}`,
++        title: row.title ?? row.key ?? caseId,
++        year: row.year ?? null,
++        status: row.status ?? 'MISMATCH',
++        note: row.note ?? '',
++        owner: row.owner ?? OWNER_BY_ENGINE[items[0].engine] ?? '—',
++        issue: row.issue ?? null,
++        golden: row.golden ?? null,
++        postgres: row.postgres ?? null,
++        hive: row.hive ?? null,
++        neo4j: row.neo4j ?? null
++      }));
++      return {
++        caseId,
++        title: meta?.title ?? caseId,
++        keyword: raw.keyword ?? '',
++        runId: run?.id ?? '—',
++        contract: {
++          version: run?.contractVersion ?? '—',
++          clause: `${caseId} · ${meta?.title ?? caseId}`,
++          golden: meta?.golden ?? '—',
++          goldenVersion: raw.goldenVersion ?? '—'
++        },
++        impls: Object.fromEntries(
++          (meta?.engines ?? []).map((engine) => [
++            engine,
++            raw.impls?.[engine] ??
++              `packs/movie-dw/queries/${engine}/${caseId}.${engine === 'neo4j' ? 'cypher' : 'sql'}`
++          ])
++        ),
++        summary: raw.summary ?? {
++          matched: 0,
++          missing: 0,
++          extra: 0,
++          mismatch: 0,
++          total: rows.length
++        },
++        rules: raw.rules ?? ['数值容差 1e-6', '字符串 trim + lower', '按契约 order 排序'],
++        rows
++      };
++    })
++    .filter(Boolean);
++}
++
++export function toTrend(runs) {
++  return runs
++    .slice(0, 8)
++    .slice()
++    .reverse()
++    .map((run) => ({
++      run: run.id.slice(-4),
++      rate: run.cases ? Math.round((run.passed / run.cases) * 100) : 0
++    }));
++}
++
++export function toDataset(suite, cases, latestRun) {
++  const implementations = cases.reduce((total, item) => total + item.engines.length, 0);
++  return {
++    name: suite?.name ?? 'movie-dw',
++    label: 'Movie Data Warehouse',
++    cases: cases.length,
++    engines: new Set(cases.flatMap((item) => item.engines)).size,
++    implementations,
++    contractVersion: suite ? `${suite.name}@${suite.version}` : '—',
++    sutBuild: latestRun?.sutBuild ?? '—',
++    sutCommit: latestRun?.sutCommit ?? '—',
++    updatedAt: formatDateTime(suite?.createdAt)
++  };
++}
++
++export function toEngineStatus(results) {
++  const byEngine = new Map();
++  for (const row of results) {
++    if (!byEngine.has(row.engine)) byEngine.set(row.engine, []);
++    byEngine.get(row.engine).push(row);
++  }
++  return [...byEngine.entries()].map(([engine, rows]) => ({
++    id: engine,
++    mode: rows.some((row) => row.evidenceSource === 'RECORDED') ? 'FIXTURE' : 'LIVE',
++    status: rows.some((row) => row.status === 'ERROR') ? 'DOWN' : 'UP',
++    latency:
++      rows.length > 0
++        ? `${Math.round(rows.reduce((total, row) => total + (row.elapsedMs ?? 0), 0) / rows.length)} ms`
++        : '—'
++  }));
++}
+diff --git a/frontend/src/data/mock.js b/frontend/src/data/mock.js
+deleted file mode 100644
+index 80b4351..0000000
+--- a/frontend/src/data/mock.js
++++ /dev/null
+@@ -1,952 +0,0 @@
+-// 演示数据：用于在真实 API 就绪前预览产品形态。
+-// 口径：DataTrust 是 ETL 多引擎查询实现的验收测试平台。
+-// 运行绑定契约版本与被测构建；一致性证据与数据可靠性前置检查分层。
+-// 注意：本文件的行数、差异数字是演示值，与 packs/movie-dw/golden/ 不一致；
+-// 接真实 API 后以运行结果为准，不要把这里的数字写进报告或答辩材料。
+-
+-export const dataset = {
+-  name: 'movie-dw',
+-  label: 'Movie Data Warehouse',
+-  cases: 17,
+-  engines: 3,
+-  implementations: 33,
+-  contractVersion: 'movie-dw@1.0',
+-  sutBuild: 'etl-2026.12.10',
+-  sutCommit: 'a1b2c3d',
+-  updatedAt: '2026-12-10 13:45'
+-};
+-
+-export const engines = [
+-  {
+-    id: 'postgres',
+-    name: 'PostgreSQL',
+-    role: '元数据 + 目标库',
+-    mode: 'LIVE',
+-    status: 'UP',
+-    latency: '12 ms',
+-    version: '16.16',
+-    color: '#2563eb'
+-  },
+-  {
+-    id: 'hive',
+-    name: 'Hive / Spark',
+-    role: '离线数仓',
+-    mode: 'LIVE',
+-    status: 'UP',
+-    latency: '1.4 s',
+-    version: '3.5.1',
+-    color: '#d97706'
+-  },
+-  {
+-    id: 'neo4j',
+-    name: 'Neo4j',
+-    role: '图目标库',
+-    mode: 'LIVE',
+-    status: 'UP',
+-    latency: '23 ms',
+-    version: '5.26.35',
+-    color: '#059669'
+-  }
+-];
+-
+-export const triggerLabels = {
+-  manual: '人工验收',
+-  ci: 'CI 触发',
+-  contract_change: '契约变更'
+-};
+-
+-export const initialRuns = [
+-  {
+-    id: 'RUN-20261210-0042',
+-    suite: 'movie-dw / acceptance',
+-    trigger: 'manual',
+-    status: 'WARN',
+-    gate: 'BLOCK',
+-    cases: 17,
+-    passed: 15,
+-    failed: 2,
+-    duration: '3m 18s',
+-    startedAt: '2026-12-10 13:42',
+-    contractVersion: 'movie-dw@1.0',
+-    sutBuild: 'etl-2026.12.10',
+-    sutCommit: 'a1b2c3d',
+-    engines: ['postgres', 'hive', 'neo4j']
+-  },
+-  {
+-    id: 'RUN-20261210-0041',
+-    suite: 'movie-dw / acceptance',
+-    trigger: 'ci',
+-    status: 'PASS',
+-    gate: 'PASS',
+-    cases: 17,
+-    passed: 17,
+-    failed: 0,
+-    duration: '3m 02s',
+-    startedAt: '2026-12-10 11:05',
+-    contractVersion: 'movie-dw@1.0',
+-    sutBuild: 'etl-2026.12.10-rc1',
+-    sutCommit: '9f8e7d6',
+-    engines: ['postgres', 'hive', 'neo4j']
+-  },
+-  {
+-    id: 'RUN-20261209-0040',
+-    suite: 'movie-dw / contract-regression',
+-    trigger: 'contract_change',
+-    status: 'PASS',
+-    gate: 'PASS',
+-    cases: 17,
+-    passed: 17,
+-    failed: 0,
+-    duration: '3m 11s',
+-    startedAt: '2026-12-09 16:20',
+-    contractVersion: 'movie-dw@1.0',
+-    sutBuild: 'etl-2026.12.09',
+-    sutCommit: '4c5d6e7',
+-    engines: ['postgres', 'hive', 'neo4j']
+-  },
+-  {
+-    id: 'RUN-20261208-0039',
+-    suite: 'movie-dw / acceptance',
+-    trigger: 'ci',
+-    status: 'WARN',
+-    gate: 'BLOCK',
+-    cases: 17,
+-    passed: 16,
+-    failed: 1,
+-    duration: '3m 26s',
+-    startedAt: '2026-12-08 15:10',
+-    contractVersion: 'movie-dw@1.0',
+-    sutBuild: 'etl-2026.12.08',
+-    sutCommit: '1a2b3c4',
+-    engines: ['postgres', 'hive', 'neo4j']
+-  },
+-  {
+-    id: 'RUN-20261207-0038',
+-    suite: 'movie-dw / smoke',
+-    trigger: 'manual',
+-    status: 'BLOCK',
+-    gate: 'BLOCK',
+-    cases: 6,
+-    passed: 4,
+-    failed: 2,
+-    duration: '1m 08s',
+-    startedAt: '2026-12-07 18:24',
+-    contractVersion: 'movie-dw@1.0',
+-    sutBuild: 'etl-2026.12.07',
+-    sutCommit: '0f1e2d3',
+-    engines: ['postgres', 'neo4j']
+-  },
+-  {
+-    id: 'RUN-20261207-0037',
+-    suite: 'movie-dw / acceptance',
+-    trigger: 'ci',
+-    status: 'PASS',
+-    gate: 'PASS',
+-    cases: 17,
+-    passed: 17,
+-    failed: 0,
+-    duration: '2m 58s',
+-    startedAt: '2026-12-07 10:02',
+-    contractVersion: 'movie-dw@1.0',
+-    sutBuild: 'etl-2026.12.07',
+-    sutCommit: '0f1e2d3',
+-    engines: ['postgres', 'hive', 'neo4j']
+-  },
+-  {
+-    id: 'RUN-20261206-0036',
+-    suite: 'movie-dw / acceptance',
+-    trigger: 'manual',
+-    status: 'PASS',
+-    gate: 'PASS',
+-    cases: 17,
+-    passed: 17,
+-    failed: 0,
+-    duration: '3m 05s',
+-    startedAt: '2026-12-06 17:40',
+-    contractVersion: 'movie-dw@1.0',
+-    sutBuild: 'etl-2026.12.06',
+-    sutCommit: '8d9e0f1',
+-    engines: ['postgres', 'hive', 'neo4j']
+-  },
+-  {
+-    id: 'RUN-20261205-0035',
+-    suite: 'movie-dw / acceptance',
+-    trigger: 'ci',
+-    status: 'WARN',
+-    gate: 'BLOCK',
+-    cases: 17,
+-    passed: 16,
+-    failed: 1,
+-    duration: '3m 22s',
+-    startedAt: '2026-12-05 14:15',
+-    contractVersion: 'movie-dw@1.0',
+-    sutBuild: 'etl-2026.12.05',
+-    sutCommit: '7c8d9e0',
+-    engines: ['postgres', 'hive', 'neo4j']
+-  }
+-];
+-
+-export const trend = [
+-  { run: '0035', rate: 94 },
+-  { run: '0036', rate: 100 },
+-  { run: '0037', rate: 100 },
+-  { run: '0038', rate: 67 },
+-  { run: '0039', rate: 94 },
+-  { run: '0040', rate: 100 },
+-  { run: '0041', rate: 100 },
+-  { run: '0042', rate: 88 }
+-];
+-
+-export const caseCatalog = [
+-  { id: 'B01', title: '年度电影数', engines: ['postgres', 'hive', 'neo4j'], tables: ['product', 'entity'] },
+-  { id: 'B02', title: '年度评论量与均分', engines: ['postgres', 'hive', 'neo4j'], tables: ['product', 'review'] },
+-  { id: 'B03', title: '月度/季度评论量', engines: ['hive'], tables: ['product', 'review'] },
+-  { id: 'B04', title: '周几评论量', engines: ['hive'], tables: ['product', 'review'] },
+-  { id: 'B05', title: '片名检索与版本数', engines: ['postgres', 'hive', 'neo4j'], tables: ['product', 'review'] },
+-  { id: 'B06', title: '导演作品数', engines: ['postgres', 'hive', 'neo4j'], tables: ['entity', 'entity_product'] },
+-  { id: 'B07', title: '演员参演/主演作品数', engines: ['postgres', 'hive', 'neo4j'], tables: ['entity', 'entity_product'] },
+-  { id: 'B08', title: '类型电影数', engines: ['postgres', 'hive', 'neo4j'], tables: ['product', 'entity_genre'] },
+-  { id: 'B09', title: '演员—演员合作 TopN', engines: ['postgres', 'hive', 'neo4j'], tables: ['entity', 'entity_genre'] },
+-  { id: 'B10', title: '导演—演员合作 TopN', engines: ['neo4j'], tables: ['entity', 'entity_genre'] },
+-  { id: 'B11', title: '高分电影 TopN', engines: ['postgres', 'hive', 'neo4j'], tables: ['product', 'review'] },
+-  { id: 'B12', title: '类型 + 年代统计', engines: ['postgres'], tables: ['product', 'entity_genre'] },
+-  { id: 'B13', title: '非电影数据量', engines: ['postgres'], tables: ['product'] },
+-  { id: 'B14', title: '哈利波特系列溯源', engines: ['postgres'], tables: ['product'] },
+-  { id: 'S01', title: '实体全景', engines: ['neo4j'], tables: ['entity', 'entity_genre', 'product'] },
+-  { id: 'S02', title: '类型内演员组合', engines: ['neo4j'], tables: ['entity', 'entity_genre'] },
+-  { id: 'S03', title: '正面评价占比', engines: ['neo4j'], tables: ['review', 'product'] }
+-];
+-
+-export const runCaseResults = [
+-  { id: 'B01', postgres: 'PASS', hive: 'PASS', neo4j: 'PASS', rows: 126, ms: 184 },
+-  { id: 'B02', postgres: 'PASS', hive: 'PASS', neo4j: 'PASS', rows: 98, ms: 231 },
+-  { id: 'B03', postgres: null, hive: 'FAIL', neo4j: null, rows: 9, ms: 96 },
+-  { id: 'B04', postgres: null, hive: 'PASS', neo4j: null, rows: 7, ms: 88 },
+-  { id: 'B05', postgres: 'PASS', hive: 'FAIL', neo4j: 'FAIL', rows: 131, ms: 412 },
+-  { id: 'B06', postgres: 'PASS', hive: 'PASS', neo4j: 'PASS', rows: 20, ms: 205 },
+-  { id: 'B07', postgres: 'PASS', hive: 'PASS', neo4j: 'PASS', rows: 20, ms: 312 },
+-  { id: 'B08', postgres: 'PASS', hive: 'PASS', neo4j: 'PASS', rows: 24, ms: 168 },
+-  { id: 'B09', postgres: 'PASS', hive: 'PASS', neo4j: 'PASS', rows: 20, ms: 524 },
+-  { id: 'B10', postgres: null, hive: null, neo4j: 'PASS', rows: 20, ms: 478 },
+-  { id: 'B11', postgres: 'PASS', hive: 'PASS', neo4j: 'PASS', rows: 20, ms: 266 },
+-  { id: 'B12', postgres: 'PASS', hive: null, neo4j: null, rows: 87, ms: 193 },
+-  { id: 'B13', postgres: 'PASS', hive: null, neo4j: null, rows: 6, ms: 141 },
+-  { id: 'B14', postgres: 'PASS', hive: null, neo4j: null, rows: 1, ms: 377 },
+-  { id: 'S01', postgres: null, hive: null, neo4j: 'PASS', rows: 1, ms: 122 },
+-  { id: 'S02', postgres: null, hive: null, neo4j: 'PASS', rows: 20, ms: 611 },
+-  { id: 'S03', postgres: null, hive: null, neo4j: 'PASS', rows: 20, ms: 445 }
+-];
+-
+-export const diff = {
+-  caseId: 'B05',
+-  title: '片名检索与版本数',
+-  keyword: 'Harry',
+-  runId: 'RUN-20261210-0042',
+-  contract: {
+-    version: 'movie-dw@1.0',
+-    clause: 'B05 · 片名检索与版本数',
+-    golden: 'golden/B05.json',
+-    goldenVersion: 'v3 · 2026-12-08 录制'
+-  },
+-  impls: {
+-    postgres: 'packs/movie-dw/queries/postgres/B05.sql',
+-    hive: 'packs/movie-dw/queries/hive/B05.sql',
+-    neo4j: 'packs/movie-dw/queries/neo4j/B05.cypher'
+-  },
+-  summary: { matched: 118, missing: 4, extra: 2, mismatch: 7, total: 131 },
+-  rules: [
+-    '数值容差 1e-3',
+-    '字符串 trim + lower',
+-    'NULLS LAST',
+-    '按契约 order 排序',
+-    '行数上限 10,000',
+-    '时间统一 UTC'
+-  ],
+-  rows: [
+-    {
+-      id: 'EB000L212HC',
+-      title: 'Harry Potter and the Sorcerer’s Stone',
+-      year: 2001,
+-      status: 'MATCH',
+-      note: '三库结果一致。',
+-      owner: 'M4',
+-      issue: null,
+-      golden: { versions: 12, products: 48, reviews: 18342 },
+-      postgres: { versions: 12, products: 48, reviews: 18342 },
+-      hive: { versions: 12, products: 48, reviews: 18342 },
+-      neo4j: { versions: 12, products: 48, reviews: 18342 }
+-    },
+-    {
+-      id: 'EB000L213HD',
+-      title: 'Harry Potter and the Chamber of Secrets',
+-      year: 2002,
+-      status: 'MISMATCH',
+-      note: 'Hive 的 version_count 少 1：entity.size 被当成字符串去重。',
+-      owner: 'M3',
+-      issue: 'ISS-013',
+-      golden: { versions: 10, products: 41, reviews: 15208 },
+-      postgres: { versions: 10, products: 41, reviews: 15208 },
+-      hive: { versions: 9, products: 41, reviews: 15208 },
+-      neo4j: { versions: 10, products: 41, reviews: 15208 }
+-    },
+-    {
+-      id: 'EB000L214HE',
+-      title: 'Harry Potter and the Prisoner of Azkaban',
+-      year: 2004,
+-      status: 'MISSING',
+-      note: 'Neo4j 缺少该实体：MATCH 使用了 entity_id 索引，但该节点未建索引。',
+-      owner: 'M4',
+-      issue: 'ISS-014',
+-      golden: { versions: 9, products: 39, reviews: 14776 },
+-      postgres: { versions: 9, products: 39, reviews: 14776 },
+-      hive: { versions: 9, products: 39, reviews: 14776 },
+-      neo4j: null
+-    },
+-    {
+-      id: 'EB000L215HF',
+-      title: 'Harry Potter and the Goblet of Fire',
+-      year: 2005,
+-      status: 'MATCH',
+-      note: '三库结果一致。',
+-      owner: 'M4',
+-      issue: null,
+-      golden: { versions: 11, products: 44, reviews: 16011 },
+-      postgres: { versions: 11, products: 44, reviews: 16011 },
+-      hive: { versions: 11, products: 44, reviews: 16011 },
+-      neo4j: { versions: 11, products: 44, reviews: 16011 }
+-    },
+-    {
+-      id: 'EB000L216HG',
+-      title: 'Harry Potter and the Order of the Phoenix',
+-      year: 2007,
+-      status: 'MISMATCH',
+-      note: 'PostgreSQL review_count 少 1：聚合时把 rating 为空的评论计入 DISTINCT 去重。',
+-      owner: 'M2',
+-      issue: 'ISS-011',
+-      golden: { versions: 8, products: 36, reviews: 13290 },
+-      postgres: { versions: 8, products: 36, reviews: 13289 },
+-      hive: { versions: 8, products: 36, reviews: 13290 },
+-      neo4j: { versions: 8, products: 36, reviews: 13290 }
+-    },
+-    {
+-      id: 'EB000L217HH',
+-      title: 'Harry Potter and the Half-Blood Prince',
+-      year: 2009,
+-      status: 'MISSING',
+-      note: 'Hive 未包含该实体，需重新录制 2026-12-09 之后的快照。',
+-      owner: 'M3',
+-      issue: 'ISS-013',
+-      golden: { versions: 9, products: 35, reviews: 12874 },
+-      postgres: { versions: 9, products: 35, reviews: 12874 },
+-      hive: null,
+-      neo4j: { versions: 9, products: 35, reviews: 12874 }
+-    },
+-    {
+-      id: 'EB000L218HI',
+-      title: 'Harry Potter and the Deathly Hallows Part 1',
+-      year: 2010,
+-      status: 'MATCH',
+-      note: '三库结果一致。',
+-      owner: 'M4',
+-      issue: null,
+-      golden: { versions: 7, products: 33, reviews: 11988 },
+-      postgres: { versions: 7, products: 33, reviews: 11988 },
+-      hive: { versions: 7, products: 33, reviews: 11988 },
+-      neo4j: { versions: 7, products: 33, reviews: 11988 }
+-    },
+-    {
+-      id: 'EB000L219HJ',
+-      title: 'Harry Potter and the Deathly Hallows Part 2',
+-      year: 2011,
+-      status: 'MISMATCH',
+-      note: 'Neo4j version_count 少 1：关系去重键使用了 product_id 而非 entity_id。',
+-      owner: 'M4',
+-      issue: 'ISS-014',
+-      golden: { versions: 8, products: 37, reviews: 13642 },
+-      postgres: { versions: 8, products: 37, reviews: 13642 },
+-      hive: { versions: 8, products: 37, reviews: 13642 },
+-      neo4j: { versions: 7, products: 37, reviews: 13642 }
+-    },
+-    {
+-      id: 'EB000L220HK',
+-      title: 'Harry Potter and the Cursed Child',
+-      year: 2016,
+-      status: 'MATCH',
+-      note: '三库结果一致。',
+-      owner: 'M4',
+-      issue: null,
+-      golden: { versions: 4, products: 18, reviews: 4201 },
+-      postgres: { versions: 4, products: 18, reviews: 4201 },
+-      hive: { versions: 4, products: 18, reviews: 4201 },
+-      neo4j: { versions: 4, products: 18, reviews: 4201 }
+-    },
+-    {
+-      id: 'EB000L221HL',
+-      title: 'Harry Potter: A History of Magic',
+-      year: 2017,
+-      status: 'EXTRA',
+-      note: 'Neo4j 多出该行：图模型把纪录片也归入了电影类型，未过滤 v8_class。',
+-      owner: 'M4',
+-      issue: 'ISS-014',
+-      golden: null,
+-      postgres: null,
+-      hive: null,
+-      neo4j: { versions: 3, products: 12, reviews: 2205 }
+-    }
+-  ]
+-};
+-
+-export const assertions = [
+-  {
+-    id: 'Q-01',
+-    layer: 'CONFORMANCE',
+-    type: 'QUERY_CONFORMANCE',
+-    category: '查询一致性',
+-    name: 'B01 三引擎结果一致',
+-    target: 'B01 · 年度电影数',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '126 行 · 3 引擎',
+-    threshold: '逐行一致',
+-    owner: 'M1',
+-    issue: null,
+-    detail: '年度电影数在 PostgreSQL、Hive、Neo4j 归一化后完全一致。',
+-    query: 'compare(B01, postgres, hive, neo4j)'
+-  },
+-  {
+-    id: 'Q-02',
+-    layer: 'CONFORMANCE',
+-    type: 'QUERY_CONFORMANCE',
+-    category: '查询一致性',
+-    name: 'B02 三引擎结果一致',
+-    target: 'B02 · 年度评论量与均分',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '98 行 · 3 引擎',
+-    threshold: '逐行一致',
+-    owner: 'M1',
+-    issue: null,
+-    detail: '年度评论量与均分在三库一致，rating 已统一转为 numeric 比较。',
+-    query: 'compare(B02, postgres, hive, neo4j)'
+-  },
+-  {
+-    id: 'Q-03',
+-    layer: 'CONFORMANCE',
+-    type: 'QUERY_CONFORMANCE',
+-    category: '查询一致性',
+-    name: 'B05 三引擎结果一致',
+-    target: 'B05 · 片名检索与版本数',
+-    severity: 'HIGH',
+-    result: 'FAIL',
+-    observed: 'Hive 1 值不一致 · Neo4j 4 缺失 / 1 多出',
+-    threshold: '逐行一致',
+-    owner: 'M1',
+-    issue: 'ISS-014',
+-    detail: 'Hive 的 version_count 去重口径与 PostgreSQL 不同；Neo4j 缺少 4 个实体并多出 1 个未过滤 v8_class 的纪录片。',
+-    query: 'compare(B05, postgres, hive, neo4j)'
+-  },
+-  {
+-    id: 'Q-04',
+-    layer: 'CONFORMANCE',
+-    type: 'QUERY_CONFORMANCE',
+-    category: '查询一致性',
+-    name: 'B06 三引擎结果一致',
+-    target: 'B06 · 导演作品数',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '20 行 · 3 引擎',
+-    threshold: '逐行一致',
+-    owner: 'M1',
+-    issue: null,
+-    detail: '导演作品数在三库一致，TopN 截断位置相同。',
+-    query: 'compare(B06, postgres, hive, neo4j)'
+-  },
+-  {
+-    id: 'Q-05',
+-    layer: 'CONFORMANCE',
+-    type: 'QUERY_CONFORMANCE',
+-    category: '查询一致性',
+-    name: 'B07 三引擎结果一致',
+-    target: 'B07 · 演员参演/主演作品数',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '20 行 · 3 引擎',
+-    threshold: '逐行一致',
+-    owner: 'M1',
+-    issue: null,
+-    detail: '演员参演与主演作品数在三库一致。',
+-    query: 'compare(B07, postgres, hive, neo4j)'
+-  },
+-  {
+-    id: 'Q-06',
+-    layer: 'CONFORMANCE',
+-    type: 'QUERY_CONFORMANCE',
+-    category: '查询一致性',
+-    name: 'B08 三引擎结果一致',
+-    target: 'B08 · 类型电影数',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '24 行 · 3 引擎',
+-    threshold: '逐行一致',
+-    owner: 'M1',
+-    issue: null,
+-    detail: '类型电影数在三库一致，类型展开未产生重复计数。',
+-    query: 'compare(B08, postgres, hive, neo4j)'
+-  },
+-  {
+-    id: 'Q-07',
+-    layer: 'CONFORMANCE',
+-    type: 'QUERY_CONFORMANCE',
+-    category: '查询一致性',
+-    name: 'B09 三引擎结果一致',
+-    target: 'B09 · 演员—演员合作 TopN',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '20 行 · 3 引擎',
+-    threshold: '逐行一致',
+-    owner: 'M1',
+-    issue: null,
+-    detail: '合作次数 TopN 在三库一致，并列名次按契约规则稳定排序。',
+-    query: 'compare(B09, postgres, hive, neo4j)'
+-  },
+-  {
+-    id: 'Q-08',
+-    layer: 'CONFORMANCE',
+-    type: 'QUERY_CONFORMANCE',
+-    category: '查询一致性',
+-    name: 'B11 三引擎结果一致',
+-    target: 'B11 · 高分电影 TopN',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '20 行 · 3 引擎',
+-    threshold: '逐行一致',
+-    owner: 'M1',
+-    issue: null,
+-    detail: '高分电影 TopN 在三库一致。',
+-    query: 'compare(B11, postgres, hive, neo4j)'
+-  },
+-  {
+-    id: 'Q-09',
+-    layer: 'CONFORMANCE',
+-    type: 'QUERY_CONFORMANCE',
+-    category: '查询一致性',
+-    name: 'S01 实体全景',
+-    target: 'S01 · Neo4j 实体全景',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '1 行 · 聚合结果',
+-    threshold: '与契约一致',
+-    owner: 'M4',
+-    issue: null,
+-    detail: 'Neo4j 实体全景的计数与契约声明一致。',
+-    query: 'compare(S01, neo4j, contract)'
+-  },
+-  {
+-    id: 'Q-10',
+-    layer: 'CONFORMANCE',
+-    type: 'QUERY_CONFORMANCE',
+-    category: '查询一致性',
+-    name: 'S02 类型内演员组合',
+-    target: 'S02 · Neo4j 类型内演员组合',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '20 行',
+-    threshold: '与契约一致',
+-    owner: 'M4',
+-    issue: null,
+-    detail: '类型内演员组合 TopN 与契约声明一致。',
+-    query: 'compare(S02, neo4j, contract)'
+-  },
+-  {
+-    id: 'Q-11',
+-    layer: 'CONFORMANCE',
+-    type: 'QUERY_CONFORMANCE',
+-    category: '查询一致性',
+-    name: 'S03 正面评价占比',
+-    target: 'S03 · Neo4j 正面评价占比',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '20 行',
+-    threshold: '容差 1e-3',
+-    owner: 'M4',
+-    issue: null,
+-    detail: '正面评价占比与 golden 在容差内一致。',
+-    query: 'compare(S03, neo4j, golden)'
+-  },
+-  {
+-    id: 'R-01',
+-    layer: 'CONFORMANCE',
+-    type: 'RESULT_CONTRACT',
+-    category: '结果契约',
+-    name: '输出列与契约一致',
+-    target: '17 条查询契约',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '17 / 17 用例',
+-    threshold: '= 100%',
+-    owner: 'M1',
+-    issue: null,
+-    detail: '列名、类型与顺序均与契约声明一致。',
+-    query: 'validateSchema(suite)'
+-  },
+-  {
+-    id: 'R-02',
+-    layer: 'CONFORMANCE',
+-    type: 'RESULT_CONTRACT',
+-    category: '结果契约',
+-    name: '行序按契约 order 排序',
+-    target: '17 条查询契约',
+-    severity: 'MEDIUM',
+-    result: 'PASS',
+-    observed: '17 / 17 用例',
+-    threshold: '= 100%',
+-    owner: 'M1',
+-    issue: null,
+-    detail: '比较前按契约 order 重排，避免数据库默认排序造成假阳性。',
+-    query: 'validateOrder(suite)'
+-  },
+-  {
+-    id: 'P-01',
+-    layer: 'CONFORMANCE',
+-    type: 'PERFORMANCE_BUDGET',
+-    category: '性能预算',
+-    name: 'PostgreSQL p95 ≤ 800ms',
+-    target: 'postgres · 全部用例',
+-    severity: 'MEDIUM',
+-    result: 'PASS',
+-    observed: '412 ms',
+-    threshold: '≤ 800 ms',
+-    owner: 'M2',
+-    issue: null,
+-    detail: '最慢用例 B05，仍在预算内。',
+-    query: 'p95(run.results[engine=postgres])'
+-  },
+-  {
+-    id: 'P-02',
+-    layer: 'CONFORMANCE',
+-    type: 'PERFORMANCE_BUDGET',
+-    category: '性能预算',
+-    name: 'Neo4j p95 ≤ 900ms',
+-    target: 'neo4j · 全部用例',
+-    severity: 'MEDIUM',
+-    result: 'PASS',
+-    observed: '611 ms',
+-    threshold: '≤ 900 ms',
+-    owner: 'M4',
+-    issue: null,
+-    detail: 'S02 最慢，仍在预算内。',
+-    query: 'p95(run.results[engine=neo4j])'
+-  },
+-  {
+-    id: 'D-01',
+-    layer: 'RELIABILITY',
+-    type: 'DATA_ASSERTION',
+-    category: '完整性',
+-    name: 'product.asin 非空',
+-    target: 'product.asin',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '0 / 253,059',
+-    threshold: '= 0',
+-    owner: 'M2',
+-    issue: null,
+-    detail: '主键列无空值，商品维度可安全关联。',
+-    query: 'SELECT count(*) FROM product WHERE asin IS NULL'
+-  },
+-  {
+-    id: 'D-02',
+-    layer: 'RELIABILITY',
+-    type: 'DATA_ASSERTION',
+-    category: '完整性',
+-    name: 'review.review_id 唯一',
+-    target: 'review.review_id',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '1,916,021 distinct',
+-    threshold: '重复 = 0',
+-    owner: 'M2',
+-    issue: null,
+-    detail: '评论事实表主键唯一，未发现重复评论。',
+-    query: 'SELECT count(*) - count(DISTINCT review_id) FROM review'
+-  },
+-  {
+-    id: 'D-03',
+-    layer: 'RELIABILITY',
+-    type: 'DATA_ASSERTION',
+-    category: '完整性',
+-    name: 'entity.year 空值率',
+-    target: 'entity.year',
+-    severity: 'MEDIUM',
+-    result: 'WARN',
+-    observed: '61.78%',
+-    threshold: '≤ 60%',
+-    owner: 'M2',
+-    issue: 'ISS-009',
+-    detail: '空值率高于目标，但属于上游数据固有缺失，已登记为 ACCEPTED。',
+-    query: 'SELECT avg(CASE WHEN year IS NULL THEN 1 ELSE 0 END) FROM entity'
+-  },
+-  {
+-    id: 'D-04',
+-    layer: 'RELIABILITY',
+-    type: 'DATA_ASSERTION',
+-    category: '完整性',
+-    name: 'entity_genre 复合主键',
+-    target: 'entity_genre(entity_id, genre_id, source)',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '0 重复',
+-    threshold: '= 0',
+-    owner: 'M2',
+-    issue: null,
+-    detail: '复合主键包含 source，避免 IMDb 与 TMDB 来源互相覆盖。',
+-    query: 'SELECT count(*) FROM (SELECT entity_id, genre_id, source FROM entity_genre GROUP BY 1,2,3 HAVING count(*) > 1) t'
+-  },
+-  {
+-    id: 'D-05',
+-    layer: 'RELIABILITY',
+-    type: 'DATA_ASSERTION',
+-    category: '完整性',
+-    name: 'entity_product 单列主键',
+-    target: 'entity_product.asin',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '0 重复',
+-    threshold: '= 0',
+-    owner: 'M2',
+-    issue: null,
+-    detail: 'entity_product 以 asin 为唯一键，一个商品只映射一个实体。',
+-    query: 'SELECT count(*) - count(DISTINCT asin) FROM entity_product'
+-  },
+-  {
+-    id: 'D-06',
+-    layer: 'RELIABILITY',
+-    type: 'DATA_ASSERTION',
+-    category: '一致性',
+-    name: 'fact_review 商品外键覆盖',
+-    target: 'fact_review.product_asin → product.asin',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '99.87%',
+-    threshold: '≥ 99.5%',
+-    owner: 'M2',
+-    issue: null,
+-    detail: '少量孤儿评论来自已下架商品，低于阈值。',
+-    query: 'SELECT 1 - count(*) FILTER (WHERE p.asin IS NULL)::numeric / count(*) FROM fact_review r LEFT JOIN product p ON p.asin = r.product_asin'
+-  },
+-  {
+-    id: 'D-07',
+-    layer: 'RELIABILITY',
+-    type: 'DATA_ASSERTION',
+-    category: '一致性',
+-    name: '评分范围 1–10',
+-    target: 'review.rating',
+-    severity: 'HIGH',
+-    result: 'PASS',
+-    observed: '0 越界',
+-    threshold: '= 0',
+-    owner: 'M2',
+-    issue: null,
+-    detail: '评分全部落在契约范围内。',
+-    query: 'SELECT count(*) FROM review WHERE rating < 1 OR rating > 10'
+-  },
+-  {
+-    id: 'D-08',
+-    layer: 'RELIABILITY',
+-    type: 'DATA_ASSERTION',
+-    category: '唯一性',
+-    name: 'bridge_genre 重复边',
+-    target: 'bridge_genre',
+-    severity: 'HIGH',
+-    result: 'FAIL',
+-    observed: '3 条重复边',
+-    threshold: '= 0',
+-    owner: 'M4',
+-    issue: 'ISS-007',
+-    detail: 'Cypher 的 MERGE 未包含 source 字段，导致 IMDb/TMDB 来源边被合并。',
+-    query: 'MATCH (m:Movie)-[r:IN_GENRE]->(g:Genre) WITH m,g,count(r) AS c WHERE c > 1 RETURN count(*)'
+-  },
+-  {
+-    id: 'D-09',
+-    layer: 'RELIABILITY',
+-    type: 'DATA_ASSERTION',
+-    category: '时效性',
+-    name: '评论数据新鲜度',
+-    target: 'fact_review.review_date',
+-    severity: 'MEDIUM',
+-    result: 'WARN',
+-    observed: '11 天',
+-    threshold: '≤ 7 天',
+-    owner: 'M2',
+-    issue: 'ISS-004',
+-    detail: '上游 ETL 延迟导致，已恢复并在 2026-12-09 关闭。',
+-    query: 'SELECT current_date - max(review_date) FROM fact_review'
+-  }
+-];
+-
+-export const gate = {
+-  status: 'BLOCK',
+-  score: 85,
+-  label: '阻断验收',
+-  policy:
+-    '按 100% 用例通过目标，B03、B05 两条契约用例未通过，阻断本次验收；修复关联发现并重跑后重新判定。',
+-  decidedAt: '2026-12-10 13:45',
+-  blockers: 2,
+-  high: 2,
+-  medium: 2,
+-  conformance: { passed: 14, total: 15 },
+-  reliability: { passed: 6, total: 9 }
+-};
+-
+-export const issues = [
+-  {
+-    id: 'ISS-014',
+-    title: 'Neo4j B05 缺失 4 行并多出 1 行',
+-    status: 'OPEN',
+-    severity: 'HIGH',
+-    owner: 'M4',
+-    engine: 'neo4j',
+-    caseId: 'B05',
+-    contractVersion: 'movie-dw@1.0',
+-    firstSeenRun: 'RUN-20261210-0042',
+-    lastSeenRun: 'RUN-20261210-0042',
+-    firstSeenAt: '2026-12-10 13:44',
+-    lastSeenAt: '2026-12-10 13:44',
+-    description:
+-      'B05 在 Neo4j 上缺少 4 个实体，同时多出 1 个纪录片节点。缺少的实体集中在 2004 与 2009 年，疑似 MATCH 未走 entity_id 索引；多出的行未过滤 v8_class。',
+-    impact: 'B05 无法通过三库一致性证据；S01 实体全景可能受影响。',
+-    evidence: 'diff/B05.json · RUN-20261210-0042',
+-    timeline: [
+-      { time: '13:44', text: '由 B05 差异自动登记，绑定契约 movie-dw@1.0。', actor: 'system' }
+-    ]
+-  },
+-  {
+-    id: 'ISS-011',
+-    title: 'PostgreSQL B05 review_count 少 1',
+-    status: 'OPEN',
+-    severity: 'HIGH',
+-    owner: 'M2',
+-    engine: 'postgres',
+-    caseId: 'B05',
+-    contractVersion: 'movie-dw@1.0',
+-    firstSeenRun: 'RUN-20261210-0042',
+-    lastSeenRun: 'RUN-20261210-0042',
+-    firstSeenAt: '2026-12-10 13:44',
+-    lastSeenAt: '2026-12-10 13:44',
+-    description:
+-      'B05 在 PostgreSQL 上 review_count 少 1：聚合时把 rating 为空的评论计入 DISTINCT 去重。',
+-    impact: 'B05 行级一致性失败；评论数相关用例需要回归。',
+-    evidence: 'diff/B05.json · RUN-20261210-0042',
+-    timeline: [
+-      { time: '13:44', text: '由 B05 差异自动登记，绑定契约 movie-dw@1.0。', actor: 'system' }
+-    ]
+-  },
+-  {
+-    id: 'ISS-013',
+-    title: 'Hive B03 月份补零缺失',
+-    status: 'OPEN',
+-    severity: 'MEDIUM',
+-    owner: 'M3',
+-    engine: 'hive',
+-    caseId: 'B03',
+-    contractVersion: 'movie-dw@1.0',
+-    firstSeenRun: 'RUN-20261208-0039',
+-    lastSeenRun: 'RUN-20261210-0042',
+-    firstSeenAt: '2026-12-08 15:12',
+-    lastSeenAt: '2026-12-10 13:44',
+-    description:
+-      'Hive 的 B03 月度趋势在无评论月份缺少补 0 行，输出 9 行而非 12 行。需要构造完整月份序列后左连接。',
+-    impact: '月度趋势会出现断点；季度聚合暂不受影响。',
+-    evidence: 'queries/hive/B03.sql · fixtures/recorded/B03-hive.json',
+-    timeline: [
+-      { time: '12-08 15:12', text: '由 M3 创建，附 recorded 回放对比。', actor: 'M3' },
+-      { time: '12-10 13:44', text: '本轮验收再次复现。', actor: 'system' }
+-    ]
+-  },
+-  {
+-    id: 'ISS-007',
+-    title: 'bridge_genre 存在 3 条重复边',
+-    status: 'FIXING',
+-    severity: 'HIGH',
+-    owner: 'M4',
+-    engine: 'neo4j',
+-    caseId: 'D-08',
+-    contractVersion: 'movie-dw@1.0',
+-    firstSeenRun: 'RUN-20261208-0039',
+-    lastSeenRun: 'RUN-20261210-0042',
+-    firstSeenAt: '2026-12-08 16:40',
+-    lastSeenAt: '2026-12-10 13:44',
+-    description:
+-      'D-08 断言失败：bridge_genre 有 3 条重复边。MERGE 只按 (movie, genre) 匹配，未包含 source，导致 IMDb 与 TMDB 的来源边被合并。',
+-    impact: '类型计数偏高，B08 与 B12 可能受影响。',
+-    evidence: 'evidence/D-08.json · lineage/bridge_genre',
+-    timeline: [
+-      { time: '12-08 16:40', text: '由 M4 创建。', actor: 'M4' },
+-      { time: '12-09 14:20', text: '定位到 MERGE 键缺少 source。', actor: 'M4' },
+-      { time: '12-10 11:05', text: '修复脚本已写好，等待回归。', actor: 'M4' }
+-    ]
+-  },
+-  {
+-    id: 'ISS-009',
+-    title: 'entity.year 空值率 61.78%',
+-    status: 'ACCEPTED',
+-    severity: 'LOW',
+-    owner: 'M2',
+-    engine: 'postgres',
+-    caseId: 'D-03',
+-    contractVersion: 'movie-dw@1.0',
+-    firstSeenRun: 'RUN-20261206-0036',
+-    lastSeenRun: 'RUN-20261210-0042',
+-    firstSeenAt: '2026-12-06 17:44',
+-    lastSeenAt: '2026-12-10 13:44',
+-    description:
+-      'entity.year 空值 67,589 行，占 61.78%，高于 60% 目标。确认为上游抽样数据的固有缺失，不在本项目修复。',
+-    impact: '年度趋势类查询只覆盖 41,813 个有年份实体，报告中需注明口径。',
+-    evidence: 'evidence/D-03.json · docs/01_数据字典与口径.md',
+-    timeline: [
+-      { time: '12-06 17:44', text: '由 M2 创建。', actor: 'M2' },
+-      { time: '12-09 17:42', text: '全员确认接受，Gate 记为 WARN 而非 FAIL。', actor: 'M1' }
+-    ]
+-  },
+-  {
+-    id: 'ISS-004',
+-    title: '评论数据滞后 11 天',
+-    status: 'CLOSED',
+-    severity: 'MEDIUM',
+-    owner: 'M2',
+-    engine: 'postgres',
+-    caseId: 'D-09',
+-    contractVersion: 'movie-dw@1.0',
+-    firstSeenRun: 'RUN-20261205-0035',
+-    lastSeenRun: 'RUN-20261209-0040',
+-    firstSeenAt: '2026-12-05 14:18',
+-    lastSeenAt: '2026-12-09 16:22',
+-    description:
+-      'fact_review 最新评论日期比当前日期晚 11 天，超过 7 天阈值。上游 ETL 补跑后恢复。',
+-    impact: '时效性检查告警，不影响历史趋势。',
+-    evidence: 'evidence/D-09.json',
+-    timeline: [
+-      { time: '12-05 14:18', text: '由 M2 创建。', actor: 'M2' },
+-      { time: '12-09 18:10', text: '上游补跑完成，检查恢复 PASS。', actor: 'M2' }
+-    ]
+-  }
+-];
+-
+-// 证据链详情：仅包含有差异或发现的契约；其余契约由用例目录与运行结果推导。
+-export const lineageDetails = {
+-  B05: {
+-    diff: { id: 'B05', status: 'FAIL', summary: '4 缺失 · 1 多出 · 7 值不一致' },
+-    findings: ['ISS-014', 'ISS-011'],
+-    gate: 'BLOCK'
+-  },
+-  B03: {
+-    diff: null,
+-    findings: ['ISS-013'],
+-    gate: 'BLOCK'
+-  }
+-};
+-
+-export const datasetStats = [
+-  { label: '商品', value: '253,059' },
+-  { label: '评论', value: '1,916,021' },
+-  { label: '有年份实体', value: '41,813' }
+-];
+diff --git a/frontend/src/data/uiConfig.js b/frontend/src/data/uiConfig.js
+new file mode 100644
+index 0000000..83ef81c
+--- /dev/null
++++ b/frontend/src/data/uiConfig.js
+@@ -0,0 +1,21 @@
++// 静态 UI 配置：引擎颜色/名称、触发方式文案。不是业务数据，不来自 API。
++export const ENGINES = [
++  { id: 'postgres', name: 'PostgreSQL', role: '元数据 + 目标库', color: '#2563eb' },
++  { id: 'hive', name: 'Hive / Spark', role: '离线数仓', color: '#d97706' },
++  { id: 'neo4j', name: 'Neo4j', role: '图目标库', color: '#059669' }
++];
++
++export function engineMeta(id) {
++  return ENGINES.find((engine) => engine.id === id) ?? { id, name: id, role: '', color: '#64748b' };
++}
++
++export const TRIGGER_LABELS = {
++  manual: '人工验收',
++  ci: 'CI 触发',
++  contract_change: '契约变更'
++};
++
++export function triggerLabel(trigger) {
++  const key = String(trigger ?? '').toLowerCase();
++  return TRIGGER_LABELS[key] ?? trigger ?? '—';
++}
+diff --git a/frontend/src/data/usePlatform.js b/frontend/src/data/usePlatform.js
+new file mode 100644
+index 0000000..99139d6
+--- /dev/null
++++ b/frontend/src/data/usePlatform.js
+@@ -0,0 +1,259 @@
++import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
++import * as api from '../api/client.js';
++import { ENGINES, engineMeta } from './uiConfig.js';
++import {
++  toAssertions,
++  toCaseCatalog,
++  toDataset,
++  toDiffs,
++  toEngineStatus,
++  toGate,
++  toIssue,
++  toRun,
++  toRunRows,
++  toTrend
++} from './adapters.js';
++
++const DEFAULT_PACK = 'movie-dw';
++const POLL_MS = 4000;
++
++/**
++ * 平台数据入口：负责加载套件、运行、问题，以及当前选中运行的证据。
++ * 页面只拿映射后的视图对象，不直接接触后端字段。
++ */
++export function usePlatform() {
++  const [loading, setLoading] = useState(true);
++  const [error, setError] = useState(null);
++  const [suites, setSuites] = useState([]);
++  const [cases, setCases] = useState([]);
++  const [runs, setRuns] = useState([]);
++  const [issues, setIssues] = useState([]);
++  const [selectedRunId, setSelectedRunId] = useState(null);
++  const [details, setDetails] = useState(null);
++  const [detailLoading, setDetailLoading] = useState(false);
++  const [detailNonce, setDetailNonce] = useState(0);
++  const suiteIdRef = useRef(null);
++  const selectedRef = useRef(null);
++  selectedRef.current = selectedRunId;
++  const runsRef = useRef(runs);
++  runsRef.current = runs;
++
++  const loadSuite = useCallback(async () => {
++    let list = await api.listSuites();
++    if (!list.length) {
++      await api.importSuite(DEFAULT_PACK);
++      list = await api.listSuites();
++    }
++    setSuites(list);
++    const suite = list[0] ?? null;
++    suiteIdRef.current = suite?.id ?? null;
++    setCases(suite ? await api.listSuiteCases(suite.id) : []);
++    return suite;
++  }, []);
++
++  const loadRuns = useCallback(async () => {
++    const list = await api.listRuns(20);
++    const mapped = list.map(toRun);
++    setRuns(mapped);
++    return mapped;
++  }, []);
++
++  const loadIssues = useCallback(async () => {
++    const list = await api.listIssues();
++    const mapped = await Promise.all(
++      list.map(async (item) => {
++        try {
++          return toIssue(item, await api.getIssueEvents(item.id));
++        } catch {
++          return toIssue(item);
++        }
++      })
++    );
++    setIssues(mapped);
++    return mapped;
++  }, []);
++
++  const refresh = useCallback(
++    async (autoSelect = false) => {
++      try {
++        const [runList] = await Promise.all([loadRuns(), loadIssues()]);
++        setSelectedRunId((current) => {
++          if (autoSelect && current == null) return runList[0]?.runId ?? null;
++          if (current != null && runList.some((run) => run.runId === current)) return current;
++          if (current == null) return null;
++          return runList[0]?.runId ?? null;
++        });
++        setError(null);
++      } catch (err) {
++        setError(err.message ?? String(err));
++      }
++    },
++    [loadRuns, loadIssues]
++  );
++
++  const bootstrap = useCallback(async () => {
++    setLoading(true);
++    setError(null);
++    try {
++      await loadSuite();
++      await refresh(true);
++    } catch (err) {
++      setError(err.message ?? String(err));
++    } finally {
++      setLoading(false);
++    }
++  }, [loadSuite, refresh]);
++
++  useEffect(() => {
++    bootstrap();
++  }, [bootstrap]);
++
++  // 选中运行后加载它的结果、差异、断言与 Gate。
++  useEffect(() => {
++    if (selectedRunId == null) {
++      setDetails(null);
++      return undefined;
++    }
++    let cancelled = false;
++    setDetailLoading(true);
++    (async () => {
++      try {
++        const hasGate = runsRef.current.some(
++          (run) => run.runId === selectedRunId && run.gate && run.gate !== 'PENDING'
++        );
++        const [results, diffs, assertions, gate] = await Promise.all([
++          api.getRunResults(selectedRunId),
++          api.getRunDiff(selectedRunId).catch(() => []),
++          api.getRunAssertions(selectedRunId).catch(() => []),
++          // 没有 Gate 结论时不发请求，避免控制台出现无意义的 404。
++          hasGate ? api.getGate(selectedRunId).catch(() => null) : Promise.resolve(null)
++        ]);
++        if (cancelled) return;
++        setDetails({ runId: selectedRunId, results, diffs, assertions, gate });
++      } catch (err) {
++        if (!cancelled) setError(err.message ?? String(err));
++      } finally {
++        if (!cancelled) setDetailLoading(false);
++      }
++    })();
++    return () => {
++      cancelled = true;
++    };
++  }, [selectedRunId, detailNonce]);
++
++  // 有运行处于 PENDING / RUNNING 时轮询，结束后自动停止。
++  useEffect(() => {
++    const active = runs.some((run) => run.status === 'RUNNING' || run.status === 'PENDING');
++    if (!active) return undefined;
++    const timer = window.setInterval(() => {
++      refresh();
++      setDetailNonce((value) => value + 1);
++    }, POLL_MS);
++    return () => window.clearInterval(timer);
++  }, [runs, refresh]);
++
++  const createRun = useCallback(
++    async (payload) => {
++      const created = await api.createRun({
++        suiteId: payload.suiteId ?? suiteIdRef.current,
++        trigger: String(payload.trigger ?? 'manual').toUpperCase(),
++        contractVersion: payload.contractVersion,
++        sutBuild: payload.sutBuild,
++        sutCommit: payload.sutCommit
++      });
++      await refresh();
++      setSelectedRunId(created.id);
++      return toRun(created);
++    },
++    [refresh]
++  );
++
++  const patchIssue = useCallback(
++    async (issueId, status) => {
++      await api.patchIssue(issueId, { status, actor: 'M1', note: `UI 流转到 ${status}` });
++      await loadIssues();
++      if (selectedRef.current != null) {
++        setDetailNonce((value) => value + 1);
++      }
++    },
++    [loadIssues]
++  );
++
++  const evaluateGate = useCallback(async (runId) => {
++    const gate = await api.evaluateGate(runId);
++    await Promise.all([loadIssues(), loadRuns()]);
++    setDetails((current) => (current && current.runId === runId ? { ...current, gate } : current));
++    return gate;
++  }, [loadIssues, loadRuns]);
++
++  const selectedRun = useMemo(
++    () => runs.find((run) => run.runId === selectedRunId) ?? runs[0] ?? null,
++    [runs, selectedRunId]
++  );
++  const caseCatalog = useMemo(() => toCaseCatalog(cases), [cases]);
++  const suite = suites[0] ?? null;
++  const dataset = useMemo(() => toDataset(suite, caseCatalog, runs[0]), [suite, caseCatalog, runs]);
++  const trend = useMemo(() => toTrend(runs), [runs]);
++
++  const selectedResults = details?.runId === selectedRunId ? details.results : [];
++  const selectedDiffs = useMemo(
++    () => toDiffs(details?.runId === selectedRunId ? details.diffs : [], selectedRun, caseCatalog),
++    [details, selectedRunId, selectedRun, caseCatalog]
++  );
++  const selectedAssertions = useMemo(
++    () =>
++      toAssertions(
++        selectedResults,
++        details?.runId === selectedRunId ? details.assertions : [],
++        caseCatalog,
++        issues
++      ),
++    [selectedResults, details, selectedRunId, caseCatalog, issues]
++  );
++  const selectedGate = useMemo(
++    () => toGate(details?.runId === selectedRunId ? details.gate : null, selectedRun),
++    [details, selectedRunId, selectedRun]
++  );
++  const runRows = useMemo(() => toRunRows(selectedResults), [selectedResults]);
++
++  const engines = useMemo(() => {
++    const status = new Map(toEngineStatus(selectedResults).map((item) => [item.id, item]));
++    return ENGINES.map((engine) => {
++      const live = status.get(engine.id);
++      const meta = engineMeta(engine.id);
++      return {
++        ...meta,
++        mode: live?.mode ?? 'LIVE',
++        status: live?.status ?? 'DOWN',
++        latency: live?.latency ?? '—'
++      };
++    });
++  }, [selectedResults]);
++
++  return {
++    loading,
++    detailLoading,
++    error,
++    suites,
++    suite,
++    cases: caseCatalog,
++    runs,
++    issues,
++    dataset,
++    trend,
++    engines,
++    selectedRun,
++    selectedRunId,
++    setSelectedRunId,
++    selectedResults,
++    runRows,
++    diffs: selectedDiffs,
++    assertions: selectedAssertions,
++    gate: selectedGate,
++    refresh,
++    reload: bootstrap,
++    createRun,
++    patchIssue,
++    evaluateGate
++  };
++}
+diff --git a/frontend/src/pages/Diff.jsx b/frontend/src/pages/Diff.jsx
+index f773ad5..1495b1a 100644
+--- a/frontend/src/pages/Diff.jsx
++++ b/frontend/src/pages/Diff.jsx
+@@ -1,27 +1,42 @@
+-import { useState } from 'react';
++import { useMemo, useState } from 'react';
+ import Icon from '../components/Icon.jsx';
+-import { Badge, Card, PageHead, Segmented, StatusBadge } from '../components/ui.jsx';
+-import { diff, engines } from '../data/mock.js';
++import {
++  Badge,
++  Card,
++  Empty,
++  PageHead,
++  Segmented,
++  StatusBadge
++} from '../components/ui.jsx';
+ 
+-const METRICS = [
+-  { value: 'versions', label: '版本数' },
+-  { value: 'products', label: '商品数' },
+-  { value: 'reviews', label: '评论数' }
+-];
++const METRIC_LABELS = {
++  versions: '版本数',
++  products: '商品数',
++  reviews: '评论数',
++  review_count: '评论数',
++  avg_rating: '平均分',
++  avg_score: '平均分',
++  count: '行数',
++  year: '年份'
++};
+ 
+-const FILTERS = [
+-  { value: 'ALL', label: '全部', count: 10 },
+-  { value: 'MISMATCH', label: '不一致', count: 3 },
+-  { value: 'MISSING', label: '缺失', count: 2 },
+-  { value: 'EXTRA', label: '多出', count: 1 }
+-];
++// 指标列不写死：从比较层写入的行里取并集，movie-dw 的列名变了也不会显示空白。
++function rowFields(rows) {
++  const keys = [];
++  for (const row of rows) {
++    for (const source of ['golden', 'postgres', 'hive', 'neo4j']) {
++      for (const key of Object.keys(row[source] ?? {})) {
++        if (key === 'id' || key === 'title' || keys.includes(key)) continue;
++        keys.push(key);
++      }
++    }
++  }
++  return keys;
++}
+ 
+-const FIELD_LABELS = [
+-  ['versions', '版本数'],
+-  ['products', '商品数'],
+-  ['reviews', '评论数'],
+-  ['year', '年份']
+-];
++function buildMetrics(rows) {
++  return rowFields(rows).map((key) => ({ value: key, label: METRIC_LABELS[key] ?? key }));
++}
+ 
+ const number = new Intl.NumberFormat('en-US');
+ 
+@@ -37,27 +52,116 @@ function cellClass(row, engine, metric) {
+   return '';
+ }
+ 
+-export default function Diff({ notify, onNavigate }) {
+-  const [metric, setMetric] = useState('versions');
++function statusCounts(rows) {
++  return {
++    ALL: rows.length,
++    MISMATCH: rows.filter((row) => row.status === 'MISMATCH').length,
++    MISSING: rows.filter((row) => row.status === 'MISSING').length,
++    EXTRA: rows.filter((row) => row.status === 'EXTRA').length
++  };
++}
++
++export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, onNavigate }) {
++  const [metric, setMetric] = useState(null);
+   const [filter, setFilter] = useState('ALL');
+-  const [selectedId, setSelectedId] = useState('EB000L213HD');
++  const [caseId, setCaseId] = useState(null);
++  const [selectedId, setSelectedId] = useState(null);
++
++  const current = diffs.find((item) => item.caseId === caseId) ?? diffs[0] ?? null;
++  const counts = useMemo(() => statusCounts(current?.rows ?? []), [current]);
++  const metrics = useMemo(() => buildMetrics(current?.rows ?? []), [current]);
++  const activeMetric = metrics.some((item) => item.value === metric)
++    ? metric
++    : (metrics[0]?.value ?? null);
++
++  const filters = [
++    { value: 'ALL', label: '全部', count: counts.ALL },
++    { value: 'MISMATCH', label: '不一致', count: counts.MISMATCH },
++    { value: 'MISSING', label: '缺失', count: counts.MISSING },
++    { value: 'EXTRA', label: '多出', count: counts.EXTRA }
++  ];
+ 
+-  const rows = diff.rows.filter((row) => filter === 'ALL' || row.status === filter);
+-  const selected = diff.rows.find((row) => row.id === selectedId) ?? null;
++  const rows = (current?.rows ?? []).filter((row) => filter === 'ALL' || row.status === filter);
++  const selected =
++    (current?.rows ?? []).find((row) => row.id === selectedId) ?? rows[0] ?? null;
++  const fields = useMemo(() => {
++    const keys = rowFields(selected ? [selected] : []);
++    return keys.map((key) => [key, METRIC_LABELS[key] ?? key]);
++  }, [selected]);
++
++  if (!run) {
++    return (
++      <div className="page">
++        <PageHead eyebrow="测试 · 跨引擎比较" title="差异" sub="先创建一次验收运行。" />
++        <Card>
++          <Empty
++            icon="columns"
++            title="还没有可比较的运行"
++            sub="运行结束后，比较层会把差异写入 test_result.diff。"
++          />
++        </Card>
++      </div>
++    );
++  }
++
++  if (!current) {
++    return (
++      <div className="page">
++        <PageHead
++          eyebrow="测试 · 跨引擎比较"
++          title="差异"
++          sub={`运行 ${run.id} · ${run.contractVersion}`}
++          actions={
++            <select
++              className="select-inline"
++              value={run.runId}
++              onChange={(event) => onSelectRun(Number(event.target.value))}
++            >
++              {runs.map((item) => (
++                <option value={item.runId} key={item.runId}>
++                  {item.id} · {item.gate}
++                </option>
++              ))}
++            </select>
++          }
++        />
++        <Card>
++          <Empty
++            icon="columns"
++            title="这次运行没有差异证据"
++            sub="比较层（M2）尚未写入差异，或本轮所有用例都通过。差异页会按 test_result.diff 的契约自动展示。"
++          />
++        </Card>
++      </div>
++    );
++  }
+ 
+   return (
+     <div className="page">
+       <PageHead
+         eyebrow="测试 · 跨引擎比较"
+-        title={`${diff.caseId} · ${diff.title}`}
+-        sub={`契约 ${diff.contract.version} · 运行 ${diff.runId} · 关键字 “${diff.keyword}” · 三库归一化后逐行比较`}
++        title={`${current.caseId} · ${current.title}`}
++        sub={`契约 ${current.contract.version} · 运行 ${current.runId}${
++          current.keyword ? ` · 关键字 “${current.keyword}”` : ''
++        } · 三库归一化后逐行比较`}
+         actions={
+           <>
+-            <Badge tone="gray">{diff.contract.version}</Badge>
++            <select
++              className="select-inline"
++              value={run.runId}
++              onChange={(event) => onSelectRun(Number(event.target.value))}
++            >
++              {runs.map((item) => (
++                <option value={item.runId} key={item.runId}>
++                  {item.id} · {item.gate}
++                </option>
++              ))}
++            </select>
++            <Badge tone="gray">{current.contract.version}</Badge>
+             <button
+               type="button"
+               className="btn"
+-              onClick={() => notify('差异 CSV 已生成（演示）', 'success')}
++              onClick={() => notify('差异导出尚未实现，等待比较层交付', 'info')}
+             >
+               <Icon name="download" size={16} />
+               导出差异
+@@ -70,16 +174,28 @@ export default function Diff({ notify, onNavigate }) {
+         }
+       />
+ 
++      {diffs.length > 1 && (
++        <div className="toolbar">
++          <Segmented
++            options={diffs.map((item) => ({ value: item.caseId, label: item.caseId }))}
++            value={current.caseId}
++            onChange={setCaseId}
++            size="sm"
++          />
++          <span className="toolbar-count">{diffs.length} 个有差异的用例</span>
++        </div>
++      )}
++
+       <div className="evidence-source">
+         <div className="evidence-source-item">
+           <span>契约</span>
+-          <strong>{diff.contract.version}</strong>
+-          <small className="mono">{diff.contract.clause}</small>
++          <strong>{current.contract.version}</strong>
++          <small className="mono">{current.contract.clause}</small>
+         </div>
+         <div className="evidence-source-item">
+           <span>Golden</span>
+-          <strong className="mono">{diff.contract.golden}</strong>
+-          <small>{diff.contract.goldenVersion}</small>
++          <strong className="mono">{current.contract.golden}</strong>
++          <small>{current.contract.goldenVersion}</small>
+         </div>
+         <div className="evidence-source-item evidence-source-wide">
+           <span>被测实现</span>
+@@ -87,7 +203,7 @@ export default function Diff({ notify, onNavigate }) {
+             {engines.map((engine) => (
+               <span className="impl-chip" key={engine.id}>
+                 <i className="engine-dot" style={{ background: engine.color }} />
+-                <span className="mono">{diff.impls[engine.id]}</span>
++                <span className="mono">{current.impls[engine.id] ?? '—'}</span>
+               </span>
+             ))}
+           </div>
+@@ -97,27 +213,27 @@ export default function Diff({ notify, onNavigate }) {
+       <div className="stat-strip">
+         <div className="stat-tile">
+           <span>匹配</span>
+-          <strong className="tone-green-text">{diff.summary.matched}</strong>
++          <strong className="tone-green-text">{current.summary.matched}</strong>
+           <small>归一化后完全一致</small>
+         </div>
+         <div className="stat-tile">
+           <span>缺失</span>
+-          <strong className="tone-red-text">{diff.summary.missing}</strong>
++          <strong className="tone-red-text">{current.summary.missing}</strong>
+           <small>目标引擎无对应行</small>
+         </div>
+         <div className="stat-tile">
+           <span>多出</span>
+-          <strong className="tone-violet-text">{diff.summary.extra}</strong>
++          <strong className="tone-violet-text">{current.summary.extra}</strong>
+           <small>目标引擎多出的行</small>
+         </div>
+         <div className="stat-tile">
+           <span>值不一致</span>
+-          <strong className="tone-amber-text">{diff.summary.mismatch}</strong>
++          <strong className="tone-amber-text">{current.summary.mismatch}</strong>
+           <small>字段值超出容差</small>
+         </div>
+         <div className="stat-tile stat-tile-muted">
+           <span>总行数</span>
+-          <strong>{diff.summary.total}</strong>
++          <strong>{current.summary.total}</strong>
+           <small>显示前 10 行</small>
+         </div>
+       </div>
+@@ -129,8 +245,8 @@ export default function Diff({ notify, onNavigate }) {
+             sub="点击行查看字段级差异与根因建议"
+             actions={
+               <div className="diff-actions">
+-                <Segmented options={METRICS} value={metric} onChange={setMetric} size="sm" />
+-                <Segmented options={FILTERS} value={filter} onChange={setFilter} size="sm" />
++                <Segmented options={metrics} value={activeMetric} onChange={setMetric} size="sm" />
++                <Segmented options={filters} value={filter} onChange={setFilter} size="sm" />
+               </div>
+             }
+             bodyClass="flush"
+@@ -152,7 +268,7 @@ export default function Diff({ notify, onNavigate }) {
+                   {rows.map((row) => (
+                     <tr
+                       key={row.id}
+-                      className={`clickable ${selectedId === row.id ? 'row-selected' : ''}`}
++                      className={`clickable ${selected?.id === row.id ? 'row-selected' : ''}`}
+                       onClick={() => setSelectedId(row.id)}
+                     >
+                       <td>
+@@ -161,9 +277,9 @@ export default function Diff({ notify, onNavigate }) {
+                       </td>
+                       <td className="num mono">{row.year ?? '—'}</td>
+                       {['postgres', 'hive', 'neo4j'].map((engine) => {
+-                        const value = valueOf(row, engine, metric);
++                        const value = valueOf(row, engine, activeMetric);
+                         return (
+-                          <td key={engine} className={`num mono ${cellClass(row, engine, metric)}`}>
++                          <td key={engine} className={`num mono ${cellClass(row, engine, activeMetric)}`}>
+                             {value == null ? '—' : number.format(value)}
+                           </td>
+                         );
+@@ -176,18 +292,27 @@ export default function Diff({ notify, onNavigate }) {
+                       </td>
+                     </tr>
+                   ))}
++                  {rows.length === 0 && (
++                    <tr>
++                      <td colSpan={7}>
++                        <div className="kanban-empty">当前筛选下没有差异行</div>
++                      </td>
++                    </tr>
++                  )}
+                 </tbody>
+               </table>
+             </div>
+             <div className="table-foot">
+-              <span>显示 {rows.length} / {diff.summary.total} 行</span>
+-              <span className="muted">Hive 结果来自 live 执行（单机 Spark 3.5.1）</span>
++              <span>
++                显示 {rows.length} / {current.summary.total} 行
++              </span>
++              <span className="muted">证据来源由比较层写入的 diff 决定</span>
+             </div>
+           </Card>
+ 
+           <Card title="归一化规则" sub="比较前统一应用，避免方言差异造成假阳性">
+             <div className="rule-chips">
+-              {diff.rules.map((rule) => (
++              {current.rules.map((rule) => (
+                 <span className="rule-chip" key={rule}>
+                   <Icon name="check" size={13} />
+                   {rule}
+@@ -197,7 +322,7 @@ export default function Diff({ notify, onNavigate }) {
+             <div className="callout">
+               <Icon name="spark" size={16} />
+               <span>
+-                数值比较使用绝对容差 1e-3；字符串先 trim 再转小写；行序按契约 <code>order</code>{' '}
++                数值比较使用契约容差；字符串先 trim 再转小写；行序按契约 <code>order</code>{' '}
+                 排序后再逐行比较，避免数据库默认排序差异。
+               </span>
+             </div>
+@@ -218,12 +343,12 @@ export default function Diff({ notify, onNavigate }) {
+                   <span>Hive</span>
+                   <span>Neo4j</span>
+                 </div>
+-                {FIELD_LABELS.map(([field, label]) => (
++                {fields.map(([field, label]) => (
+                   <div className="field-table-row" key={field}>
+                     <span>{label}</span>
+                     {['postgres', 'hive', 'neo4j'].map((engine) => {
+                       const engineRow = selected[engine];
+-                      const value = field === 'year' ? selected.year : engineRow?.[field];
++                      const value = field === 'year' ? (engineRow?.year ?? selected.year) : engineRow?.[field];
+                       const differs =
+                         engineRow == null ||
+                         (field !== 'year' && selected.golden && value !== selected.golden[field]) ||
+@@ -240,7 +365,7 @@ export default function Diff({ notify, onNavigate }) {
+ 
+               <div className="detail-block">
+                 <span className="detail-label">根因建议</span>
+-                <p>{selected.note}</p>
++                <p>{selected.note || '比较层尚未写入根因建议。'}</p>
+               </div>
+ 
+               <div className="detail-block">
+@@ -249,7 +374,7 @@ export default function Diff({ notify, onNavigate }) {
+                   {engines.map((engine) => (
+                     <div className="impl-row" key={engine.id}>
+                       <i className="engine-dot" style={{ background: engine.color }} />
+-                      <span className="mono">{diff.impls[engine.id]}</span>
++                      <span className="mono">{current.impls[engine.id] ?? '—'}</span>
+                     </div>
+                   ))}
+                 </div>
+@@ -281,7 +406,7 @@ export default function Diff({ notify, onNavigate }) {
+                 <button
+                   type="button"
+                   className="btn"
+-                  onClick={() => notify(`行键 ${selected.id} 已复制（演示）`, 'info')}
++                  onClick={() => notify(`行键 ${selected.id} 已复制`, 'info')}
+                 >
+                   <Icon name="file" size={15} />
+                   复制行键
+@@ -289,7 +414,7 @@ export default function Diff({ notify, onNavigate }) {
+                 <button
+                   type="button"
+                   className="btn primary"
+-                  onClick={() => notify('发现草稿已创建，可在测试发现中补充（演示）', 'success')}
++                  onClick={() => notify('问题由运行结果自动登记，不需要手工建单', 'info')}
+                 >
+                   <Icon name="plus" size={15} />
+                   登记发现
+diff --git a/frontend/src/pages/Evidence.jsx b/frontend/src/pages/Evidence.jsx
+index db5185d..15a43b5 100644
+--- a/frontend/src/pages/Evidence.jsx
++++ b/frontend/src/pages/Evidence.jsx
+@@ -4,6 +4,7 @@ import {
+   Badge,
+   Card,
+   Drawer,
++  Empty,
+   Field,
+   PageHead,
+   Progress,
+@@ -11,7 +12,6 @@ import {
+   Segmented,
+   StatusBadge
+ } from '../components/ui.jsx';
+-import { assertions, gate } from '../data/mock.js';
+ 
+ const LAYER_LABEL = {
+   CONFORMANCE: '一致性证据',
+@@ -25,11 +25,19 @@ const TYPE_LABEL = {
+   DATA_ASSERTION: '数据可靠性'
+ };
+ 
+-function countBy(result) {
+-  return assertions.filter((item) => item.result === result).length;
++function countBy(items, result) {
++  return items.filter((item) => item.result === result).length;
+ }
+ 
+-export default function Evidence({ notify, onNavigate }) {
++export default function Evidence({
++  run,
++  assertions,
++  gate,
++  evaluating,
++  onEvaluate,
++  notify,
++  onNavigate
++}) {
+   const [layer, setLayer] = useState('ALL');
+   const [result, setResult] = useState('ALL');
+   const [selectedId, setSelectedId] = useState(null);
+@@ -41,24 +49,27 @@ export default function Evidence({ notify, onNavigate }) {
+   });
+ 
+   const selected = assertions.find((item) => item.id === selectedId) ?? null;
+-  const pass = countBy('PASS');
+-  const warn = countBy('WARN');
+-  const fail = countBy('FAIL');
++  const pass = countBy(assertions, 'PASS');
++  const warn = countBy(assertions, 'WARN');
++  const fail = countBy(assertions, 'FAIL');
+   const conformance = assertions.filter((item) => item.layer === 'CONFORMANCE');
+   const reliability = assertions.filter((item) => item.layer === 'RELIABILITY');
++  const conformanceRate = gate.conformance.total
++    ? (gate.conformance.passed / gate.conformance.total) * 100
++    : 0;
+ 
+   return (
+     <div className="page">
+       <PageHead
+         eyebrow="测试 · 符合性证据"
+         title="符合性证据与验收 Gate"
+-        sub="24 条证据项：15 条一致性/契约/性能 + 9 条数据可靠性前置检查；Gate 依据严重级别给出验收结论。"
++        sub={`${assertions.length} 条证据项：${conformance.length} 条一致性 + ${reliability.length} 条数据可靠性；Gate 按 100% 验收口径判定。`}
+         actions={
+           <>
+             <button
+               type="button"
+               className="btn"
+-              onClick={() => notify('证据包已生成（演示）', 'success')}
++              onClick={() => notify('证据包导出尚未实现，等待 M3 编排接入', 'info')}
+             >
+               <Icon name="download" size={16} />
+               导出证据包
+@@ -66,10 +77,11 @@ export default function Evidence({ notify, onNavigate }) {
+             <button
+               type="button"
+               className="btn primary"
+-              onClick={() => notify('已重新评估 Gate：WARN（演示）', 'info')}
++              disabled={!run || evaluating}
++              onClick={onEvaluate}
+             >
+               <Icon name="refresh" size={16} />
+-              重新评估
++              {evaluating ? '评估中…' : '重新评估'}
+             </button>
+           </>
+         }
+@@ -90,7 +102,13 @@ export default function Evidence({ notify, onNavigate }) {
+           <div className="gate-head">
+             <h2>验收 Gate：{gate.label}</h2>
+             <Badge tone={gate.status === 'BLOCK' ? 'red' : gate.status === 'WARN' ? 'amber' : 'green'}>
+-              {gate.status === 'BLOCK' ? '需修复后重跑' : gate.status === 'WARN' ? '不阻断验收' : '验收通过'}
++              {gate.status === 'BLOCK'
++                ? '需修复后重跑'
++                : gate.status === 'WARN'
++                  ? '不阻断验收'
++                  : gate.status === 'PASS'
++                    ? '验收通过'
++                    : '尚未评估'}
+             </Badge>
+           </div>
+           <p>{gate.policy}</p>
+@@ -100,12 +118,12 @@ export default function Evidence({ notify, onNavigate }) {
+               <strong>
+                 {gate.conformance.passed}/{gate.conformance.total}
+               </strong>
+-              <Progress value={(gate.conformance.passed / gate.conformance.total) * 100} tone="green" />
++              <Progress value={conformanceRate} tone="green" />
+             </div>
+             <div>
+               <span>高优失败</span>
+               <strong>{gate.high} 项</strong>
+-              <Progress value={100 - gate.high * 10} tone="amber" />
++              <Progress value={Math.max(0, 100 - gate.high * 10)} tone="amber" />
+             </div>
+             <div>
+               <span>阻塞项</span>
+@@ -155,61 +173,69 @@ export default function Evidence({ notify, onNavigate }) {
+       </div>
+ 
+       <Card bodyClass="flush">
+-        <div className="table-wrap">
+-          <table className="table">
+-            <thead>
+-              <tr>
+-                <th>证据项</th>
+-                <th>层级</th>
+-                <th>类型</th>
+-                <th>目标</th>
+-                <th>严重级别</th>
+-                <th>结果</th>
+-                <th>观测值</th>
+-                <th>阈值</th>
+-                <th>负责人</th>
+-                <th />
+-              </tr>
+-            </thead>
+-            <tbody>
+-              {filtered.map((item) => (
+-                <tr key={item.id} className="clickable" onClick={() => setSelectedId(item.id)}>
+-                  <td>
+-                    <div className="cell-main">
+-                      <span className="mono">{item.id}</span>
+-                      <strong>{item.name}</strong>
+-                    </div>
+-                  </td>
+-                  <td>
+-                    <Badge tone={item.layer === 'CONFORMANCE' ? 'violet' : 'gray'}>
+-                      {LAYER_LABEL[item.layer]}
+-                    </Badge>
+-                  </td>
+-                  <td className="muted">{TYPE_LABEL[item.type]}</td>
+-                  <td className="mono muted">{item.target}</td>
+-                  <td>
+-                    <StatusBadge status={item.severity} dot={false} />
+-                  </td>
+-                  <td>
+-                    <StatusBadge status={item.result} dot={false} />
+-                  </td>
+-                  <td className="mono">{item.observed}</td>
+-                  <td className="mono muted">{item.threshold}</td>
+-                  <td className="muted">{item.owner}</td>
+-                  <td className="chevron-cell">
+-                    <Icon name="chevronRight" size={16} />
+-                  </td>
++        {assertions.length === 0 ? (
++          <Empty
++            icon="shield"
++            title="还没有证据项"
++            sub="运行结束后，一致性结果与可靠性断言会写入证据层。"
++          />
++        ) : (
++          <div className="table-wrap">
++            <table className="table">
++              <thead>
++                <tr>
++                  <th>证据项</th>
++                  <th>层级</th>
++                  <th>类型</th>
++                  <th>目标</th>
++                  <th>严重级别</th>
++                  <th>结果</th>
++                  <th>观测值</th>
++                  <th>阈值</th>
++                  <th>负责人</th>
++                  <th />
+                 </tr>
+-              ))}
+-            </tbody>
+-          </table>
+-        </div>
++              </thead>
++              <tbody>
++                {filtered.map((item) => (
++                  <tr key={item.id} className="clickable" onClick={() => setSelectedId(item.id)}>
++                    <td>
++                      <div className="cell-main">
++                        <span className="mono">{item.id}</span>
++                        <strong>{item.name}</strong>
++                      </div>
++                    </td>
++                    <td>
++                      <Badge tone={item.layer === 'CONFORMANCE' ? 'violet' : 'gray'}>
++                        {LAYER_LABEL[item.layer]}
++                      </Badge>
++                    </td>
++                    <td className="muted">{TYPE_LABEL[item.type] ?? item.type}</td>
++                    <td className="mono muted">{item.target}</td>
++                    <td>
++                      <StatusBadge status={item.severity} dot={false} />
++                    </td>
++                    <td>
++                      <StatusBadge status={item.result} dot={false} />
++                    </td>
++                    <td className="mono">{item.observed}</td>
++                    <td className="mono muted">{item.threshold}</td>
++                    <td className="muted">{item.owner}</td>
++                    <td className="chevron-cell">
++                      <Icon name="chevronRight" size={16} />
++                    </td>
++                  </tr>
++                ))}
++              </tbody>
++            </table>
++          </div>
++        )}
+       </Card>
+ 
+       <Drawer
+         open={Boolean(selected)}
+         title={selected ? `${selected.id} · ${selected.name}` : ''}
+-        sub={selected ? `${LAYER_LABEL[selected.layer]} · ${TYPE_LABEL[selected.type]}` : ''}
++        sub={selected ? `${LAYER_LABEL[selected.layer]} · ${TYPE_LABEL[selected.type] ?? selected.type}` : ''}
+         onClose={() => setSelectedId(null)}
+         footer={
+           selected && (
+@@ -227,7 +253,7 @@ export default function Evidence({ notify, onNavigate }) {
+               <button
+                 type="button"
+                 className="btn primary"
+-                onClick={() => notify('发现草稿已创建（演示）', 'success')}
++                onClick={() => notify('问题由运行结果自动登记，不需要手工建单', 'info')}
+               >
+                 <Icon name="plus" size={16} />
+                 登记发现
+@@ -272,15 +298,13 @@ export default function Evidence({ notify, onNavigate }) {
+ 
+             <div className="meta-grid">
+               <Field label="证据 ID">{selected.id}</Field>
+-              <Field label="类型">{TYPE_LABEL[selected.type]}</Field>
++              <Field label="类型">{TYPE_LABEL[selected.type] ?? selected.type}</Field>
+               <Field label="目标">{selected.target}</Field>
+               <Field label="严重级别">
+                 <StatusBadge status={selected.severity} dot={false} />
+               </Field>
+-              <Field label="关联发现">
+-                {selected.issue ?? <span className="muted">无</span>}
+-              </Field>
+-              <Field label="契约版本">movie-dw@1.0</Field>
++              <Field label="关联发现">{selected.issue ?? <span className="muted">无</span>}</Field>
++              <Field label="契约版本">{run?.contractVersion ?? '—'}</Field>
+             </div>
+           </>
+         )}
+diff --git a/frontend/src/pages/Findings.jsx b/frontend/src/pages/Findings.jsx
+index 9fa88f7..5cae897 100644
+--- a/frontend/src/pages/Findings.jsx
++++ b/frontend/src/pages/Findings.jsx
+@@ -23,7 +23,7 @@ function nextAction(status) {
+   return { label: '重新打开', next: 'OPEN', tone: '' };
+ }
+ 
+-export default function Findings({ items, setItems, notify }) {
++export default function Findings({ items, onPatch, notify }) {
+   const [owner, setOwner] = useState('ALL');
+   const [selectedId, setSelectedId] = useState(null);
+   const [query, setQuery] = useState('');
+@@ -48,36 +48,7 @@ export default function Findings({ items, setItems, notify }) {
+ 
+   const move = (issue) => {
+     const action = nextAction(issue.status);
+-    setItems((previous) =>
+-      previous.map((item) =>
+-        item.id === issue.id
+-          ? {
+-              ...item,
+-              status: action.next,
+-              lastSeenAt: '刚刚',
+-              timeline: [
+-                ...item.timeline,
+-                {
+-                  time: '刚刚',
+-                  text:
+-                    action.next === 'CLOSED'
+-                      ? '标记为已关闭。'
+-                      : action.next === 'OPEN'
+-                        ? '重新打开发现。'
+-                        : '开始处理。',
+-                  actor: item.owner
+-                }
+-              ]
+-            }
+-          : item
+-      )
+-    );
+-    notify(
+-      `${issue.id} 已更新为 ${
+-        action.next === 'CLOSED' ? '已关闭' : action.next === 'OPEN' ? '待处理' : '处理中'
+-      }`,
+-      'success'
+-    );
++    onPatch(issue, action.next);
+   };
+ 
+   return (
+@@ -180,7 +151,7 @@ export default function Findings({ items, setItems, notify }) {
+                     <div className="issue-card-foot">
+                       <span>{issue.owner}</span>
+                       <span className="muted mono">
+-                        v{issue.contractVersion.split('@')[1]} · {issue.lastSeenRun.slice(-4)}
++                        v{issue.contractVersion.split('@').pop()} · {issue.lastSeenRun.slice(-4)}
+                       </span>
+                     </div>
+                   </button>
+diff --git a/frontend/src/pages/Lineage.jsx b/frontend/src/pages/Lineage.jsx
+index 85e9579..b0608c8 100644
+--- a/frontend/src/pages/Lineage.jsx
++++ b/frontend/src/pages/Lineage.jsx
+@@ -1,17 +1,7 @@
+ import { useMemo, useState } from 'react';
+ import Icon from '../components/Icon.jsx';
+-import { Badge, Card, Field, PageHead, StatusBadge } from '../components/ui.jsx';
+-import {
+-  caseCatalog,
+-  dataset,
+-  engines,
+-  gate,
+-  initialRuns,
+-  issues,
+-  lineageDetails,
+-  runCaseResults,
+-  triggerLabels
+-} from '../data/mock.js';
++import { Badge, Card, Empty, Field, PageHead, StatusBadge } from '../components/ui.jsx';
++import { triggerLabel } from '../data/uiConfig.js';
+ 
+ const NODE_W = 150;
+ const NODE_H = 56;
+@@ -32,10 +22,12 @@ function implY(index, total) {
+   return 40 + index * 108;
+ }
+ 
+-function overallResult(caseId) {
++function overallResult(caseId, caseCatalog, runCaseResults) {
+   const entry = caseCatalog.find((item) => item.id === caseId);
+   const row = runCaseResults.find((item) => item.id === caseId);
++  if (!entry) return 'SKIPPED';
+   const statuses = entry.engines.map((engine) => row?.[engine]);
++  if (statuses.some((status) => status === 'ERROR')) return 'ERROR';
+   if (statuses.some((status) => status === 'FAIL')) return 'FAIL';
+   if (statuses.some((status) => status === 'WARN')) return 'WARN';
+   if (statuses.every((status) => status === 'PASS')) return 'PASS';
+@@ -87,19 +79,50 @@ function busPaths(source, targets) {
+   ];
+ }
+ 
+-export default function Lineage({ notify, onNavigate, onOpenRun }) {
++export default function Lineage(props) {
++  if (!props.caseCatalog.length || !props.initialRuns.length) {
++    return (
++      <div className="page">
++        <PageHead eyebrow="治理 · 覆盖与影响" title="覆盖" sub="先导入套件并创建运行。" />
++        <Card>
++          <Empty
++            icon="branch"
++            title="还没有可展示的契约"
++            sub="导入 suite.yaml 后，这里会按契约 → 实现 → 运行 → 差异 → 发现 → Gate 展开证据链。"
++          />
++        </Card>
++      </div>
++    );
++  }
++  return <LineageView {...props} />;
++}
++
++function LineageView({
++  caseCatalog,
++  dataset,
++  engines,
++  gate,
++  initialRuns,
++  issues,
++  lineageDetails,
++  runCaseResults,
++  notify,
++  onNavigate,
++  onOpenRun
++}) {
+   const [selectedCaseId, setSelectedCaseId] = useState('B05');
+   const [selectedNodeId, setSelectedNodeId] = useState('contract:B05');
+ 
+   const contract = caseCatalog.find((item) => item.id === selectedCaseId) ?? caseCatalog[0];
+   const result = runCaseResults.find((item) => item.id === selectedCaseId);
+-  const detail = lineageDetails[selectedCaseId] ?? { diff: null, findings: [], gate: 'PASS' };
++  const detail = lineageDetails[selectedCaseId] ?? { diff: null, findings: [] };
+   const latestRun = initialRuns[0];
+   const findings = detail.findings
+     .map((id) => issues.find((item) => item.id === id))
+     .filter(Boolean);
+-  const overall = overallResult(selectedCaseId);
+-  const caseGate = detail.gate ?? (overall === 'PASS' ? 'PASS' : 'WARN');
++  const overall = overallResult(selectedCaseId, caseCatalog, runCaseResults);
++  // Gate 是运行级结论，不能按单条契约猜；没有 Gate 时显示未评估。
++  const caseGate = gate?.status ?? 'PENDING';
+ 
+   const impls = useMemo(
+     () =>
+@@ -147,7 +170,7 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
+       h: 64,
+       accent: '#475569',
+       title: latestRun.id,
+-      sub: `${triggerLabels[latestRun.trigger] ?? latestRun.trigger} · ${latestRun.gate}`
++      sub: `${triggerLabel(latestRun.trigger)} · ${latestRun.gate}`
+     };
+     const diffNode = detail.diff
+       ? {
+@@ -191,12 +214,16 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
+       y: 168,
+       w: NODE_W,
+       h: 64,
+-      accent: caseGate === 'PASS' ? '#059669' : caseGate === 'WARN' ? '#d97706' : '#dc2626',
++      accent: caseGate === 'PASS' ? '#059669' : caseGate === 'WARN' ? '#d97706' : caseGate === 'BLOCK' ? '#dc2626' : '#475569',
+       title: `Gate ${caseGate}`,
+       sub:
+         caseGate === 'PASS'
+-          ? '本契约无阻塞'
+-          : `${findings.length} 个发现待关闭`
++          ? '全部证据通过'
++          : caseGate === 'WARN'
++            ? '通过，存在已接受豁免'
++            : caseGate === 'BLOCK'
++              ? `${findings.length} 个发现待关闭`
++              : '尚未评估'
+     };
+     return [contractNode, ...impls, runNode, diffNode, ...findingNodes, gateNode];
+   }, [caseGate, contract, detail.diff, findings, impls, latestRun, overall]);
+@@ -262,7 +289,9 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
+                 ? 'fixture 回放'
+                 : '实时连接'}
+             </Field>
+-            <Field label="读取表">{contract.tables.join('、')}</Field>
++            <Field label="读取表">
++              {contract.tables.length ? contract.tables.join('、') : '契约未声明'}
++            </Field>
+             <Field label="关联发现">{related ? related.id : '无'}</Field>
+           </div>
+           {related && (
+@@ -345,7 +374,7 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
+       return (
+         <Card
+           title={latestRun.id}
+-          sub={`${triggerLabels[latestRun.trigger] ?? latestRun.trigger} · ${latestRun.contractVersion}`}
++          sub={`${triggerLabel(latestRun.trigger)} · ${latestRun.contractVersion}`}
+           actions={<StatusBadge status={latestRun.gate} dot={false} />}
+         >
+           <div className="meta-grid">
+@@ -435,7 +464,11 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
+             <p>
+               {caseGate === 'PASS'
+                 ? '该契约的全部实现通过，未产生差异或发现。'
+-                : '该契约存在差异或发现，需关闭后重新验收；整体运行 Gate 仍由全部证据汇总。'}
++                : caseGate === 'WARN'
++                  ? '验收通过，但存在已接受的豁免项；豁免记录在问题台账里。'
++                  : caseGate === 'BLOCK'
++                    ? '运行 Gate 阻断：存在失败证据或未执行的实现，需修复后重新验收。'
++                    : '本轮尚未评估 Gate；运行结束后由 GateEvaluator 自动判定。'}
+             </p>
+           </div>
+           <div className="meta-grid">
+@@ -482,7 +515,8 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
+         actions={<StatusBadge status={overall} dot={false} />}
+       >
+         <p className="detail-text">
+-          覆盖 {contract.engines.length} 个引擎实现，读取 {contract.tables.join('、')}；当前关联{' '}
++          覆盖 {contract.engines.length} 个引擎实现，读取{' '}
++          {contract.tables.length ? contract.tables.join('、') : '契约未声明'}；当前关联{' '}
+           {findings.length} 个发现。
+         </p>
+ 
+@@ -779,7 +813,7 @@ export default function Lineage({ notify, onNavigate, onOpenRun }) {
+                       </td>
+                     ))}
+                     <td>
+-                      <StatusBadge status={overallResult(item.id)} dot={false} />
++                      <StatusBadge status={overallResult(item.id, caseCatalog, runCaseResults)} dot={false} />
+                     </td>
+                     <td>
+                       {caseFindings.length > 0 ? (
+diff --git a/frontend/src/pages/Overview.jsx b/frontend/src/pages/Overview.jsx
+index 17e49b0..0fd4753 100644
+--- a/frontend/src/pages/Overview.jsx
++++ b/frontend/src/pages/Overview.jsx
+@@ -2,6 +2,7 @@ import Icon from '../components/Icon.jsx';
+ import {
+   Badge,
+   Card,
++  Empty,
+   Kpi,
+   PageHead,
+   Progress,
+@@ -9,24 +10,50 @@ import {
+   TrendChart,
+   statusMeta
+ } from '../components/ui.jsx';
+-import {
+-  assertions,
++import { triggerLabel } from '../data/uiConfig.js';
++
++export default function Overview({
++  runs,
++  issues,
+   dataset,
+-  datasetStats,
+-  engines,
+   gate,
++  engines,
++  assertions,
+   trend,
+-  triggerLabels
+-} from '../data/mock.js';
++  datasetStats,
++  onOpenRun,
++  onNavigate
++}) {
++  if (!runs.length) {
++    return (
++      <div className="page">
++        <PageHead
++          eyebrow="工作台"
++          title="验收概览"
++          sub={`${dataset.label} · 契约 ${dataset.contractVersion}`}
++        />
++        <Card>
++          <Empty
++            icon="play"
++            title="还没有验收运行"
++            sub="导入套件后点击右上角“新建运行”创建第一次验收。"
++          />
++        </Card>
++      </div>
++    );
++  }
+ 
+-export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
+   const latest = runs[0];
+-  const passRate = ((latest.passed / latest.cases) * 100).toFixed(1);
++  const passRate = latest.cases ? ((latest.passed / latest.cases) * 100).toFixed(1) : '0.0';
+   const openIssues = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status));
+   const highIssues = openIssues.filter((item) => item.severity === 'HIGH');
+   const acceptedIssues = issues.filter((item) => item.status === 'ACCEPTED');
+   const conformance = assertions.filter((item) => item.layer === 'CONFORMANCE');
+   const conformanceFailed = conformance.filter((item) => item.result === 'FAIL').length;
++  const conformanceTotal = conformance.length || gate.conformance.total;
++  const conformancePassed = conformance.length
++    ? conformance.filter((item) => item.result === 'PASS').length
++    : gate.conformance.passed;
+ 
+   return (
+     <div className="page">
+@@ -73,7 +100,7 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
+         <Kpi
+           label="本次验收"
+           value={latest.status === 'RUNNING' ? '执行中' : `${latest.passed}/${latest.cases}`}
+-          sub={`${latest.id} · ${triggerLabels[latest.trigger] ?? latest.trigger}`}
++          sub={`${latest.id} · ${triggerLabel(latest.trigger)}`}
+           icon="play"
+           tone="indigo"
+         />
+@@ -86,7 +113,7 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
+         />
+         <Kpi
+           label="一致性证据"
+-          value={`${gate.conformance.passed}/${gate.conformance.total}`}
++          value={`${conformancePassed}/${conformanceTotal}`}
+           sub={`${conformanceFailed} 失败 · 契约 ${dataset.contractVersion}`}
+           icon="shield"
+           tone={conformanceFailed > 0 ? 'violet' : 'green'}
+@@ -118,7 +145,7 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
+           </div>
+         </Card>
+ 
+-        <Card title="引擎状态" sub="本次验收使用 3 个目标引擎">
++        <Card title="引擎状态" sub={`本次验收使用 ${engines.length} 个目标引擎`}>
+           <div className="engine-list">
+             {engines.map((engine) => (
+               <div className="engine-row" key={engine.id}>
+@@ -141,17 +168,19 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
+             </div>
+             <div>
+               <span>契约版本</span>
+-              <strong>v1.0</strong>
++              <strong>{dataset.contractVersion}</strong>
+             </div>
+           </div>
+-          <div className="dataset-stats">
+-            {datasetStats.map((item) => (
+-              <div key={item.label}>
+-                <strong>{item.value}</strong>
+-                <span>{item.label}</span>
+-              </div>
+-            ))}
+-          </div>
++          {datasetStats.length > 0 && (
++            <div className="dataset-stats">
++              {datasetStats.map((item) => (
++                <div key={item.label}>
++                  <strong>{item.value}</strong>
++                  <span>{item.label}</span>
++                </div>
++              ))}
++            </div>
++          )}
+         </Card>
+       </div>
+ 
+@@ -189,7 +218,7 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
+                       </div>
+                     </td>
+                     <td>
+-                      <div className="cell-main">{triggerLabels[run.trigger] ?? run.trigger}</div>
++                      <div className="cell-main">{triggerLabel(run.trigger)}</div>
+                       <span className="cell-sub">{run.suite.split(' / ')[1]}</span>
+                     </td>
+                     <td>
+@@ -197,7 +226,10 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
+                         <span>
+                           {run.passed}/{run.cases}
+                         </span>
+-                        <Progress value={(run.passed / run.cases) * 100} tone={run.failed ? 'amber' : 'green'} />
++                        <Progress
++                          value={run.cases ? (run.passed / run.cases) * 100 : 0}
++                          tone={run.failed ? 'amber' : 'green'}
++                        />
+                       </div>
+                     </td>
+                     <td className="mono">{run.duration}</td>
+@@ -224,6 +256,9 @@ export default function Overview({ runs, issues, onOpenRun, onNavigate }) {
+           bodyClass="flush"
+         >
+           <div className="issue-mini-list">
++            {openIssues.length === 0 && (
++              <div className="kanban-empty">当前没有未关闭的发现</div>
++            )}
+             {openIssues
+               .slice()
+               .sort((a, b) => (a.severity === 'HIGH' ? -1 : 1))
+diff --git a/frontend/src/pages/README.md b/frontend/src/pages/README.md
+index 985fdc2..2152aa2 100644
+--- a/frontend/src/pages/README.md
++++ b/frontend/src/pages/README.md
+@@ -1,21 +1,22 @@
+-# pages — 页面清单
++# pages · 页面清单
+ 
+-> 当前是 mock 原型：6 个页面全部使用 `src/data/mock.js`，只连接 `/actuator/health` 与 `/api` 做连通性展示。
++> 6 个页面全部调用真实 REST API，数据映射在 `src/data/adapters.js`，加载逻辑在 `src/data/usePlatform.js`。
+ > 代码 owner 统一为 **M1**；reviewer 只审数据形状与业务口径。
+ 
+-| 页面 | 路由（hash） | 代码 owner | 领域 reviewer | 依赖 API（计划） |
++| 页面 | 路由（hash） | 代码 owner | 领域 reviewer | 依赖 API |
+ |---|---|---|---|---|
+-| 概览 | `#overview` | M1 | — | `/api/runs?limit=8`、`/api/gates/latest` |
+-| 运行 | `#runs` | M1 | M3 | `/api/runs`、`/api/runs/{id}`、`/results` |
++| 概览 | `#overview` | M1 | M1 | `/api/runs`、`/api/issues`、`/api/gates/{runId}` |
++| 运行 | `#runs` | M1 | M3 | `/api/runs`、`/api/runs/{id}/results` |
+ | 差异 | `#diff` | M1 | M2 | `/api/runs/{id}/diff` |
+-| 证据 | `#evidence` | M1 | M1 | `/api/runs/{id}/results`、`/api/gates/{runId}` |
+-| 发现 | `#findings` | M1 | M1 | `/api/issues`、`PATCH /api/issues/{id}` |
+-| 覆盖 | `#lineage` | M1 | M4 | `/api/lineage/coverage`、`/api/lineage/{nodeId}/impact` |
++| 证据 | `#evidence` | M1 | M1 | `/api/runs/{id}/results`、`/assertions`、`/api/gates/{runId}` |
++| 发现 | `#findings` | M1 | M1 | `/api/issues`、`/api/issues/{id}/events`、`PATCH /api/issues/{id}` |
++| 覆盖 | `#lineage` | M1 | M4 | `/api/suites/{id}/cases`、`/runs`、`/results`、`/issues`、`/gates/{runId}` |
+ 
+ ## 约定
+ 
+ - 先做表格，再做可视化；不阻塞主流程。
+ - 所有页面必须能处理空数据、加载中、错误三种状态。
+ - 不在前端做比较或归一化，结果以后端为准。
++- 后端尚未提供的字段一律降级为 `—` 或空态，不在前端伪造数据。
+ - 文案口径：被测对象是 ETL 的查询实现，产出是验收证据；表只作为血缘背景，不做 7×24 数据质量监控。
+-- 逐页替换 `mock.js`，不要一次性删除；改字段必须同步 mock 并通知全员。
++- 改字段先改 `adapters.js`，并同步 `docs/contracts.md` §9.6。
+diff --git a/frontend/src/pages/Runs.jsx b/frontend/src/pages/Runs.jsx
+index 1a2cc86..0709fe1 100644
+--- a/frontend/src/pages/Runs.jsx
++++ b/frontend/src/pages/Runs.jsx
+@@ -10,24 +10,19 @@ import {
+   Segmented,
+   StatusBadge
+ } from '../components/ui.jsx';
+-import {
+-  caseCatalog,
+-  engines,
+-  runCaseResults,
+-  triggerLabels
+-} from '../data/mock.js';
++import { triggerLabel } from '../data/uiConfig.js';
+ 
+ const FILTERS = [
+   { value: 'ALL', label: '全部' },
+   { value: 'PASS', label: '通过' },
+-  { value: 'WARN', label: '告警' },
+-  { value: 'BLOCK', label: '阻断' },
+-  { value: 'RUNNING', label: '运行中' }
++  { value: 'FAIL', label: '失败' },
++  { value: 'RUNNING', label: '运行中' },
++  { value: 'PENDING', label: '待执行' }
+ ];
+ 
+-function engineStats() {
++function engineStats(engines, runRows) {
+   return engines.map((engine) => {
+-    const applicable = runCaseResults.filter((item) => item[engine.id]);
++    const applicable = runRows.filter((item) => item[engine.id]);
+     const failed = applicable.filter((item) => item[engine.id] !== 'PASS').length;
+     return { engine, total: applicable.length, failed };
+   });
+@@ -35,13 +30,12 @@ function engineStats() {
+ 
+ function Pipeline({ run }) {
+   const steps = [
+-    { label: '创建运行', detail: `test_run ${run.id.slice(-4)}`, time: '13:42:03' },
+-    { label: 'JMS 入队', detail: 'quality.run.queue', time: '13:42:03' },
+-    { label: 'PostgreSQL', detail: '11 条查询', time: '13:42:04' },
+-    { label: 'Hive / Spark', detail: '10 条查询', time: '13:42:05' },
+-    { label: 'Neo4j', detail: '12 条查询', time: '13:42:06' },
+-    { label: '归一化比较', detail: '131 行 / 3 引擎', time: '13:42:07' },
+-    { label: '证据与 Gate', detail: `${run.gate} · 100% 目标`, time: '13:42:08' }
++    { label: '创建运行', detail: `test_run ${run.id.slice(-4)}`, time: '—' },
++    { label: 'JMS 入队', detail: 'quality.run.queue', time: '—' },
++    { label: '查询执行', detail: `${run.cases} 条用例`, time: '—' },
++    { label: '归一化比较', detail: `${run.passed} 通过 / ${run.failed} 失败`, time: '—' },
++    { label: '问题台账', detail: '自动建单 / 关闭', time: '—' },
++    { label: '证据与 Gate', detail: `${run.gate} · 100% 目标`, time: '—' }
+   ];
+ 
+   return (
+@@ -72,22 +66,25 @@ function Pipeline({ run }) {
+   );
+ }
+ 
+-export function RunDrawer({ run, onClose, notify, onNavigate }) {
+-  const stats = useMemo(engineStats, []);
++export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, onNavigate }) {
++  const stats = useMemo(() => engineStats(engines, rows), [engines, rows]);
+ 
+   if (!run) return null;
+-  const cases = runCaseResults.slice(0, Math.min(run.cases, runCaseResults.length));
+ 
+   return (
+     <Drawer
+       open={Boolean(run)}
+       title={run.id}
+-      sub={`${run.suite} · ${triggerLabels[run.trigger] ?? run.trigger}`}
++      sub={`${run.suite} · ${triggerLabel(run.trigger)}`}
+       onClose={onClose}
+       width={620}
+       footer={
+         <>
+-          <button type="button" className="btn" onClick={() => notify('证据包导出任务已创建（演示）', 'info')}>
++          <button
++            type="button"
++            className="btn"
++            onClick={() => notify('证据包导出尚未实现，等待 M3 编排接入', 'info')}
++          >
+             <Icon name="download" size={16} />
+             导出证据包
+           </button>
+@@ -116,11 +113,12 @@ export function RunDrawer({ run, onClose, notify, onNavigate }) {
+       <div className="meta-grid">
+         <Field label="契约版本">{run.contractVersion}</Field>
+         <Field label="被测构建">{run.sutBuild}</Field>
+-        <Field label="触发方式">{triggerLabels[run.trigger] ?? run.trigger}</Field>
++        <Field label="触发方式">{triggerLabel(run.trigger)}</Field>
+         <Field label="开始时间">{run.startedAt}</Field>
+         <Field label="耗时">{run.duration}</Field>
+         <Field label="用例">
+           {run.passed} 通过 / {run.failed} 失败
++          {run.error ? ` / ${run.error} 错误` : ''}
+         </Field>
+       </div>
+ 
+@@ -140,55 +138,80 @@ export function RunDrawer({ run, onClose, notify, onNavigate }) {
+               {total - failed}
+               <span>/{total}</span>
+             </div>
+-            <Progress value={((total - failed) / total) * 100} tone={failed ? 'amber' : 'green'} />
+-            <span className="muted">{failed ? `${failed} 条失败` : '全部通过'}</span>
++            <Progress
++              value={total ? ((total - failed) / total) * 100 : 0}
++              tone={failed ? 'amber' : 'green'}
++            />
++            <span className="muted">
++              {total === 0 ? '本轮未执行' : failed ? `${failed} 条失败` : '全部通过'}
++            </span>
+           </div>
+         ))}
+       </div>
+ 
+       <h3 className="section-label">用例明细</h3>
+-      <div className="table-wrap">
+-        <table className="table table-compact">
+-          <thead>
+-            <tr>
+-              <th>用例</th>
+-              <th>PostgreSQL</th>
+-              <th>Hive</th>
+-              <th>Neo4j</th>
+-              <th>行数</th>
+-              <th>耗时</th>
+-            </tr>
+-          </thead>
+-          <tbody>
+-            {cases.map((item) => (
+-              <tr key={item.id}>
+-                <td>
+-                  <div className="case-id">
+-                    <span className="mono">{item.id}</span>
+-                    <span>{caseCatalog.find((entry) => entry.id === item.id)?.title}</span>
+-                  </div>
+-                </td>
+-                {['postgres', 'hive', 'neo4j'].map((engine) => (
+-                  <td key={engine}>
+-                    {item[engine] ? (
+-                      <StatusBadge status={item[engine]} dot={false} />
+-                    ) : (
+-                      <span className="muted">—</span>
+-                    )}
+-                  </td>
+-                ))}
+-                <td className="mono">{item.rows}</td>
+-                <td className="mono muted">{item.ms} ms</td>
++      {rows.length === 0 ? (
++        <Empty
++          icon="columns"
++          title="还没有结果"
++          sub="编排器执行完成后，这里会出现每个用例在每个引擎上的结果。"
++        />
++      ) : (
++        <div className="table-wrap">
++          <table className="table table-compact">
++            <thead>
++              <tr>
++                <th>用例</th>
++                <th>PostgreSQL</th>
++                <th>Hive</th>
++                <th>Neo4j</th>
++                <th>行数</th>
++                <th>耗时</th>
+               </tr>
+-            ))}
+-          </tbody>
+-        </table>
+-      </div>
++            </thead>
++            <tbody>
++              {rows.map((item) => (
++                <tr key={item.id}>
++                  <td>
++                    <div className="case-id">
++                      <span className="mono">{item.id}</span>
++                      <span>{caseCatalog.find((entry) => entry.id === item.id)?.title}</span>
++                    </div>
++                  </td>
++                  {['postgres', 'hive', 'neo4j'].map((engine) => (
++                    <td key={engine}>
++                      {item[engine] ? (
++                        <StatusBadge status={item[engine]} dot={false} />
++                      ) : (
++                        <span className="muted">—</span>
++                      )}
++                    </td>
++                  ))}
++                  <td className="mono">{item.rows}</td>
++                  <td className="mono muted">{item.ms} ms</td>
++                </tr>
++              ))}
++            </tbody>
++          </table>
++        </div>
++      )}
+     </Drawer>
+   );
+ }
+ 
+-export default function Runs({ runs, selectedRunId, onSelectRun, onCloseRun, notify, onNavigate }) {
++export default function Runs({
++  runs,
++  caseCatalog,
++  engines,
++  runRows,
++  selectedRun,
++  drawerOpen,
++  onSelectRun,
++  onCloseRun,
++  onRefresh,
++  notify,
++  onNavigate
++}) {
+   const [filter, setFilter] = useState('ALL');
+   const [query, setQuery] = useState('');
+ 
+@@ -198,7 +221,8 @@ export default function Runs({ runs, selectedRunId, onSelectRun, onCloseRun, not
+     return matchStatus && text.includes(query.toLowerCase());
+   });
+ 
+-  const selected = runs.find((run) => run.id === selectedRunId) ?? null;
++  const selected = drawerOpen ? selectedRun : null;
++  const selectedRows = selected ? runRows : [];
+ 
+   return (
+     <div className="page">
+@@ -207,7 +231,7 @@ export default function Runs({ runs, selectedRunId, onSelectRun, onCloseRun, not
+         title="验收运行"
+         sub="每次运行绑定契约版本与被测构建；异步执行后产出差异、证据与 Gate 结论。"
+         actions={
+-          <button type="button" className="btn" onClick={() => notify('运行列表已刷新（演示）', 'info')}>
++          <button type="button" className="btn" onClick={onRefresh}>
+             <Icon name="refresh" size={16} />
+             刷新
+           </button>
+@@ -229,7 +253,13 @@ export default function Runs({ runs, selectedRunId, onSelectRun, onCloseRun, not
+       </div>
+ 
+       <Card bodyClass="flush">
+-        {filtered.length === 0 ? (
++        {runs.length === 0 ? (
++          <Empty
++            icon="play"
++            title="还没有验收运行"
++            sub="点击右上角“新建运行”创建第一次验收。"
++          />
++        ) : filtered.length === 0 ? (
+           <Empty icon="search" title="没有匹配的运行" sub="调整筛选条件或搜索关键字。" />
+         ) : (
+           <div className="table-wrap">
+@@ -249,16 +279,22 @@ export default function Runs({ runs, selectedRunId, onSelectRun, onCloseRun, not
+               </thead>
+               <tbody>
+                 {filtered.map((run) => (
+-                  <tr key={run.id} className="clickable" onClick={() => onSelectRun(run.id)}>
++                  <tr
++                    key={run.id}
++                    className="clickable"
++                    onClick={() => onSelectRun(run.runId)}
++                  >
+                     <td>
+                       <div className="cell-main">
+                         <StatusBadge status={run.status} />
+                         <span className="mono">{run.id}</span>
+                       </div>
+-                      <span className="cell-sub mono">{run.suite.split(' / ')[1]}</span>
++                      <span className="cell-sub mono">
++                        {run.suite.split(' / ')[1] ?? run.suiteName}
++                      </span>
+                     </td>
+                     <td>
+-                      <div className="cell-main">{triggerLabels[run.trigger] ?? run.trigger}</div>
++                      <div className="cell-main">{triggerLabel(run.trigger)}</div>
+                       <span className="cell-sub mono">{run.contractVersion}</span>
+                     </td>
+                     <td>
+@@ -271,8 +307,14 @@ export default function Runs({ runs, selectedRunId, onSelectRun, onCloseRun, not
+                           <span
+                             key={engine.id}
+                             className={`engine-dot ${run.engines.includes(engine.id) ? '' : 'off'}`}
+-                            style={{ background: run.engines.includes(engine.id) ? engine.color : undefined }}
+-                            title={`${engine.name}${run.engines.includes(engine.id) ? '' : '（未使用）'}`}
++                            style={{
++                              background: run.engines.includes(engine.id)
++                                ? engine.color
++                                : undefined
++                            }}
++                            title={`${engine.name}${
++                              run.engines.includes(engine.id) ? '' : '（未使用）'
++                            }`}
+                           />
+                         ))}
+                       </div>
+@@ -282,7 +324,10 @@ export default function Runs({ runs, selectedRunId, onSelectRun, onCloseRun, not
+                         <span>
+                           {run.passed}/{run.cases}
+                         </span>
+-                        <Progress value={(run.passed / run.cases) * 100} tone={run.failed ? 'amber' : 'green'} />
++                        <Progress
++                          value={run.cases ? (run.passed / run.cases) * 100 : 0}
++                          tone={run.failed ? 'amber' : 'green'}
++                        />
+                       </div>
+                     </td>
+                     <td className="mono">{run.duration}</td>
+@@ -301,7 +346,15 @@ export default function Runs({ runs, selectedRunId, onSelectRun, onCloseRun, not
+         )}
+       </Card>
+ 
+-      <RunDrawer run={selected} onClose={onCloseRun} notify={notify} onNavigate={onNavigate} />
++      <RunDrawer
++        run={selected}
++        rows={selectedRows}
++        caseCatalog={caseCatalog}
++        engines={engines}
++        onClose={onCloseRun}
++        notify={notify}
++        onNavigate={onNavigate}
++      />
+     </div>
+   );
+ }
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index 77837aa..b612d5f 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -2482,7 +2482,8 @@ code {
+   gap: 12px;
+ }
+ 
+-.form-field select {
++.form-field select,
++.form-field input {
+   height: 34px;
+   padding: 0 10px;
+   border: 1px solid var(--border);
+@@ -2492,11 +2493,22 @@ code {
+   outline: none;
+ }
+ 
+-.form-field select:focus {
++.form-field select:focus,
++.form-field input:focus {
+   border-color: #a5b4fc;
+   box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
+ }
+ 
++.select-inline {
++  height: 34px;
++  padding: 0 10px;
++  border: 1px solid var(--border);
++  border-radius: 8px;
++  background: #ffffff;
++  font-size: 12px;
++  outline: none;
++}
++
+ .engine-picker {
+   display: grid;
+   grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -1,0 +1,1491 @@
+commit ce1f148e340dcb16a1ba4d6d193d3fd287d43084
+Author:     DataTrust <datatrust@example.com>
+AuthorDate: Fri Dec 11 16:19:50 2026 +0800
+Commit:     DataTrust <datatrust@example.com>
+CommitDate: Fri Dec 11 16:19:50 2026 +0800
+
+    feat(gate): evaluate acceptance gate and sync the issue ledger
+    
+    GateEvaluator implements the 100% rule: any unwaived FAIL/ERROR, missing implementation evidence, SYNTHETIC evidence or a failed CRITICAL assertion blocks; ACCEPTED exemptions and RECORDED evidence only downgrade to WARN. Coverage is counted per case-engine implementation (33), not per case (17), so a missing engine cannot look covered.
+    
+    IssueReconciler turns failed results into deduplicated issues, closes OPEN/FIXING issues when the case passes, reopens CLOSED issues on regression and leaves ACCEPTED exemptions alone, writing an issue_event for every change. AcceptanceService.onRunFinished is the single entry point M3 calls; POST /api/gates/evaluate uses it too.
+---
+ .../example/datatrust/gate/AcceptanceService.java  |  30 +++
+ .../com/example/datatrust/gate/GateDecision.java   |  22 ++
+ .../com/example/datatrust/gate/GateEvaluator.java  | 149 ++++++++++++
+ .../java/com/example/datatrust/gate/GateInput.java |  46 ++++
+ .../com/example/datatrust/gate/GateOutcome.java    |  14 ++
+ .../com/example/datatrust/gate/GatePolicy.java     |  31 +++
+ .../com/example/datatrust/gate/GateReason.java     |  28 +++
+ .../com/example/datatrust/gate/GateService.java    | 250 +++++++++++++++++++++
+ .../example/datatrust/issue/IssueReconciler.java   | 216 ++++++++++++++++++
+ .../com/example/datatrust/web/GateController.java  |  50 +++++
+ .../datatrust/web/dto/EvaluateGateRequest.java     |   7 +
+ .../com/example/datatrust/web/dto/GateView.java    |  32 +++
+ .../example/datatrust/gate/GateEvaluatorTest.java  | 134 +++++++++++
+ .../datatrust/issue/IssueReconcilerTest.java       | 209 +++++++++++++++++
+ .../example/datatrust/web/SuiteAndRunApiTest.java  |  51 +++++
+ docs/ai4se/m1.md                                   |  27 +++
+ docs/contracts.md                                  |   7 +-
+ docs/runbook.md                                    |  10 +-
+ 18 files changed, 1309 insertions(+), 4 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/gate/AcceptanceService.java b/backend/src/main/java/com/example/datatrust/gate/AcceptanceService.java
+new file mode 100644
+index 0000000..b8db527
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/gate/AcceptanceService.java
+@@ -0,0 +1,30 @@
++package com.example.datatrust.gate;
++
++import com.example.datatrust.issue.IssueReconciler;
++import com.example.datatrust.web.dto.GateView;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * 运行收尾的唯一入口：先同步问题台账，再判定 Gate。
++ *
++ * <p>M3 在编排结束时调用 {@link #onRunFinished(long)} 即可，不需要知道 Gate 与问题台账的内部结构。
++ * 顺序固定为“先建单、再判定”，这样 Gate 才能看到本次失败产生的 {@code OPEN} 问题。
++ */
++@Service
++public class AcceptanceService {
++
++    private final IssueReconciler issues;
++    private final GateService gates;
++
++    public AcceptanceService(IssueReconciler issues, GateService gates) {
++        this.issues = issues;
++        this.gates = gates;
++    }
++
++    @Transactional
++    public GateView onRunFinished(long runId) {
++        issues.reconcile(runId);
++        return gates.evaluate(runId);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GateDecision.java b/backend/src/main/java/com/example/datatrust/gate/GateDecision.java
+new file mode 100644
+index 0000000..cc57c21
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/gate/GateDecision.java
+@@ -0,0 +1,22 @@
++package com.example.datatrust.gate;
++
++/**
++ * Gate 结论。与 {@code gate_result.decision} 取值一致。
++ *
++ * <p>100% 验收口径：只有“全部用例通过且没有未豁免失败”才是 {@code PASS}。
++ */
++public enum GateDecision {
++    PASS("通过"),
++    WARN("有条件通过"),
++    BLOCK("阻断");
++
++    private final String label;
++
++    GateDecision(String label) {
++        this.label = label;
++    }
++
++    public String label() {
++        return label;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GateEvaluator.java b/backend/src/main/java/com/example/datatrust/gate/GateEvaluator.java
+new file mode 100644
+index 0000000..159cf07
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/gate/GateEvaluator.java
+@@ -0,0 +1,149 @@
++package com.example.datatrust.gate;
++
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import org.springframework.stereotype.Component;
++
++/**
++ * 纯判定逻辑：输入一次运行的全部证据，输出 PASS / WARN / BLOCK。
++ *
++ * <p>口径（{@code docs/contracts.md} §6）：
++ * <ul>
++ *   <li>任一用例 {@code FAIL} / {@code ERROR} 且未被 {@code ACCEPTED} 豁免 → {@code BLOCK}</li>
++ *   <li>任一 {@code CRITICAL} 断言失败 → {@code BLOCK}</li>
++ *   <li>用例没有全部执行 → {@code BLOCK}（没有证据不等于通过）</li>
++ *   <li>{@code SYNTHETIC} 证据 → {@code BLOCK}（不能作为验收依据）</li>
++ *   <li>只有已接受豁免、或证据来自 {@code RECORDED} → {@code WARN}</li>
++ *   <li>其余 → {@code PASS}</li>
++ * </ul>
++ */
++@Component
++public class GateEvaluator {
++
++    public GateOutcome evaluate(GateInput input) {
++        List<GateReason> reasons = new ArrayList<>();
++        boolean blocked = false;
++        boolean warned = false;
++
++        // 1. 证据来源：SYNTHETIC 一律阻断，RECORDED 只降级为 WARN
++        Set<String> syntheticEngines = new LinkedHashSet<>();
++        Set<String> recordedEngines = new LinkedHashSet<>();
++        for (GateInput.CaseResult result : input.results()) {
++            if ("SYNTHETIC".equals(result.evidenceSource())) {
++                syntheticEngines.add(result.engine());
++            } else if ("RECORDED".equals(result.evidenceSource())) {
++                recordedEngines.add(result.engine());
++            }
++        }
++        for (String engine : syntheticEngines) {
++            blocked = true;
++            reasons.add(GateReason.blocker("EVIDENCE_SYNTHETIC",
++                    "引擎 " + engine + " 使用了 SYNTHETIC 证据，不能作为验收依据",
++                    Map.of("engine", engine)));
++        }
++        for (String engine : recordedEngines) {
++            if (syntheticEngines.contains(engine)) {
++                continue;
++            }
++            warned = true;
++            reasons.add(GateReason.warning("EVIDENCE_RECORDED",
++                    "引擎 " + engine + " 的证据来自回放（RECORDED），非现场执行",
++                    Map.of("engine", engine)));
++        }
++
++        // 2. 用例结果：未豁免的失败一律阻断
++        for (GateInput.CaseResult result : input.results()) {
++            if (!isFailure(result.status())) {
++                continue;
++            }
++            String key = result.caseId() + "|" + result.engine();
++            Map<String, Object> details = new LinkedHashMap<>();
++            details.put("caseId", result.caseId());
++            details.put("engine", result.engine());
++            details.put("resultId", result.resultId());
++
++            if (input.acceptedCaseEngines().contains(key)) {
++                warned = true;
++                reasons.add(GateReason.warning("ACCEPTED_EXEMPTION",
++                        result.caseId() + " on " + result.engine() + " 未通过，已被 ACCEPTED 豁免",
++                        details));
++            } else if ("ERROR".equals(result.status())) {
++                blocked = true;
++                reasons.add(GateReason.blocker("CASE_ERROR",
++                        result.caseId() + " on " + result.engine() + " 执行失败，没有可比较的结果",
++                        details));
++            } else {
++                blocked = true;
++                reasons.add(GateReason.blocker("CASE_FAILED",
++                        result.caseId() + " on " + result.engine() + " 结果与 golden 不一致",
++                        details));
++            }
++        }
++
++        // 3. 覆盖率：没有结果的实现视为未验证
++        Set<String> executedUnits = new LinkedHashSet<>();
++        input.results().forEach(result -> executedUnits.add(result.caseId() + "|" + result.engine()));
++        if (input.expectedUnits() <= 0) {
++            blocked = true;
++            reasons.add(GateReason.blocker("NO_EVIDENCE", "套件没有用例，无法评估", Map.of()));
++        } else if (executedUnits.size() < input.expectedUnits()) {
++            blocked = true;
++            Map<String, Object> details = new LinkedHashMap<>();
++            details.put("executed", executedUnits.size());
++            details.put("expected", input.expectedUnits());
++            reasons.add(GateReason.blocker("CASE_NOT_EXECUTED",
++                    "还有 " + (input.expectedUnits() - executedUnits.size()) + " 项实现没有执行结果",
++                    details));
++        }
++
++        // 4. 断言层：CRITICAL 失败阻断，其余降级为 WARN
++        for (GateInput.AssertionView assertion : input.assertions()) {
++            if (!"FAIL".equals(assertion.status())) {
++                continue;
++            }
++            Map<String, Object> details = new LinkedHashMap<>();
++            details.put("ruleId", assertion.ruleId());
++            details.put("ruleType", assertion.ruleType());
++            details.put("target", assertion.target());
++
++            if ("CRITICAL".equals(assertion.severity())) {
++                blocked = true;
++                reasons.add(GateReason.blocker("ASSERTION_CRITICAL_FAILED",
++                        "关键断言 " + assertion.ruleId() + " 未通过（" + assertion.target() + "）",
++                        details));
++            } else {
++                warned = true;
++                reasons.add(GateReason.warning("ASSERTION_FAILED",
++                        "断言 " + assertion.ruleId() + " 未通过（" + assertion.target() + "）",
++                        details));
++            }
++        }
++
++        GateDecision decision = blocked
++                ? GateDecision.BLOCK
++                : warned ? GateDecision.WARN : GateDecision.PASS;
++        return new GateOutcome(decision, score(input), decision.label(), List.copyOf(reasons));
++    }
++
++    /**
++     * 展示用质量分：通过的结果与断言占全部证据的比例。
++     * 不参与判定，因此可能出现“分数不低但 BLOCK”的情况。
++     */
++    int score(GateInput input) {
++        int units = input.results().size() + input.assertions().size();
++        if (units == 0) {
++            return 0;
++        }
++        long passed = input.results().stream().filter(r -> "PASS".equals(r.status())).count()
++                + input.assertions().stream().filter(a -> "PASS".equals(a.status())).count();
++        return (int) Math.round(100.0 * passed / units);
++    }
++
++    private static boolean isFailure(String status) {
++        return "FAIL".equals(status) || "ERROR".equals(status);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GateInput.java b/backend/src/main/java/com/example/datatrust/gate/GateInput.java
+new file mode 100644
+index 0000000..4729057
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/gate/GateInput.java
+@@ -0,0 +1,46 @@
++package com.example.datatrust.gate;
++
++import java.util.List;
++import java.util.Set;
++
++/**
++ * Gate 的输入。刻意与数据库解耦，方便对判定逻辑做纯单元测试。
++ *
++ * @param expectedUnits        本次运行应产生的证据条数（一个用例 × 一个引擎 = 一条）
++ * @param acceptedCaseEngines  已被 {@code ACCEPTED} 豁免的 {@code caseId|engine}
++ */
++public record GateInput(
++        long runId,
++        String contractVersion,
++        int expectedUnits,
++        List<CaseResult> results,
++        List<AssertionView> assertions,
++        Set<String> acceptedCaseEngines
++) {
++
++    /**
++     * 一条用例在一个引擎上的结果。
++     *
++     * @param status         PASS / FAIL / ERROR / SKIPPED / PENDING / RUNNING
++     * @param evidenceSource LIVE / RECORDED / SYNTHETIC
++     */
++    public record CaseResult(
++            Long resultId,
++            String caseId,
++            String engine,
++            String status,
++            String severity,
++            String evidenceSource
++    ) {
++    }
++
++    /** 一条断言结果。断言层只关心是否 FAIL、以及严重级别。 */
++    public record AssertionView(
++            String ruleId,
++            String ruleType,
++            String target,
++            String severity,
++            String status
++    ) {
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GateOutcome.java b/backend/src/main/java/com/example/datatrust/gate/GateOutcome.java
+new file mode 100644
+index 0000000..282189d
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/gate/GateOutcome.java
+@@ -0,0 +1,14 @@
++package com.example.datatrust.gate;
++
++import java.util.List;
++
++/**
++ * Gate 判定结果。{@code score} 与 {@code label} 只用于展示，不参与判定。
++ */
++public record GateOutcome(
++        GateDecision decision,
++        int score,
++        String label,
++        List<GateReason> reasons
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GatePolicy.java b/backend/src/main/java/com/example/datatrust/gate/GatePolicy.java
+new file mode 100644
+index 0000000..f9b0ecd
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/gate/GatePolicy.java
+@@ -0,0 +1,31 @@
++package com.example.datatrust.gate;
++
++import java.util.List;
++
++/**
++ * Gate 策略，对应 {@code docs/contracts.md} §6 的 {@code gate.yaml}。
++ *
++ * <p>当前使用默认值；pack 里的 {@code gate.yaml} 由后续版本加载覆盖。
++ * 判定只使用前四个开关与 {@code warnOnFixtureOnly}，性能回归暂不参与（没有观测数据）。
++ */
++public record GatePolicy(
++        boolean blockOnCaseFailure,
++        boolean blockOnCriticalAssertion,
++        boolean blockOnCoreQueryFailure,
++        boolean warnOnAcceptedOnly,
++        boolean warnOnFixtureOnly,
++        double warnPerformanceRegression,
++        List<String> ignoreSeverity
++) {
++
++    public static GatePolicy defaults() {
++        return new GatePolicy(
++                true,
++                true,
++                true,
++                true,
++                true,
++                0.20,
++                List.of("LOW"));
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GateReason.java b/backend/src/main/java/com/example/datatrust/gate/GateReason.java
+new file mode 100644
+index 0000000..7a03523
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/gate/GateReason.java
+@@ -0,0 +1,28 @@
++package com.example.datatrust.gate;
++
++import java.util.Map;
++
++/**
++ * 一条判定理由。写入 {@code gate_result.reasons}，供报告与 UI 直接展示。
++ *
++ * @param code     稳定标识，例如 {@code CASE_FAILED}，前端按它决定图标
++ * @param severity {@code BLOCKER} 或 {@code WARNING}
++ */
++public record GateReason(
++        String code,
++        String severity,
++        String message,
++        Map<String, Object> details
++) {
++
++    public static final String BLOCKER = "BLOCKER";
++    public static final String WARNING = "WARNING";
++
++    public static GateReason blocker(String code, String message, Map<String, Object> details) {
++        return new GateReason(code, BLOCKER, message, details);
++    }
++
++    public static GateReason warning(String code, String message, Map<String, Object> details) {
++        return new GateReason(code, WARNING, message, details);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GateService.java b/backend/src/main/java/com/example/datatrust/gate/GateService.java
+new file mode 100644
+index 0000000..d516f36
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/gate/GateService.java
+@@ -0,0 +1,250 @@
++package com.example.datatrust.gate;
++
++import com.example.datatrust.assertion.AssertionResult;
++import com.example.datatrust.assertion.AssertionResultRepository;
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.issue.Issue;
++import com.example.datatrust.issue.IssueRepository;
++import com.example.datatrust.issue.IssueStatus;
++import com.example.datatrust.suite.QueryCase;
++import com.example.datatrust.suite.QueryCaseRepository;
++import com.example.datatrust.suite.TestResult;
++import com.example.datatrust.suite.TestResultRepository;
++import com.example.datatrust.suite.TestRun;
++import com.example.datatrust.suite.TestRunRepository;
++import com.example.datatrust.web.ApiException;
++import com.example.datatrust.web.ErrorCode;
++import com.example.datatrust.web.dto.GateView;
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.core.type.TypeReference;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.time.Instant;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Optional;
++import java.util.Set;
++import java.util.stream.Collectors;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * 把数据库里的运行证据装配成 {@link GateInput}，交给 {@link GateEvaluator} 判定，并落库。
++ *
++ * <p>一次运行只保留一行结论：重复评估会更新同一行，{@code decidedAt} 取最近一次判定时间。
++ */
++@Service
++public class GateService {
++
++    private final TestRunRepository runs;
++    private final QueryCaseRepository cases;
++    private final TestResultRepository results;
++    private final AssertionResultRepository assertions;
++    private final EngineProfileRepository engines;
++    private final IssueRepository issues;
++    private final GateResultRepository gates;
++    private final GateEvaluator evaluator;
++    private final ObjectMapper json;
++
++    public GateService(
++            TestRunRepository runs,
++            QueryCaseRepository cases,
++            TestResultRepository results,
++            AssertionResultRepository assertions,
++            EngineProfileRepository engines,
++            IssueRepository issues,
++            GateResultRepository gates,
++            GateEvaluator evaluator,
++            ObjectMapper json) {
++        this.runs = runs;
++        this.cases = cases;
++        this.results = results;
++        this.assertions = assertions;
++        this.engines = engines;
++        this.issues = issues;
++        this.gates = gates;
++        this.evaluator = evaluator;
++        this.json = json;
++    }
++
++    @Transactional
++    public GateView evaluate(long runId) {
++        TestRun run = requireRun(runId);
++        GateOutcome outcome = evaluator.evaluate(input(run));
++
++        GateResult entity = gates.findTopByRunIdOrderByCreatedAtDesc(runId).orElseGet(GateResult::new);
++        entity.setRunId(runId);
++        entity.setDecision(outcome.decision().name());
++        entity.setScore(outcome.score());
++        entity.setLabel(outcome.label());
++        entity.setPolicy(writeJson(policyMap()));
++        entity.setReasons(writeJson(outcome.reasons()));
++        entity.setCreatedAt(Instant.now());
++        gates.save(entity);
++
++        return view(run, outcome.decision().name(), outcome.score(), outcome.label(),
++                entity.getCreatedAt(), outcome.reasons());
++    }
++
++    @Transactional(readOnly = true)
++    public Optional<GateView> latest(long runId) {
++        TestRun run = requireRun(runId);
++        return gates.findTopByRunIdOrderByCreatedAtDesc(runId).map(stored ->
++                view(run, stored.getDecision(), stored.getScore(), stored.getLabel(),
++                        stored.getCreatedAt(), readReasons(stored.getReasons())));
++    }
++
++    // ------------------------------------------------------------------
++    // 证据装配
++    // ------------------------------------------------------------------
++
++    private GateInput input(TestRun run) {
++        Map<Long, QueryCase> caseById = cases.findBySuiteIdOrderByQueryIdAsc(run.getSuiteId()).stream()
++                .collect(Collectors.toMap(QueryCase::getId, c -> c, (a, b) -> a));
++        Map<Long, String> engineById = engines.findAll().stream()
++                .collect(Collectors.toMap(EngineProfile::getId, EngineProfile::getName, (a, b) -> a));
++
++        List<GateInput.CaseResult> caseResults = results.findByRunIdOrderByIdAsc(run.getId()).stream()
++                .map(row -> {
++                    QueryCase queryCase = caseById.get(row.getQueryCaseId());
++                    String caseId = queryCase == null ? "?" : queryCase.getQueryId();
++                    String severity = queryCase == null ? "HIGH" : queryCase.getSeverity();
++                    return new GateInput.CaseResult(
++                            row.getId(),
++                            caseId,
++                            engineById.getOrDefault(row.getEngineProfileId(), "?"),
++                            row.getStatus(),
++                            severity,
++                            row.getEvidenceSource());
++                })
++                .toList();
++
++        List<GateInput.AssertionView> assertionViews = assertions.findByRunId(run.getId()).stream()
++                .map(assertion -> new GateInput.AssertionView(
++                        assertion.getRuleId(),
++                        assertion.getRuleType(),
++                        assertion.getTarget(),
++                        assertion.getSeverity(),
++                        assertion.getStatus()))
++                .toList();
++
++        Set<String> accepted = issues.findAllByOrderByUpdatedAtDesc().stream()
++                .filter(issue -> IssueStatus.ACCEPTED.name().equals(issue.getStatus()))
++                .filter(issue -> issue.getContractVersion() == null
++                        || issue.getContractVersion().equals(run.getContractVersion()))
++                .map(issue -> issue.getCaseId() + "|" + issue.getEngine())
++                .collect(Collectors.toCollection(LinkedHashSet::new));
++
++        int expectedUnits = 0;
++        for (QueryCase queryCase : caseById.values()) {
++            expectedUnits += implementationCount(queryCase);
++        }
++        return new GateInput(run.getId(), run.getContractVersion(), expectedUnits,
++                caseResults, assertionViews, accepted);
++    }
++
++    private GateView view(
++            TestRun run,
++            String decision,
++            int score,
++            String label,
++            Instant decidedAt,
++            List<GateReason> reasons) {
++        Map<String, Integer> counts = new LinkedHashMap<>();
++        counts.put(GateReason.BLOCKER, 0);
++        counts.put(GateReason.WARNING, 0);
++        reasons.forEach(reason -> counts.merge(reason.severity(), 1, Integer::sum));
++
++        int conformanceTotal = 0;
++        int conformancePassed = 0;
++        int reliabilityTotal = 0;
++        int reliabilityPassed = 0;
++        for (TestResult row : results.findByRunIdOrderByIdAsc(run.getId())) {
++            if ("RELIABILITY".equals(row.getLayer())) {
++                reliabilityTotal++;
++                if ("PASS".equals(row.getStatus())) {
++                    reliabilityPassed++;
++                }
++            } else {
++                conformanceTotal++;
++                if ("PASS".equals(row.getStatus())) {
++                    conformancePassed++;
++                }
++            }
++        }
++        List<AssertionResult> assertionRows = assertions.findByRunId(run.getId());
++        reliabilityTotal += assertionRows.size();
++        reliabilityPassed += (int) assertionRows.stream()
++                .filter(a -> "PASS".equals(a.getStatus()))
++                .count();
++
++        return new GateView(
++                run.getId(),
++                decision,
++                score,
++                label,
++                decidedAt,
++                reasons,
++                policyMap(),
++                counts,
++                new GateView.LayerScore(conformancePassed, conformanceTotal),
++                new GateView.LayerScore(reliabilityPassed, reliabilityTotal));
++    }
++
++    private TestRun requireRun(long runId) {
++        return runs.findById(runId).orElseThrow(() ->
++                new ApiException(ErrorCode.NOT_FOUND, "运行不存在：" + runId, Map.of("runId", runId)));
++    }
++
++    /**
++     * 一个用例应产生的证据条数 = 实现项数。B03/B04 只有 Hive，其余通常三库各一份。
++     * 解析失败时按 1 计，宁可少算也不把缺失的实现当成已覆盖。
++     */
++    private int implementationCount(QueryCase queryCase) {
++        try {
++            JsonNode definition = json.readTree(queryCase.getDefinition());
++            JsonNode implementations = definition.path("implementations");
++            return implementations.isArray() && !implementations.isEmpty()
++                    ? implementations.size()
++                    : 1;
++        } catch (JsonProcessingException ex) {
++            return 1;
++        }
++    }
++
++    private static Map<String, Object> policyMap() {
++        GatePolicy policy = GatePolicy.defaults();
++        Map<String, Object> map = new LinkedHashMap<>();
++        map.put("blockOnCaseFailure", policy.blockOnCaseFailure());
++        map.put("blockOnCriticalAssertion", policy.blockOnCriticalAssertion());
++        map.put("blockOnCoreQueryFailure", policy.blockOnCoreQueryFailure());
++        map.put("warnOnAcceptedOnly", policy.warnOnAcceptedOnly());
++        map.put("warnOnFixtureOnly", policy.warnOnFixtureOnly());
++        map.put("warnPerformanceRegression", policy.warnPerformanceRegression());
++        map.put("ignoreSeverity", policy.ignoreSeverity());
++        return map;
++    }
++
++    private String writeJson(Object value) {
++        try {
++            return json.writeValueAsString(value);
++        } catch (JsonProcessingException ex) {
++            throw new IllegalStateException("Gate 结论序列化失败", ex);
++        }
++    }
++
++    private List<GateReason> readReasons(String raw) {
++        if (raw == null || raw.isBlank()) {
++            return List.of();
++        }
++        try {
++            return json.readValue(raw, new TypeReference<List<GateReason>>() { });
++        } catch (JsonProcessingException ex) {
++            return new ArrayList<>();
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/issue/IssueReconciler.java b/backend/src/main/java/com/example/datatrust/issue/IssueReconciler.java
+new file mode 100644
+index 0000000..644f7cc
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/issue/IssueReconciler.java
+@@ -0,0 +1,216 @@
++package com.example.datatrust.issue;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.suite.QueryCase;
++import com.example.datatrust.suite.QueryCaseRepository;
++import com.example.datatrust.suite.TestResult;
++import com.example.datatrust.suite.TestResultRepository;
++import com.example.datatrust.suite.TestRun;
++import com.example.datatrust.suite.TestRunRepository;
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.util.LinkedHashMap;
++import java.util.Map;
++import java.util.stream.Collectors;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.stereotype.Component;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * 运行结束后把失败结果同步到问题台账。
++ *
++ * <p>规则（{@code docs/contracts.md} §9.5）：
++ * <ul>
++ *   <li>去重键：{@code suiteId|caseId|engine|contractVersion}</li>
++ *   <li>失败且没有记录 → 建单 {@code OPEN}</li>
++ *   <li>失败且已 {@code CLOSED} → 自动重开为 {@code OPEN}</li>
++ *   <li>失败且 {@code ACCEPTED} → 只更新“最近出现”，不重开（豁免仍然有效）</li>
++ *   <li>通过且为 {@code OPEN}/{@code FIXING} → 自动关闭</li>
++ * </ul>
++ *
++ * <p>只处理 {@code CONFORMANCE} 层的结果；断言结果建单等第二组交付
++ * {@code assertion_result} 后调用同一套方法，避免现在猜字段。
++ */
++@Component
++public class IssueReconciler {
++
++    private static final Logger log = LoggerFactory.getLogger(IssueReconciler.class);
++    private static final String SYSTEM = "system";
++
++    private final TestRunRepository runs;
++    private final TestResultRepository results;
++    private final QueryCaseRepository cases;
++    private final EngineProfileRepository engines;
++    private final IssueRepository issues;
++    private final IssueEventRepository events;
++    private final ObjectMapper json;
++
++    public IssueReconciler(
++            TestRunRepository runs,
++            TestResultRepository results,
++            QueryCaseRepository cases,
++            EngineProfileRepository engines,
++            IssueRepository issues,
++            IssueEventRepository events,
++            ObjectMapper json) {
++        this.runs = runs;
++        this.results = results;
++        this.cases = cases;
++        this.engines = engines;
++        this.issues = issues;
++        this.events = events;
++        this.json = json;
++    }
++
++    /**
++     * @return 发生状态变化（新建 / 重开 / 关闭）的问题条数
++     */
++    @Transactional
++    public int reconcile(long runId) {
++        TestRun run = runs.findById(runId).orElse(null);
++        if (run == null) {
++            log.warn("运行 {} 不存在，跳过问题同步", runId);
++            return 0;
++        }
++
++        Map<Long, QueryCase> caseById = cases.findBySuiteIdOrderByQueryIdAsc(run.getSuiteId()).stream()
++                .collect(Collectors.toMap(QueryCase::getId, c -> c, (a, b) -> a));
++        Map<Long, String> engineById = engines.findAll().stream()
++                .collect(Collectors.toMap(EngineProfile::getId, EngineProfile::getName, (a, b) -> a));
++
++        int changed = 0;
++        for (TestResult result : results.findByRunIdOrderByIdAsc(runId)) {
++            if (!"CONFORMANCE".equals(result.getLayer())) {
++                continue; // 断言层由第二组接入后再调用
++            }
++            QueryCase queryCase = caseById.get(result.getQueryCaseId());
++            String caseId = queryCase == null ? "?" : queryCase.getQueryId();
++            String severity = queryCase == null ? "HIGH" : queryCase.getSeverity();
++            String engine = engineById.getOrDefault(result.getEngineProfileId(), "?");
++            String dedupKey = dedupKey(run, caseId, engine);
++            Issue existing = issues.findByDedupKey(dedupKey).orElse(null);
++
++            if (isFailure(result.getStatus())) {
++                changed += raiseOrTouch(run, result, existing, dedupKey, caseId, engine, severity);
++            } else if ("PASS".equals(result.getStatus())) {
++                changed += closeIfOpen(run, existing);
++            }
++        }
++        return changed;
++    }
++
++    private int raiseOrTouch(
++            TestRun run,
++            TestResult result,
++            Issue existing,
++            String dedupKey,
++            String caseId,
++            String engine,
++            String severity) {
++        if (existing == null) {
++            Issue issue = new Issue();
++            issue.setRunId(run.getId());
++            issue.setResultId(result.getId());
++            issue.setSeverity(severity);
++            issue.setStatus(IssueStatus.OPEN.name());
++            issue.setTitle(title(caseId, engine, result.getStatus()));
++            issue.setDetail(detail(run, result, caseId, engine));
++            issue.setCaseId(caseId);
++            issue.setEngine(engine);
++            issue.setContractVersion(version(run));
++            issue.setFirstSeenRun(run.getId());
++            issue.setLastSeenRun(run.getId());
++            issue.setDedupKey(dedupKey);
++            Issue saved = issues.save(issue);
++            record(saved.getId(), null, IssueStatus.OPEN,
++                    "运行 " + run.getId() + " 自动登记：" + result.getStatus());
++            return 1;
++        }
++
++        existing.setLastSeenRun(run.getId());
++        existing.setResultId(result.getId());
++        existing.setSeverity(severity);
++        existing.setDetail(detail(run, result, caseId, engine));
++
++        IssueStatus current = IssueStatus.parse(existing.getStatus()).orElse(IssueStatus.OPEN);
++        if (current == IssueStatus.CLOSED) {
++            existing.setStatus(IssueStatus.OPEN.name());
++            issues.save(existing);
++            record(existing.getId(), IssueStatus.CLOSED, IssueStatus.OPEN,
++                    "回归再次失败：运行 " + run.getId());
++            return 1;
++        }
++        // ACCEPTED 保持豁免；OPEN / FIXING 只刷新最近出现
++        issues.save(existing);
++        return 0;
++    }
++
++    private int closeIfOpen(TestRun run, Issue existing) {
++        if (existing == null) {
++            return 0;
++        }
++        IssueStatus current = IssueStatus.parse(existing.getStatus()).orElse(IssueStatus.OPEN);
++        if (current != IssueStatus.OPEN && current != IssueStatus.FIXING) {
++            return 0;
++        }
++        existing.setStatus(IssueStatus.CLOSED.name());
++        existing.setLastSeenRun(run.getId());
++        issues.save(existing);
++        record(existing.getId(), current, IssueStatus.CLOSED,
++                "运行 " + run.getId() + " 通过，自动关闭");
++        return 1;
++    }
++
++    private void record(Long issueId, IssueStatus from, IssueStatus to, String note) {
++        IssueEvent event = new IssueEvent();
++        event.setIssueId(issueId);
++        event.setFromStatus(from == null ? null : from.name());
++        event.setToStatus(to.name());
++        event.setActor(SYSTEM);
++        event.setNote(note);
++        events.save(event);
++    }
++
++    private String detail(TestRun run, TestResult result, String caseId, String engine) {
++        Map<String, Object> detail = new LinkedHashMap<>();
++        detail.put("runId", run.getId());
++        detail.put("resultId", result.getId());
++        detail.put("caseId", caseId);
++        detail.put("engine", engine);
++        detail.put("status", result.getStatus());
++        detail.put("contractVersion", version(run));
++        detail.put("rowCount", result.getRowCount());
++        detail.put("truncated", result.isTruncated());
++        detail.put("hasDiff", result.getDiff() != null && !result.getDiff().isBlank());
++        if (result.getErrorMessage() != null) {
++            detail.put("errorMessage", result.getErrorMessage());
++        }
++        try {
++            return json.writeValueAsString(detail);
++        } catch (JsonProcessingException ex) {
++            return "{}";
++        }
++    }
++
++    private static String title(String caseId, String engine, String status) {
++        if ("ERROR".equals(status)) {
++            return caseId + " on " + engine + " 执行失败";
++        }
++        return caseId + " on " + engine + " 结果与 golden 不一致";
++    }
++
++    private static boolean isFailure(String status) {
++        return "FAIL".equals(status) || "ERROR".equals(status);
++    }
++
++    private static String dedupKey(TestRun run, String caseId, String engine) {
++        return run.getSuiteId() + "|" + caseId + "|" + engine + "|" + version(run);
++    }
++
++    private static String version(TestRun run) {
++        String version = run.getContractVersion();
++        return version == null || version.isBlank() ? "unknown" : version;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/GateController.java b/backend/src/main/java/com/example/datatrust/web/GateController.java
+new file mode 100644
+index 0000000..694f455
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/GateController.java
+@@ -0,0 +1,50 @@
++package com.example.datatrust.web;
++
++import com.example.datatrust.gate.AcceptanceService;
++import com.example.datatrust.gate.GateService;
++import com.example.datatrust.web.dto.EvaluateGateRequest;
++import com.example.datatrust.web.dto.GateView;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import java.util.Map;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.PostMapping;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RestController;
++
++/**
++ * 验收 Gate。{@code POST /evaluate} 会同时同步问题台账，是 M3 运行收尾的入口。
++ */
++@Tag(name = "gates")
++@RestController
++@RequestMapping("/api/gates")
++public class GateController {
++
++    private final AcceptanceService acceptance;
++    private final GateService gates;
++
++    public GateController(AcceptanceService acceptance, GateService gates) {
++        this.acceptance = acceptance;
++        this.gates = gates;
++    }
++
++    @Operation(summary = "评估一次运行的 Gate（同时同步问题台账）")
++    @PostMapping("/evaluate")
++    public GateView evaluate(@RequestBody(required = false) EvaluateGateRequest request) {
++        if (request == null || request.runId() == null) {
++            throw new ApiException(ErrorCode.INVALID_REQUEST, "缺少 runId 字段");
++        }
++        return acceptance.onRunFinished(request.runId());
++    }
++
++    @Operation(summary = "读取一次运行最近一次的 Gate 结论")
++    @GetMapping("/{runId}")
++    public GateView latest(@PathVariable long runId) {
++        return gates.latest(runId).orElseThrow(() -> new ApiException(
++                ErrorCode.NOT_FOUND,
++                "运行 " + runId + " 还没有 Gate 结论，请先调用 POST /api/gates/evaluate",
++                Map.of("runId", runId)));
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/EvaluateGateRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/EvaluateGateRequest.java
+new file mode 100644
+index 0000000..45d3bf8
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/EvaluateGateRequest.java
+@@ -0,0 +1,7 @@
++package com.example.datatrust.web.dto;
++
++/**
++ * 触发一次 Gate 评估。{@code runId} 必填。
++ */
++public record EvaluateGateRequest(Long runId) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/GateView.java b/backend/src/main/java/com/example/datatrust/web/dto/GateView.java
+new file mode 100644
+index 0000000..710beda
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/GateView.java
+@@ -0,0 +1,32 @@
++package com.example.datatrust.web.dto;
++
++import com.example.datatrust.gate.GateReason;
++import java.time.Instant;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * 一次运行的 Gate 结论，供 UI 与报告直接展示。
++ *
++ * <p>{@code decision} 才是判定；{@code score} 与 {@code label} 只用于展示。
++ *
++ * @param counts      按严重级别统计的判定理由数（BLOCKER / WARNING）
++ * @param conformance 查询一致性层：通过的结果数 / 结果总数
++ * @param reliability 数据可靠性层：通过的断言数 / 断言总数
++ */
++public record GateView(
++        long runId,
++        String decision,
++        int score,
++        String label,
++        Instant decidedAt,
++        List<GateReason> reasons,
++        Map<String, Object> policy,
++        Map<String, Integer> counts,
++        LayerScore conformance,
++        LayerScore reliability
++) {
++
++    public record LayerScore(int passed, int total) {
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/gate/GateEvaluatorTest.java b/backend/src/test/java/com/example/datatrust/gate/GateEvaluatorTest.java
+new file mode 100644
+index 0000000..af8b393
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/gate/GateEvaluatorTest.java
+@@ -0,0 +1,134 @@
++package com.example.datatrust.gate;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import java.util.List;
++import java.util.Set;
++import org.junit.jupiter.api.Test;
++
++/**
++ * Gate 判定口径。纯逻辑，不启动 Spring、不连数据库。
++ */
++class GateEvaluatorTest {
++
++    private final GateEvaluator evaluator = new GateEvaluator();
++
++    @Test
++    void passesWhenEveryCasePasses() {
++        GateInput input = input(2,
++                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE"),
++                        caseResult(2, "B02", "postgres", "PASS", "LIVE")),
++                List.of(), Set.of());
++
++        GateOutcome outcome = evaluator.evaluate(input);
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.PASS);
++        assertThat(outcome.score()).isEqualTo(100);
++        assertThat(outcome.reasons()).isEmpty();
++    }
++
++    @Test
++    void blocksOnAnyUnwaivedFailure() {
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B05", "postgres", "FAIL", "LIVE")),
++                List.of(), Set.of()));
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_FAILED");
++    }
++
++    @Test
++    void distinguishesExecutionErrorFromResultMismatch() {
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B05", "hive", "ERROR", "LIVE")),
++                List.of(), Set.of()));
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_ERROR");
++    }
++
++    @Test
++    void acceptedExemptionDowngradesToWarn() {
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B05", "neo4j", "FAIL", "LIVE")),
++                List.of(), Set.of("B05|neo4j")));
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("ACCEPTED_EXEMPTION");
++    }
++
++    @Test
++    void blocksWhenSomeCasesHaveNoResult() {
++        GateOutcome outcome = evaluator.evaluate(input(3,
++                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
++                List.of(), Set.of()));
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_NOT_EXECUTED");
++    }
++
++    @Test
++    void blocksOnSyntheticEvidence() {
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B01", "postgres", "PASS", "SYNTHETIC")),
++                List.of(), Set.of()));
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("EVIDENCE_SYNTHETIC");
++    }
++
++    @Test
++    void recordedEvidenceOnlyWarns() {
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B01", "hive", "PASS", "RECORDED")),
++                List.of(), Set.of()));
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("EVIDENCE_RECORDED");
++    }
++
++    @Test
++    void criticalAssertionFailureBlocks() {
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
++                List.of(assertion("D-01", "CRITICAL", "FAIL")), Set.of()));
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("ASSERTION_CRITICAL_FAILED");
++    }
++
++    @Test
++    void nonCriticalAssertionFailureOnlyWarns() {
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
++                List.of(assertion("D-03", "MEDIUM", "FAIL")), Set.of()));
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("ASSERTION_FAILED");
++    }
++
++    @Test
++    void blocksWhenTheSuiteHasNoCases() {
++        GateOutcome outcome = evaluator.evaluate(input(0, List.of(), List.of(), Set.of()));
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("NO_EVIDENCE");
++    }
++
++    private static GateInput input(
++            int totalCases,
++            List<GateInput.CaseResult> results,
++            List<GateInput.AssertionView> assertions,
++            Set<String> accepted) {
++        return new GateInput(1L, "v1", totalCases, results, assertions, accepted);
++    }
++
++    private static GateInput.CaseResult caseResult(
++            long id, String caseId, String engine, String status, String source) {
++        return new GateInput.CaseResult(id, caseId, engine, status, "HIGH", source);
++    }
++
++    private static GateInput.AssertionView assertion(String ruleId, String severity, String status) {
++        return new GateInput.AssertionView(ruleId, "DATA_ASSERTION", "target", severity, status);
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/issue/IssueReconcilerTest.java b/backend/src/test/java/com/example/datatrust/issue/IssueReconcilerTest.java
+new file mode 100644
+index 0000000..73f89f4
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/issue/IssueReconcilerTest.java
+@@ -0,0 +1,209 @@
++package com.example.datatrust.issue;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.times;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.suite.QueryCase;
++import com.example.datatrust.suite.QueryCaseRepository;
++import com.example.datatrust.suite.TestResult;
++import com.example.datatrust.suite.TestResultRepository;
++import com.example.datatrust.suite.TestRun;
++import com.example.datatrust.suite.TestRunRepository;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.util.List;
++import java.util.Optional;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.mockito.ArgumentCaptor;
++
++/**
++ * 问题自动建单 / 重开 / 自动关闭。用 mock 仓储，不连数据库。
++ */
++class IssueReconcilerTest {
++
++    private static final long RUN_ID = 10L;
++    private static final long SUITE_ID = 1L;
++    private static final String DEDUP_KEY = "1|B05|postgres|v1";
++
++    private final TestRunRepository runs = mock(TestRunRepository.class);
++    private final TestResultRepository results = mock(TestResultRepository.class);
++    private final QueryCaseRepository cases = mock(QueryCaseRepository.class);
++    private final EngineProfileRepository engines = mock(EngineProfileRepository.class);
++    private final IssueRepository issues = mock(IssueRepository.class);
++    private final IssueEventRepository events = mock(IssueEventRepository.class);
++
++    private final IssueReconciler reconciler = new IssueReconciler(
++            runs, results, cases, engines, issues, events, new ObjectMapper());
++
++    @BeforeEach
++    void setUp() {
++        TestRun run = new TestRun();
++        run.setId(RUN_ID);
++        run.setSuiteId(SUITE_ID);
++        run.setContractVersion("v1");
++
++        QueryCase queryCase = new QueryCase();
++        queryCase.setId(100L);
++        queryCase.setSuiteId(SUITE_ID);
++        queryCase.setQueryId("B05");
++        queryCase.setSeverity("HIGH");
++
++        EngineProfile engine = new EngineProfile();
++        engine.setId(7L);
++        engine.setName("postgres");
++
++        when(runs.findById(RUN_ID)).thenReturn(Optional.of(run));
++        when(cases.findBySuiteIdOrderByQueryIdAsc(SUITE_ID)).thenReturn(List.of(queryCase));
++        when(engines.findAll()).thenReturn(List.of(engine));
++        when(issues.save(any(Issue.class))).thenAnswer(invocation -> {
++            Issue issue = invocation.getArgument(0);
++            if (issue.getId() == null) {
++                issue.setId(900L);
++            }
++            return issue;
++        });
++    }
++
++    @Test
++    void raisesAnOpenIssueForANewFailure() {
++        when(results.findByRunIdOrderByIdAsc(RUN_ID)).thenReturn(List.of(result("FAIL")));
++        when(issues.findByDedupKey(DEDUP_KEY)).thenReturn(Optional.empty());
++
++        int changed = reconciler.reconcile(RUN_ID);
++
++        ArgumentCaptor<Issue> captor = ArgumentCaptor.forClass(Issue.class);
++        verify(issues).save(captor.capture());
++        Issue saved = captor.getValue();
++        assertThat(changed).isEqualTo(1);
++        assertThat(saved.getStatus()).isEqualTo("OPEN");
++        assertThat(saved.getCaseId()).isEqualTo("B05");
++        assertThat(saved.getEngine()).isEqualTo("postgres");
++        assertThat(saved.getSeverity()).isEqualTo("HIGH");
++        assertThat(saved.getDedupKey()).isEqualTo(DEDUP_KEY);
++        assertThat(saved.getFirstSeenRun()).isEqualTo(RUN_ID);
++        assertThat(saved.getDetail()).contains("\"runId\":10");
++        verify(events).save(any(IssueEvent.class));
++    }
++
++    @Test
++    void reopensAClosedIssueWhenTheFailureComesBack() {
++        Issue closed = issue(IssueStatus.CLOSED);
++        when(results.findByRunIdOrderByIdAsc(RUN_ID)).thenReturn(List.of(result("FAIL")));
++        when(issues.findByDedupKey(DEDUP_KEY)).thenReturn(Optional.of(closed));
++
++        int changed = reconciler.reconcile(RUN_ID);
++
++        assertThat(changed).isEqualTo(1);
++        assertThat(closed.getStatus()).isEqualTo("OPEN");
++        assertThat(closed.getLastSeenRun()).isEqualTo(RUN_ID);
++        verify(events).save(any(IssueEvent.class));
++    }
++
++    @Test
++    void keepsAnAcceptedExemptionOnRegression() {
++        Issue accepted = issue(IssueStatus.ACCEPTED);
++        when(results.findByRunIdOrderByIdAsc(RUN_ID)).thenReturn(List.of(result("FAIL")));
++        when(issues.findByDedupKey(DEDUP_KEY)).thenReturn(Optional.of(accepted));
++
++        int changed = reconciler.reconcile(RUN_ID);
++
++        assertThat(changed).isZero();
++        assertThat(accepted.getStatus()).isEqualTo("ACCEPTED");
++        assertThat(accepted.getLastSeenRun()).isEqualTo(RUN_ID);
++        verify(events, never()).save(any(IssueEvent.class));
++    }
++
++    @Test
++    void doesNotReopenAnOpenIssueTwice() {
++        Issue open = issue(IssueStatus.OPEN);
++        when(results.findByRunIdOrderByIdAsc(RUN_ID)).thenReturn(List.of(result("FAIL")));
++        when(issues.findByDedupKey(DEDUP_KEY)).thenReturn(Optional.of(open));
++
++        int changed = reconciler.reconcile(RUN_ID);
++
++        assertThat(changed).isZero();
++        assertThat(open.getStatus()).isEqualTo("OPEN");
++        verify(events, never()).save(any(IssueEvent.class));
++    }
++
++    @Test
++    void closesAnOpenIssueWhenTheCasePasses() {
++        Issue open = issue(IssueStatus.OPEN);
++        when(results.findByRunIdOrderByIdAsc(RUN_ID)).thenReturn(List.of(result("PASS")));
++        when(issues.findByDedupKey(DEDUP_KEY)).thenReturn(Optional.of(open));
++
++        int changed = reconciler.reconcile(RUN_ID);
++
++        assertThat(changed).isEqualTo(1);
++        assertThat(open.getStatus()).isEqualTo("CLOSED");
++        verify(events).save(any(IssueEvent.class));
++    }
++
++    @Test
++    void closesAFixingIssueWhenTheCasePasses() {
++        Issue fixing = issue(IssueStatus.FIXING);
++        when(results.findByRunIdOrderByIdAsc(RUN_ID)).thenReturn(List.of(result("PASS")));
++        when(issues.findByDedupKey(DEDUP_KEY)).thenReturn(Optional.of(fixing));
++
++        reconciler.reconcile(RUN_ID);
++
++        assertThat(fixing.getStatus()).isEqualTo("CLOSED");
++    }
++
++    @Test
++    void leavesAnAcceptedIssueAloneWhenTheCasePasses() {
++        Issue accepted = issue(IssueStatus.ACCEPTED);
++        when(results.findByRunIdOrderByIdAsc(RUN_ID)).thenReturn(List.of(result("PASS")));
++        when(issues.findByDedupKey(DEDUP_KEY)).thenReturn(Optional.of(accepted));
++
++        int changed = reconciler.reconcile(RUN_ID);
++
++        assertThat(changed).isZero();
++        assertThat(accepted.getStatus()).isEqualTo("ACCEPTED");
++        verify(events, never()).save(any(IssueEvent.class));
++    }
++
++    @Test
++    void ignoresSkippedAndPendingResults() {
++        when(results.findByRunIdOrderByIdAsc(RUN_ID))
++                .thenReturn(List.of(result("SKIPPED"), result("PENDING")));
++
++        int changed = reconciler.reconcile(RUN_ID);
++
++        assertThat(changed).isZero();
++        verify(issues, times(0)).save(any(Issue.class));
++        verify(events, never()).save(any(IssueEvent.class));
++    }
++
++    private static TestResult result(String status) {
++        TestResult result = new TestResult();
++        result.setId(500L);
++        result.setRunId(RUN_ID);
++        result.setQueryCaseId(100L);
++        result.setEngineProfileId(7L);
++        result.setStatus(status);
++        result.setLayer("CONFORMANCE");
++        result.setRowCount(10);
++        return result;
++    }
++
++    private static Issue issue(IssueStatus status) {
++        Issue issue = new Issue();
++        issue.setId(900L);
++        issue.setStatus(status.name());
++        issue.setCaseId("B05");
++        issue.setEngine("postgres");
++        issue.setContractVersion("v1");
++        issue.setDedupKey(DEDUP_KEY);
++        issue.setSeverity("HIGH");
++        issue.setTitle("B05 on postgres");
++        return issue;
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+index 6209c5b..c7f450b 100644
+--- a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
++++ b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+@@ -1,6 +1,7 @@
+ package com.example.datatrust.web;
+ 
+ import static org.assertj.core.api.Assertions.assertThat;
++import static org.hamcrest.Matchers.hasItem;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+@@ -138,4 +139,54 @@ class SuiteAndRunApiTest {
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$").isArray());
+     }
++
++    @Test
++    void gateBlocksARunThatProducedNoResults() throws Exception {
++        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
++
++        MvcResult created = mvc.perform(post("/api/runs")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{}"))
++                .andExpect(status().isAccepted())
++                .andReturn();
++        long runId = json.readTree(created.getResponse().getContentAsString()).path("id").asLong();
++
++        mvc.perform(post("/api/gates/evaluate")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"runId\":" + runId + "}"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.runId").value(runId))
++                .andExpect(jsonPath("$.decision").value("BLOCK"))
++                .andExpect(jsonPath("$.reasons[*].code", hasItem("CASE_NOT_EXECUTED")))
++                .andExpect(jsonPath("$.counts.BLOCKER").isNumber());
++
++        mvc.perform(get("/api/gates/" + runId))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.decision").value("BLOCK"));
++    }
++
++    @Test
++    void gateOnAnUnknownRunReturns404() throws Exception {
++        mvc.perform(post("/api/gates/evaluate")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"runId\":999999}"))
++                .andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
++    }
++
++    @Test
++    void latestGateIs404BeforeAnyEvaluation() throws Exception {
++        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
++
++        MvcResult created = mvc.perform(post("/api/runs")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{}"))
++                .andExpect(status().isAccepted())
++                .andReturn();
++        long runId = json.readTree(created.getResponse().getContentAsString()).path("id").asLong();
++
++        mvc.perform(get("/api/gates/" + runId))
++                .andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
++    }
+ }
+diff --git a/docs/ai4se/m1.md b/docs/ai4se/m1.md
+index 82e9e1d..883598c 100644
+--- a/docs/ai4se/m1.md
++++ b/docs/ai4se/m1.md
+@@ -134,6 +134,33 @@
+ 
+ ---
+ 
++## 2026-12-11 · 第二组：Gate 评估器 + 问题自动建单/关闭
++
++- 目标：把「运行结果」变成「可验收结论 + 可追踪问题」，且不碰 M2 的规则内容、M3 的编排、M4 的血缘。
++- Prompt（摘要）：按 C 方案做 Gate 评估器与问题自动建单/关闭，只做 M1 范围内、纯逻辑可测的部分。
++- AI 产出：
++  - `GateEvaluator`：纯判定逻辑。未豁免失败 / 关键断言失败 / 实现缺证据 / SYNTHETIC 证据 → BLOCK；只有 ACCEPTED 豁免或 RECORDED 证据 → WARN；其余 PASS。
++  - `GateService`：把 `test_result` + `assertion_result` + ACCEPTED 问题装配成 `GateInput`，结论落 `gate_result`；一次运行只保留一行，重复评估更新同一行。
++  - `IssueReconciler`：失败自动建单、`CLOSED` 回归自动重开、`OPEN/FIXING` 通过自动关闭、`ACCEPTED` 保持豁免；每次变化写 `issue_event`。
++  - `AcceptanceService.onRunFinished(runId)`：M3 唯一需要调用的收尾入口，先同步问题再判定 Gate。
++  - `GateController`：`POST /api/gates/evaluate`、`GET /api/gates/{runId}`。
++- 接受 / 修改 / 拒绝：
++  - 接受：Gate 覆盖率按「实现项」而不是「用例数」计算。套件 17 个用例、33 个实现，按 17 算会漏掉「某个引擎没跑」的情况。
++  - 修改：初版把 `totalCases` 当作覆盖总数，实测发现 B01 的 Postgres 和 Hive 都跑过、但 Hive 缺失时仍算覆盖，改成 `caseId|engine` 去重。
++  - 拒绝：为断言结果现在建单。`assertion_result` 没有 engine 字段，硬造映射会猜错；等第二组交付后复用同一套 `IssueReconciler`。
++- 验证（命令 + 结果）：
++  - `mvn -o -B -f backend/pom.xml test` → 39 tests, 0 failures。
++  - 真实 PostgreSQL 手工造数据：B01 FAIL + B02 PASS → `decision=BLOCK`，reasons=`CASE_FAILED, CASE_NOT_EXECUTED`，自动建 1 条 OPEN 问题。
++  - 把 B01 改成 PASS 再评估 → 问题自动 `CLOSED`，reasons 只剩 `CASE_NOT_EXECUTED`。
++  - 再把 B01 改回 FAIL 再评估 → 问题自动重开 `OPEN`；`issue_event` 记录 `(空→OPEN)`、`(OPEN→CLOSED)`、`(CLOSED→OPEN)` 三条。
++- 证据（文件 + commit）：
++  - `backend/src/main/java/com/example/datatrust/{gate,issue}/`；`docs/contracts.md` §7 / §9.5；`docs/runbook.md` §3.1。
++- 遗留：
++  - 断言层自动建单待 `assertion_result` 落地。
++  - Gate 目前使用 `GatePolicy.defaults()`，尚未读取 `packs/movie-dw/gate.yaml`。
++
++---
++
+ ## 记录模板
+ 
+ ```text
+diff --git a/docs/contracts.md b/docs/contracts.md
+index 350ec6e..d7c71b5 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -203,11 +203,12 @@ gate:
+ | GET | `/api/issues/{id}` | 问题详情 |
+ | PATCH | `/api/issues/{id}` | 状态流转 |
+ | GET | `/api/lineage/{nodeId}/impact` | 影响分析 |
+-| POST | `/api/gates/evaluate` | Gate 评估 |
++| POST | `/api/gates/evaluate` | Gate 评估（同时同步问题台账） |
++| GET | `/api/gates/{runId}` | 读取最近一次 Gate 结论 |
+ | POST | `/api/observations/import` | 导入性能数据 |
+ | GET | `/api/compare` | 质量/性能对比 |
+ 
+-> 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues` 三组。其余端点等对应模块交付。
++> 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组。其余端点等对应模块交付。
+ 
+ ### 错误模型
+ 
+@@ -397,6 +398,8 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
+ - 运行 FAIL 时，只有 `CLOSED` 自动重开为 `OPEN`；`ACCEPTED` 保持豁免，除非人工重新评估。
+ - 非法流转返回 409。
+ 
++自动建单 / 自动关闭已由 `IssueReconciler` 实现，入口是 `AcceptanceService.onRunFinished(runId)`（先同步问题台账，再判定 Gate）。M3 在编排收尾时调用这一个方法即可；`POST /api/gates/evaluate` 也走同一入口。当前只处理 `CONFORMANCE` 层结果，断言层待 `assertion_result` 落地后复用同一套规则。
++
+ ### 9.6 前端读侧 DTO（M1）
+ 
+ 前端只读，不写业务规则。6 个页面需要的字段在 `frontend/src/data/mock.js` 里已有形状，接 API 时以本文 DTO 为准；改字段必须同步改 `mock.js` 并通知全员。
+diff --git a/docs/runbook.md b/docs/runbook.md
+index b6f8a37..9fd8884 100644
+--- a/docs/runbook.md
++++ b/docs/runbook.md
+@@ -108,11 +108,17 @@ curl -s -i -X POST "http://localhost:8080/api/runs" \
+ # 4) 查运行：期望 progress.state=FAILED，counts 全 0
+ curl -s "http://localhost:8080/api/runs/1" | jq .
+ 
+-# 5) 错误模型：期望 404 + {code, message, details, traceId}
++# 5) Gate 评估：期望 decision=BLOCK，reasons 含 CASE_NOT_EXECUTED
++curl -s -X POST "http://localhost:8080/api/gates/evaluate" \
++  -H "Content-Type: application/json" -d '{"runId":1}' | jq .
++
++# 6) 错误模型：期望 404 + {code, message, details, traceId}
+ curl -s "http://localhost:8080/api/runs/999999" | jq .
+ ```
+ 
+-> **`status=FAILED` 是预期行为**，不是 bug：M3 的 `RunOrchestrator` 还没交付，兜底编排器不会执行任何查询，并把原因写进 `test_run.summary`。M3 一接入真实实现，这个兜底会自动失效（`OrchestratorAutoConfiguration`）。
++> **`status=FAILED` 与 `decision=BLOCK` 都是预期行为**，不是 bug：M3 的 `RunOrchestrator` 还没交付，兜底编排器不会执行任何查询，并把原因写进 `test_run.summary`。没有结果就没有证据，Gate 必须阻断。M3 一接入真实实现，这个兜底会自动失效（`OrchestratorAutoConfiguration`）。
++>
++> Gate 评估会顺带同步问题台账：失败结果自动建单，通过后自动关闭，回归后自动重开。想验证这条链路，可以按 `docs/contracts.md` §9.5 的规则手工插入一条 `test_result` 再评估。
+ >
+ > 不想装 `jq` 就去 Swagger UI：<http://localhost:8080/swagger-ui.html>。
+ 

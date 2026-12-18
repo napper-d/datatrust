@@ -1,0 +1,1113 @@
+commit 0bbd99ec8c6602e9f9d39477cdc1e3314375fb49
+Author:     huangmaojun666 <3487602092@qq.com>
+AuthorDate: Thu Dec 17 19:54:21 2026 +0800
+Commit:     huangmaojun666 <3487602092@qq.com>
+CommitDate: Thu Dec 17 19:54:21 2026 +0800
+
+    完成比较引擎索引优化与B09查询性能优化，补充性能基准测试、Python Bench交叉验证及测试证据归档
+---
+ .../datatrust/compare/ComparisonEngineImpl.java    |  83 +++++++++++++-
+ .../datatrust/compare/ComparisonBenchmarkIT.java   |  83 ++++++++++++++
+ .../datatrust/compare/ComparisonIndexTest.java     |  82 +++++++++++++
+ .../executor/postgres/PostgresSampleIT.java        |  21 ++++
+ docs/engine-postgres.md                            |  10 +-
+ docs/evidence/m2-stage6/B09-plan.txt               |  67 +++++++++++
+ docs/evidence/m2-stage6/README.md                  |  46 ++++++++
+ docs/evidence/m2-stage6/baseline.csv               | 113 ++++++++++++++++++
+ docs/evidence/m2-stage6/comparison.csv             | 127 +++++++++++++++++++++
+ docs/evidence/m2-stage6/crosscheck.csv             |  13 +++
+ docs/evidence/m2-stage6/postgres-before.csv        |  85 ++++++++++++++
+ docs/evidence/m2-stage6/postgres.csv               |  85 ++++++++++++++
+ docs/testing.md                                    |   2 +
+ packs/movie-dw/queries/postgres/B09.sql            |   8 +-
+ scripts/crosscheck_postgres.py                     | 103 +++++++++++++++++
+ 15 files changed, 920 insertions(+), 8 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java b/backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java
+index b62bdff..bf31da1 100644
+--- a/backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java
++++ b/backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java
+@@ -5,10 +5,12 @@ import java.util.ArrayList;
+ import java.util.Arrays;
+ import java.util.Comparator;
+ import java.util.HashMap;
++import java.util.HashSet;
+ import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.concurrent.TimeUnit;
++import java.util.function.IntFunction;
+ import org.springframework.stereotype.Component;
+ 
+ /** 无状态比较器。所有匹配状态都属于单次调用，可供不同引擎并行使用。 */
+@@ -140,25 +142,100 @@ public final class ComparisonEngineImpl implements KeyedComparisonEngine {
+             for (int j = 0; j < actual.size(); j++) {
+                 candidates.computeIfAbsent(actual.get(j).key, k -> new ArrayList<>()).add(j);
+             }
++            Map<List<String>, IntFunction<List<Integer>>> indexes = new HashMap<>();
+             int[] visited = new int[actual.size()];
+             int[] previous = new int[actual.size()];
+             for (int i = 0; i < expected.size(); i++) {
+                 if (partner[i] < 0) {
+                     var group = candidates.get(expected.get(i).key);
+                     if (group != null) {
+-                        augment(i, group, visited, previous);
++                        var index = indexes.computeIfAbsent(expected.get(i).key, k -> buildIndex(group));
++                        augment(i, index, visited, previous);
+                     }
+                 }
+             }
+         }
+ 
++        /** 只对大组建立索引。选取样本中区分度较高的一列，不假定第一列是主键。 */
++        private IntFunction<List<Integer>> buildIndex(List<Integer> group) {
++            if (group.size() < 32 || tolerance >= 1) {
++                return i -> group;
++            }
++            int best = -1;
++            int distinct = 1;
++            for (int k = 0; k < actual.get(group.getFirst()).values.size(); k++) {
++                var sample = new HashSet<Object>();
++                for (int j : group.subList(0, 32)) {
++                    sample.add(actual.get(j).values.get(k));
++                }
++                if (sample.size() > distinct) {
++                    best = k;
++                    distinct = sample.size();
++                }
++            }
++            if (best < 0) {
++                return i -> group;
++            }
++            int column = best;
++            IntFunction<Object> value = j -> actual.get(j).values.get(column);
++            if (group.stream().noneMatch(j -> value.apply(j) instanceof Number)) {
++                Map<String, List<Integer>> byText = new HashMap<>();
++                for (int j : group) {
++                    byText.computeIfAbsent(Normalizer.cell(value.apply(j)), key -> new ArrayList<>()).add(j);
++                }
++                return i -> {
++                    Object left = expected.get(i).values.get(column);
++                    String key = left == null ? null : Normalizer.text(left);
++                    return byText.getOrDefault(key, List.of());
++                };
++            }
++            if (!group.stream().allMatch(j -> finiteNumber(value.apply(j)))) {
++                return i -> group;
++            }
++            var sorted = new ArrayList<>(group);
++            sorted.sort(Comparator.comparing(j -> Normalizer.decimal((Number) value.apply(j))));
++            return i -> {
++                Object left = expected.get(i).values.get(column);
++                if (!finiteNumber(left)) {
++                    return group;
++                }
++                // 固定左值且 0 <= tolerance < 1 时，满足相对容差的有限数值构成连续区间。
++                // 用原有判等函数定位区间两端，避免自行计算边界产生舍入误差。
++                int from = bound(sorted, column, (Number) left, false);
++                int to = bound(sorted, column, (Number) left, true);
++                return sorted.subList(from, to);
++            };
++        }
++
++        private static boolean finiteNumber(Object value) {
++            return value instanceof Number n && !Normalizer.isInfinite(n) && !Normalizer.isNaN(n);
++        }
++
++        private int bound(List<Integer> sorted, int column, Number left, boolean upper) {
++            int lo = 0;
++            int hi = sorted.size();
++            var center = Normalizer.decimal(left);
++            while (lo < hi) {
++                int mid = (lo + hi) >>> 1;
++                Number right = (Number) actual.get(sorted.get(mid)).values.get(column);
++                boolean advance = ValueEquality.equal(left, right, tolerance)
++                        ? upper : Normalizer.decimal(right).compareTo(center) < 0;
++                if (advance) {
++                    lo = mid + 1;
++                } else {
++                    hi = mid;
++                }
++            }
++            return lo;
++        }
++
+         /** 广度优先寻找增广路，找到空位后反向重排，每个实际行最多使用一次。 */
+-        private void augment(int start, List<Integer> group, int[] visited, int[] previous) {
++        private void augment(int start, IntFunction<List<Integer>> candidates, int[] visited, int[] previous) {
+             var queue = new ArrayDeque<Integer>();
+             queue.add(start);
+             while (!queue.isEmpty()) {
+                 int i = queue.remove();
+-                for (int j : group) {
++                for (int j : candidates.apply(i)) {
+                     if (visited[j] == start + 1 || !equal(i, j)) {
+                         continue;
+                     }
+diff --git a/backend/src/test/java/com/example/datatrust/compare/ComparisonBenchmarkIT.java b/backend/src/test/java/com/example/datatrust/compare/ComparisonBenchmarkIT.java
+new file mode 100644
+index 0000000..1dad513
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/compare/ComparisonBenchmarkIT.java
+@@ -0,0 +1,83 @@
++package com.example.datatrust.compare;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
++import java.util.Locale;
++import java.util.Random;
++import org.junit.jupiter.api.Test;
++
++/** 显式运行的本机基准，防止共享 CI 的机器负载影响常规测试。 */
++class ComparisonBenchmarkIT {
++    private final ComparisonEngineImpl engine = new ComparisonEngineImpl();
++
++    enum Scenario {
++        SHUFFLE, DUPLICATES, ALL_CHANGED, TOLERANCE, NO_KEY_CHANGED, NO_KEY_TOLERANCE
++    }
++
++    @Test
++    void benchmark() throws IOException {
++        Path dir = Files.createDirectories(Path.of("target/m2-benchmark"));
++        var lines = new ArrayList<String>();
++        lines.add("scenario,rows,round,elapsed_ms,pass,missing,extra,fields");
++        for (int size : List.of(100, 1000, 10000)) {
++            for (var scenario : Scenario.values()) {
++                boolean unkeyed = scenario.name().startsWith("NO_KEY");
++                if (unkeyed && size > Integer.getInteger("benchmark.maxUnkeyed", 10000)) {
++                    continue;
++                }
++                var input = input(scenario, size);
++                List<String> keys = unkeyed ? List.of() : List.of("id");
++                boolean changed = scenario == Scenario.ALL_CHANGED || scenario == Scenario.NO_KEY_CHANGED;
++                long[] times = new long[7];
++                for (int round = -2; round < times.length; round++) {
++                    long start = System.nanoTime();
++                    var outcome = engine.compare(input, keys);
++                    long nanos = System.nanoTime() - start;
++                    var diff = outcome.diff();
++                    assertThat(outcome.pass()).isEqualTo(!changed);
++                    assertThat(diff.missing()).hasSize(changed ? size : 0);
++                    assertThat(diff.extra()).hasSize(changed ? size : 0);
++                    assertThat(diff.mismatched()).hasSize(changed && !unkeyed ? size : 0);
++                    if (round >= 0) {
++                        times[round] = nanos;
++                        lines.add(String.format(Locale.ROOT, "%s,%d,%d,%.3f,%b,%d,%d,%d",
++                                scenario, size, round + 1, nanos / 1e6, outcome.pass(), diff.missing().size(),
++                                diff.extra().size(), diff.mismatched().size()));
++                    }
++                }
++                Arrays.sort(times);
++                System.out.printf(Locale.ROOT, "%s %d median=%.3f ms max=%.3f ms%n",
++                        scenario, size, times[3] / 1e6, times[6] / 1e6);
++                Files.write(dir.resolve("comparison.csv"), lines);
++                if (size == 10000) {
++                    assertThat(times[3]).as("%s median", scenario).isLessThan(1_000_000_000L);
++                }
++            }
++        }
++    }
++
++    private ComparisonInput input(Scenario scenario, int size) {
++        var left = new ArrayList<List<Object>>(size);
++        var right = new ArrayList<List<Object>>(size);
++        for (int i = 0; i < size; i++) {
++            int id = scenario == Scenario.DUPLICATES ? i % 10 : i;
++            double value = id + 0.25;
++            double delta = switch (scenario) {
++                case TOLERANCE, NO_KEY_TOLERANCE -> 0.0000001;
++                case ALL_CHANGED, NO_KEY_CHANGED -> 0.5;
++                default -> 0;
++            };
++            left.add(List.of(id, value));
++            right.add(List.of(id, value + delta));
++        }
++        Collections.shuffle(right, new Random(42));
++        return new ComparisonInput(scenario.name(), List.of("id", "value"), left, right, null);
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/compare/ComparisonIndexTest.java b/backend/src/test/java/com/example/datatrust/compare/ComparisonIndexTest.java
+new file mode 100644
+index 0000000..402592d
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/compare/ComparisonIndexTest.java
+@@ -0,0 +1,82 @@
++package com.example.datatrust.compare;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Random;
++import org.junit.jupiter.api.Test;
++
++class ComparisonIndexTest {
++    private final ComparisonEngineImpl engine = new ComparisonEngineImpl();
++
++    @Test
++    void matchesExhaustiveSearchOnSmallAmbiguousGroups() {
++        var random = new Random(42);
++        for (double tolerance : List.of(0.0, 1e-6, 0.1, 0.9)) {
++            for (int sample = 0; sample < 50; sample++) {
++                double center = List.of(-100.0, -1.0, 0.0, 1.0, 100.0).get(sample % 5);
++                double step = Math.max(1e-6, tolerance) * Math.max(1, Math.abs(center)) / 2;
++                var left = new ArrayList<List<Object>>();
++                var right = new ArrayList<List<Object>>();
++                for (int i = 0; i < 5; i++) {
++                    left.add(List.of(center + step * (random.nextInt(9) - 4)));
++                    right.add(List.of(center + step * (random.nextInt(9) - 4)));
++                }
++                int matched = maxPairs(left, right, 0, 0, tolerance);
++                // 添加与小组互不匹配的精确对，确保回退匹配走大组索引。
++                for (int i = 0; i < 32; i++) {
++                    left.add(List.of(100000 + i));
++                    right.add(List.of(100000 + i));
++                }
++                var options = new CompareOptions(tolerance, true, true, null);
++                var result = engine.compare(new ComparisonInput("test", List.of("x"), left, right, options));
++                int missing = result.diff().missing().stream().mapToInt(RowDiff::count).sum();
++                int extra = result.diff().extra().stream().mapToInt(RowDiff::count).sum();
++                assertThat(missing).as("center=%s sample=%s tolerance=%s", center, sample, tolerance)
++                        .isEqualTo(5 - matched);
++                assertThat(extra).isEqualTo(missing);
++            }
++        }
++    }
++
++    private int maxPairs(List<List<Object>> left, List<List<Object>> right, int row, int used, double tolerance) {
++        if (row == left.size()) {
++            return 0;
++        }
++        int best = maxPairs(left, right, row + 1, used, tolerance);
++        for (int j = 0; j < right.size(); j++) {
++            if ((used & (1 << j)) == 0 && ValueEquality.equal(left.get(row).getFirst(), right.get(j).getFirst(), tolerance)) {
++                best = Math.max(best, 1 + maxPairs(left, right, row + 1, used | (1 << j), tolerance));
++            }
++        }
++        return best;
++    }
++
++    @Test
++    void indexesTextWithNullsAndRechecksAllOtherColumns() {
++        var left = new ArrayList<List<Object>>();
++        var right = new ArrayList<List<Object>>();
++        for (int i = 0; i < 64; i++) {
++            left.add(java.util.Arrays.asList(i == 0 ? null : " Title " + i, 1));
++            right.add(java.util.Arrays.asList(i == 0 ? null : "title " + i, 1.0000001));
++        }
++        var columns = List.of("title", "score");
++        assertThat(engine.compare(new ComparisonInput("t", columns, left, right, null)).pass()).isTrue();
++        right.set(0, List.of("null", 1));
++        assertThat(engine.compare(new ComparisonInput("t", columns, left, right, null)).pass()).isFalse();
++    }
++
++    @Test
++    void supportsRepeatedKeysAndMixedNumericRepresentations() {
++        var left = new ArrayList<List<Object>>();
++        var right = new ArrayList<List<Object>>();
++        for (int i = 0; i < 64; i++) {
++            left.add(List.of("group", i));
++            right.add(List.of("group", i + 0.0000001));
++        }
++        right.set(0, List.of("group", "0"));
++        var input = new ComparisonInput("t", List.of("k", "x"), left, right.reversed(), null);
++        assertThat(engine.compare(input, List.of("k")).pass()).isTrue();
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java
+index 5315a3b..6320edc 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java
++++ b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java
+@@ -24,6 +24,7 @@ import com.example.datatrust.suite.SuiteYamlParser;
+ import com.example.datatrust.suite.TestSuite;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
++import java.nio.file.Files;
+ import java.nio.file.Path;
+ import java.util.ArrayList;
+ import java.util.List;
+@@ -142,6 +143,26 @@ class PostgresSampleIT {
+         var orderCheck = engine.compare(byPosition, query.key());
+         assertThat(orderCheck.pass()).as("%s 排序: %s", file, orderCheck.diff()).isTrue();
+ 
++        if (Boolean.getBoolean("postgres.benchmark")) {
++            // 前面的首次验收和此处再执行一次作为预热。只计 execute 调用，逐轮校验放在计时区间外。
++            var samples = new ArrayList<Long>();
++            for (int round = 0; round <= 7; round++) {
++                long start = System.nanoTime();
++                var repeated = executor.execute(plan.request());
++                long nanos = System.nanoTime() - start;
++                assertThat(repeated.truncated()).isFalse();
++                assertThat(repeated.columns()).isEqualTo(result.columns());
++                assertThat(repeated.rows()).isEqualTo(result.rows());
++                if (round > 0) {
++                    samples.add(nanos);
++                }
++            }
++            var output = Files.createDirectories(Path.of("target/m2-benchmark/java"));
++            json.writeValue(output.resolve(Path.of(file).getFileName()).toFile(), Map.of(
++                    "columns", result.columns(), "rows", result.rows(), "elapsedNs", samples,
++                    "resultHash", outcome.resultHash(), "params", params, "goldenVersion", golden.goldenVersion()));
++        }
++
+         if (Boolean.getBoolean("postgres.explain")) {
+             var lines = connections.read(query.queryId(), plan.request().timeoutMs(), connection ->
+                     new NamedParameterJdbcTemplate(new SingleConnectionDataSource(connection, true))
+diff --git a/docs/engine-postgres.md b/docs/engine-postgres.md
+index 6f63b31..28ac1b4 100644
+--- a/docs/engine-postgres.md
++++ b/docs/engine-postgres.md
+@@ -74,7 +74,7 @@ B01、B02、B05–B09、B11–B14（共 11 条；B03/B04 按 ETL 契约只做 Hi
+ mvn -f backend/pom.xml test -Dtest=PostgresExecutorTest
+ ```
+ 
+-### 2026-12-17 本机抽样验证
++### 2026-12-17 本机抽样验证（B09 优化前）
+ 
+ 以下为最后一轮单次 JDBC 耗时，包含结果读取。12 次查询按契约校验和按行顺序校验均通过，未发生截断。样本来自本机 Amazon Movies 的 SQLite 文件，文件 SHA-256 与 runbook 记录不同，10 张基础表行数和以下查询结果均已核对。
+ 
+@@ -95,9 +95,13 @@ mvn -f backend/pom.xml test -Dtest=PostgresExecutorTest
+ 
+ B09 在严格模式下读取 42,894 条演员关系，自连接产生 187,703 条同片配对记录。哈希聚合分 5 批处理，使用 7,264 kB 临时磁盘空间。重复运行时单次耗时有波动，性能对比应采用多次测量。
+ 
+-## 待办
++### B09 优化后
+ 
+-- [ ] 与 bench 的 Python 结果做 B01/B02/B09 交叉验证。
++先按来源筛选演员关系，再排除参演次数低于最低合作次数的演员。默认参数下，同片配对从 187,703 条降到 65,024 条。Java 端 7 轮中位耗时从 193.083 ms 降到 141.974 ms。详见[执行计划与多轮测量](evidence/m2-stage6/README.md)。
++
++## 进度
++
++- [x] 与 Python Bench 交叉验证 11 条查询和 B14.series。
+ - [ ] 补充索引建议（只记录，不改上游 schema）。
+ 
+ ## 相关
+diff --git a/docs/evidence/m2-stage6/B09-plan.txt b/docs/evidence/m2-stage6/B09-plan.txt
+new file mode 100644
+index 0000000..9023a5d
+--- /dev/null
++++ b/docs/evidence/m2-stage6/B09-plan.txt
+@@ -0,0 +1,67 @@
++PLAN golden/B09.json
++Sort  (cost=203981.17..203981.22 rows=20 width=98) (actual rows=20 loops=1)
++  Sort Key: (count(*)) DESC, a.id COLLATE "C", b.id COLLATE "C"
++  Sort Method: quicksort  Memory: 26kB
++  Buffers: shared hit=1516, temp read=48 written=117
++  CTE actors
++    ->  Subquery Scan on appearances  (cost=4928.69..6117.02 rows=43212 width=44) (actual rows=21930 loops=1)
++          Buffers: shared hit=792
++          ->  WindowAgg  (cost=4928.69..5684.90 rows=43212 width=62) (actual rows=21930 loops=1)
++                Run Condition: (count(*) OVER (?) >= 2)
++                Buffers: shared hit=792
++                ->  Sort  (cost=4928.69..5036.72 rows=43212 width=22) (actual rows=42894 loops=1)
++                      Sort Key: entity_person.person_id
++                      Sort Method: quicksort  Memory: 3376kB
++                      Buffers: shared hit=792
++                      ->  Seq Scan on entity_person  (cost=0.00..1601.55 rows=43212 width=22) (actual rows=42894 loops=1)
++                            Filter: ((sources = ANY ('{imdb,"imdb,page"}'::text[])) AND (role = 'actor'::text))
++                            Rows Removed by Filter: 11076
++                            Buffers: shared hit=792
++  ->  Hash Join  (cost=197022.79..197863.72 rows=20 width=98) (actual rows=20 loops=1)
++        Hash Cond: ((q.person_id)::text = b.id)
++        Buffers: shared hit=1516, temp read=48 written=117
++        ->  Seq Scan on person q  (cost=0.00..710.17 rows=34817 width=23) (actual rows=34817 loops=1)
++              Buffers: shared hit=362
++        ->  Hash  (cost=197022.54..197022.54 rows=20 width=85) (actual rows=20 loops=1)
++              Buckets: 1024  Batches: 1  Memory Usage: 10kB
++              Buffers: shared hit=1154, temp read=48 written=117
++              ->  Hash Join  (cost=196181.60..197022.54 rows=20 width=85) (actual rows=20 loops=1)
++                    Hash Cond: ((p.person_id)::text = a.id)
++                    Buffers: shared hit=1154, temp read=48 written=117
++                    ->  Seq Scan on person p  (cost=0.00..710.17 rows=34817 width=23) (actual rows=34817 loops=1)
++                          Buffers: shared hit=362
++                    ->  Hash  (cost=196181.35..196181.35 rows=20 width=72) (actual rows=20 loops=1)
++                          Buckets: 1024  Batches: 1  Memory Usage: 10kB
++                          Buffers: shared hit=792, temp read=48 written=117
++                          ->  Limit  (cost=196181.30..196181.35 rows=20 width=72) (actual rows=20 loops=1)
++                                Buffers: shared hit=792, temp read=48 written=117
++                                ->  Sort  (cost=196181.30..196214.63 rows=13333 width=72) (actual rows=20 loops=1)
++                                      Sort Key: (count(*)) DESC, a.id COLLATE "C", b.id COLLATE "C"
++                                      Sort Method: top-N heapsort  Memory: 27kB
++                                      Buffers: shared hit=792, temp read=48 written=117
++                                      ->  HashAggregate  (cost=195326.52..195826.52 rows=13333 width=72) (actual rows=2336 loops=1)
++                                            Group Key: a.id, b.id
++                                            Filter: (count(*) >= 2)
++                                            Batches: 5  Memory Usage: 8241kB  Disk Usage: 672kB
++                                            Rows Removed by Filter: 59794
++                                            Buffers: shared hit=792, temp read=48 written=117
++                                            ->  Merge Join  (cost=8382.76..171985.56 rows=3112128 width=64) (actual rows=65024 loops=1)
++                                                  Merge Cond: (a.entity_id = b.entity_id)
++                                                  Join Filter: (a.id < b.id)
++                                                  Rows Removed by Join Filter: 86954
++                                                  Buffers: shared hit=792
++                                                  ->  Sort  (cost=4191.38..4299.41 rows=43212 width=64) (actual rows=21930 loops=1)
++                                                        Sort Key: a.entity_id
++                                                        Sort Method: quicksort  Memory: 1796kB
++                                                        Buffers: shared hit=792
++                                                        ->  CTE Scan on actors a  (cost=0.00..864.24 rows=43212 width=64) (actual rows=21930 loops=1)
++                                                              Buffers: shared hit=792
++                                                  ->  Sort  (cost=4191.38..4299.41 rows=43212 width=64) (actual rows=151971 loops=1)
++                                                        Sort Key: b.entity_id
++                                                        Sort Method: quicksort  Memory: 1796kB
++                                                        ->  CTE Scan on actors b  (cost=0.00..864.24 rows=43212 width=64) (actual rows=21930 loops=1)
++Planning Time: 0.387 ms
++JIT:
++  Functions: 50
++  Options: Inlining false, Optimization false, Expressions true, Deforming true
++Execution Time: 142.188 ms
+diff --git a/docs/evidence/m2-stage6/README.md b/docs/evidence/m2-stage6/README.md
+new file mode 100644
+index 0000000..a746da0
+--- /dev/null
++++ b/docs/evidence/m2-stage6/README.md
+@@ -0,0 +1,46 @@
++# M2 阶段 6 性能与一致性验证
++
++2026-12-17 在 Windows、JDK 21、PostgreSQL 16.16 上测量。使用 DataTrust 默认抽样库 `movie_dw_sample.public`。本机 SQLite 来源文件的 SHA-256 与 runbook 不同，已核对 10 张表的行数及查询结果。结论只覆盖本机样本。
++
++## 比较引擎
++
++每组预热 2 次，记录 7 次。只计时 `engine.compare`，每轮都核对比较结论和差异数量。[原始数据](comparison.csv)包含 100、1,000、10,000 行共 18 组。下表为 10,000 行的毫秒数，验收标准为各组中位数低于 1,000 ms。
++
++| 场景 | 中位数 | 最大值 |
++|---|---:|---:|
++| 乱序 | 34.121 | 38.286 |
++| 重复行 | 21.421 | 26.780 |
++| 全部值变化 | 36.247 | 37.946 |
++| 容差内变化 | 31.243 | 39.715 |
++| 无指定键，全部值变化 | 93.682 | 110.675 |
++| 无指定键，容差内变化 | 88.674 | 103.507 |
++
++两列输入为 id 和 value，右侧按固定种子 42 打乱。无指定键时仍保留 id 列。全部值变化时每行增加 0.5，CSV 中的 `pass=false` 表示正确检出差异。容差场景每行增加 0.0000001。
++
++在 1,000 行无指定键且全部值变化时，中位数由 129.796 ms 降至 11.714 ms。[优化前数据](baseline.csv)使用 be001d1 的比较器和本阶段基准测试，设置 `-Dbenchmark.maxUnkeyed=1000`，未测旧版无键万行耗时。
++
++大组先抽样选列，再用文本分桶或数值二分缩小候选范围，最后仍按原规则逐格判断并允许重新配对。混合类型、低区分度或大量重叠候选仍可能触发大范围扫描。
++
++## PostgreSQL 与 Python Bench
++
++每组先执行一次正确性检查，再预热一次，计时 7 次 Java 执行器调用，含结果读取。对照[优化前](postgres-before.csv)和[优化后](postgres.csv)的各轮数据，最慢的 B09 中位数从 193.083 ms 降到 141.974 ms，降幅 26.5%。
++
++两人合作次数不会超过任一人的参演次数。B09 先在严格来源条件下统计参演次数，再按最低合作次数过滤。[执行计划](B09-plan.txt)显示 42,894 条关系中有 21,930 条进入配对，自连接输出从 187,703 条降到 65,024 条，哈希聚合临时磁盘用量从 7,264 kB 降到 672 kB。执行计划单次耗时与 Java 端计时分开统计。
++
++[交叉验证](crosscheck.csv)覆盖 11 条查询及 B14.series，共 336 行。Python Bench（上游 f36682f）和 Java 各自通过 golden 校验。B14 两组先将 Python 明细按 DataTrust 契约汇总，再按列逐行比较。双方原始哈希使用不同编码，12 组均不同。统一用 Bench 的 result_hash 计算后，12 组哈希和行比较全部一致。
++
++## 复现
++
++在项目根目录使用 PowerShell，准备好 JDK 21、Maven、Docker、已装载样本的默认容器和上游 Python 虚拟环境。按本机位置调整上游路径。
++
++```powershell
++mvn -B -f backend/pom.xml "-Dtest=ComparisonBenchmarkIT" test
++$env:POSTGRES_PASSWORD = docker exec datatrust-postgres printenv POSTGRES_PASSWORD
++mvn -B -f backend/pom.xml "-Dtest=*Test,*Tests,PostgresSampleIT" "-Dpostgres.benchmark=true" "-Dpostgres.explain=true" test
++if ($LASTEXITCODE -ne 0) { throw 'Java tests failed' }
++$warehouse = 'D:/amazon-movies-warehouse/amazon-movie-warehouse'
++& "$warehouse/.venv/Scripts/python.exe" -B -X utf8 scripts/crosscheck_postgres.py "$warehouse"
++python -X utf8 scripts/validate_pack.py
++```
++
++本次 Maven 使用已缓存依赖和本地空 settings 离线执行。后端 192 项测试通过，失败、错误、跳过均为 0。比较基准单独运行通过。新数据写入 `backend/target/m2-benchmark`，计划见 `backend/target/surefire-reports/TEST-*PostgresSampleIT.xml`。仅在 Java 测试成功后运行 Python，以免读取旧导出。
+diff --git a/docs/evidence/m2-stage6/baseline.csv b/docs/evidence/m2-stage6/baseline.csv
+new file mode 100644
+index 0000000..f13e592
+--- /dev/null
++++ b/docs/evidence/m2-stage6/baseline.csv
+@@ -0,0 +1,113 @@
++scenario,rows,round,elapsed_ms,pass,missing,extra,fields
++SHUFFLE,100,1,2.408,true,0,0,0
++SHUFFLE,100,2,2.029,true,0,0,0
++SHUFFLE,100,3,1.599,true,0,0,0
++SHUFFLE,100,4,1.400,true,0,0,0
++SHUFFLE,100,5,2.201,true,0,0,0
++SHUFFLE,100,6,1.729,true,0,0,0
++SHUFFLE,100,7,1.280,true,0,0,0
++DUPLICATES,100,1,4.721,true,0,0,0
++DUPLICATES,100,2,1.945,true,0,0,0
++DUPLICATES,100,3,2.010,true,0,0,0
++DUPLICATES,100,4,2.174,true,0,0,0
++DUPLICATES,100,5,1.674,true,0,0,0
++DUPLICATES,100,6,1.528,true,0,0,0
++DUPLICATES,100,7,1.254,true,0,0,0
++ALL_CHANGED,100,1,3.629,false,100,100,100
++ALL_CHANGED,100,2,3.683,false,100,100,100
++ALL_CHANGED,100,3,1.800,false,100,100,100
++ALL_CHANGED,100,4,2.240,false,100,100,100
++ALL_CHANGED,100,5,2.314,false,100,100,100
++ALL_CHANGED,100,6,2.146,false,100,100,100
++ALL_CHANGED,100,7,2.217,false,100,100,100
++TOLERANCE,100,1,1.377,true,0,0,0
++TOLERANCE,100,2,1.559,true,0,0,0
++TOLERANCE,100,3,1.524,true,0,0,0
++TOLERANCE,100,4,1.676,true,0,0,0
++TOLERANCE,100,5,0.832,true,0,0,0
++TOLERANCE,100,6,0.828,true,0,0,0
++TOLERANCE,100,7,0.775,true,0,0,0
++NO_KEY_CHANGED,100,1,5.163,false,100,100,0
++NO_KEY_CHANGED,100,2,6.509,false,100,100,0
++NO_KEY_CHANGED,100,3,6.149,false,100,100,0
++NO_KEY_CHANGED,100,4,5.731,false,100,100,0
++NO_KEY_CHANGED,100,5,6.073,false,100,100,0
++NO_KEY_CHANGED,100,6,5.232,false,100,100,0
++NO_KEY_CHANGED,100,7,6.160,false,100,100,0
++NO_KEY_TOLERANCE,100,1,2.706,true,0,0,0
++NO_KEY_TOLERANCE,100,2,3.564,true,0,0,0
++NO_KEY_TOLERANCE,100,3,3.518,true,0,0,0
++NO_KEY_TOLERANCE,100,4,2.286,true,0,0,0
++NO_KEY_TOLERANCE,100,5,2.159,true,0,0,0
++NO_KEY_TOLERANCE,100,6,2.515,true,0,0,0
++NO_KEY_TOLERANCE,100,7,2.463,true,0,0,0
++SHUFFLE,1000,1,5.764,true,0,0,0
++SHUFFLE,1000,2,5.915,true,0,0,0
++SHUFFLE,1000,3,6.605,true,0,0,0
++SHUFFLE,1000,4,5.920,true,0,0,0
++SHUFFLE,1000,5,5.512,true,0,0,0
++SHUFFLE,1000,6,6.452,true,0,0,0
++SHUFFLE,1000,7,6.313,true,0,0,0
++DUPLICATES,1000,1,4.992,true,0,0,0
++DUPLICATES,1000,2,5.817,true,0,0,0
++DUPLICATES,1000,3,7.009,true,0,0,0
++DUPLICATES,1000,4,6.254,true,0,0,0
++DUPLICATES,1000,5,5.649,true,0,0,0
++DUPLICATES,1000,6,6.349,true,0,0,0
++DUPLICATES,1000,7,5.338,true,0,0,0
++ALL_CHANGED,1000,1,9.147,false,1000,1000,1000
++ALL_CHANGED,1000,2,8.034,false,1000,1000,1000
++ALL_CHANGED,1000,3,9.069,false,1000,1000,1000
++ALL_CHANGED,1000,4,7.604,false,1000,1000,1000
++ALL_CHANGED,1000,5,7.935,false,1000,1000,1000
++ALL_CHANGED,1000,6,12.227,false,1000,1000,1000
++ALL_CHANGED,1000,7,8.475,false,1000,1000,1000
++TOLERANCE,1000,1,5.760,true,0,0,0
++TOLERANCE,1000,2,5.956,true,0,0,0
++TOLERANCE,1000,3,6.337,true,0,0,0
++TOLERANCE,1000,4,6.120,true,0,0,0
++TOLERANCE,1000,5,7.043,true,0,0,0
++TOLERANCE,1000,6,9.256,true,0,0,0
++TOLERANCE,1000,7,7.390,true,0,0,0
++NO_KEY_CHANGED,1000,1,129.796,false,1000,1000,0
++NO_KEY_CHANGED,1000,2,137.708,false,1000,1000,0
++NO_KEY_CHANGED,1000,3,140.306,false,1000,1000,0
++NO_KEY_CHANGED,1000,4,124.115,false,1000,1000,0
++NO_KEY_CHANGED,1000,5,132.275,false,1000,1000,0
++NO_KEY_CHANGED,1000,6,124.990,false,1000,1000,0
++NO_KEY_CHANGED,1000,7,126.644,false,1000,1000,0
++NO_KEY_TOLERANCE,1000,1,67.360,true,0,0,0
++NO_KEY_TOLERANCE,1000,2,66.886,true,0,0,0
++NO_KEY_TOLERANCE,1000,3,64.915,true,0,0,0
++NO_KEY_TOLERANCE,1000,4,64.334,true,0,0,0
++NO_KEY_TOLERANCE,1000,5,63.315,true,0,0,0
++NO_KEY_TOLERANCE,1000,6,62.470,true,0,0,0
++NO_KEY_TOLERANCE,1000,7,64.757,true,0,0,0
++SHUFFLE,10000,1,31.883,true,0,0,0
++SHUFFLE,10000,2,31.381,true,0,0,0
++SHUFFLE,10000,3,28.973,true,0,0,0
++SHUFFLE,10000,4,26.652,true,0,0,0
++SHUFFLE,10000,5,32.840,true,0,0,0
++SHUFFLE,10000,6,38.159,true,0,0,0
++SHUFFLE,10000,7,27.655,true,0,0,0
++DUPLICATES,10000,1,24.943,true,0,0,0
++DUPLICATES,10000,2,20.702,true,0,0,0
++DUPLICATES,10000,3,20.445,true,0,0,0
++DUPLICATES,10000,4,19.217,true,0,0,0
++DUPLICATES,10000,5,20.047,true,0,0,0
++DUPLICATES,10000,6,20.108,true,0,0,0
++DUPLICATES,10000,7,19.865,true,0,0,0
++ALL_CHANGED,10000,1,37.499,false,10000,10000,10000
++ALL_CHANGED,10000,2,42.076,false,10000,10000,10000
++ALL_CHANGED,10000,3,41.000,false,10000,10000,10000
++ALL_CHANGED,10000,4,41.506,false,10000,10000,10000
++ALL_CHANGED,10000,5,47.245,false,10000,10000,10000
++ALL_CHANGED,10000,6,44.548,false,10000,10000,10000
++ALL_CHANGED,10000,7,44.694,false,10000,10000,10000
++TOLERANCE,10000,1,26.950,true,0,0,0
++TOLERANCE,10000,2,29.707,true,0,0,0
++TOLERANCE,10000,3,29.886,true,0,0,0
++TOLERANCE,10000,4,27.508,true,0,0,0
++TOLERANCE,10000,5,29.485,true,0,0,0
++TOLERANCE,10000,6,27.764,true,0,0,0
++TOLERANCE,10000,7,29.738,true,0,0,0
+diff --git a/docs/evidence/m2-stage6/comparison.csv b/docs/evidence/m2-stage6/comparison.csv
+new file mode 100644
+index 0000000..89bd7bb
+--- /dev/null
++++ b/docs/evidence/m2-stage6/comparison.csv
+@@ -0,0 +1,127 @@
++scenario,rows,round,elapsed_ms,pass,missing,extra,fields
++SHUFFLE,100,1,2.376,true,0,0,0
++SHUFFLE,100,2,2.730,true,0,0,0
++SHUFFLE,100,3,2.603,true,0,0,0
++SHUFFLE,100,4,2.165,true,0,0,0
++SHUFFLE,100,5,4.728,true,0,0,0
++SHUFFLE,100,6,1.493,true,0,0,0
++SHUFFLE,100,7,1.457,true,0,0,0
++DUPLICATES,100,1,1.155,true,0,0,0
++DUPLICATES,100,2,1.901,true,0,0,0
++DUPLICATES,100,3,1.089,true,0,0,0
++DUPLICATES,100,4,1.253,true,0,0,0
++DUPLICATES,100,5,2.184,true,0,0,0
++DUPLICATES,100,6,1.383,true,0,0,0
++DUPLICATES,100,7,1.404,true,0,0,0
++ALL_CHANGED,100,1,2.744,false,100,100,100
++ALL_CHANGED,100,2,2.183,false,100,100,100
++ALL_CHANGED,100,3,2.298,false,100,100,100
++ALL_CHANGED,100,4,2.509,false,100,100,100
++ALL_CHANGED,100,5,2.264,false,100,100,100
++ALL_CHANGED,100,6,1.691,false,100,100,100
++ALL_CHANGED,100,7,1.704,false,100,100,100
++TOLERANCE,100,1,2.188,true,0,0,0
++TOLERANCE,100,2,1.798,true,0,0,0
++TOLERANCE,100,3,1.582,true,0,0,0
++TOLERANCE,100,4,1.479,true,0,0,0
++TOLERANCE,100,5,1.716,true,0,0,0
++TOLERANCE,100,6,1.764,true,0,0,0
++TOLERANCE,100,7,1.893,true,0,0,0
++NO_KEY_CHANGED,100,1,1.585,false,100,100,0
++NO_KEY_CHANGED,100,2,1.467,false,100,100,0
++NO_KEY_CHANGED,100,3,1.641,false,100,100,0
++NO_KEY_CHANGED,100,4,1.676,false,100,100,0
++NO_KEY_CHANGED,100,5,1.381,false,100,100,0
++NO_KEY_CHANGED,100,6,1.817,false,100,100,0
++NO_KEY_CHANGED,100,7,1.890,false,100,100,0
++NO_KEY_TOLERANCE,100,1,1.821,true,0,0,0
++NO_KEY_TOLERANCE,100,2,1.754,true,0,0,0
++NO_KEY_TOLERANCE,100,3,2.056,true,0,0,0
++NO_KEY_TOLERANCE,100,4,1.628,true,0,0,0
++NO_KEY_TOLERANCE,100,5,1.532,true,0,0,0
++NO_KEY_TOLERANCE,100,6,1.361,true,0,0,0
++NO_KEY_TOLERANCE,100,7,1.541,true,0,0,0
++SHUFFLE,1000,1,8.460,true,0,0,0
++SHUFFLE,1000,2,6.939,true,0,0,0
++SHUFFLE,1000,3,6.444,true,0,0,0
++SHUFFLE,1000,4,9.837,true,0,0,0
++SHUFFLE,1000,5,6.782,true,0,0,0
++SHUFFLE,1000,6,6.163,true,0,0,0
++SHUFFLE,1000,7,5.585,true,0,0,0
++DUPLICATES,1000,1,5.943,true,0,0,0
++DUPLICATES,1000,2,6.346,true,0,0,0
++DUPLICATES,1000,3,6.896,true,0,0,0
++DUPLICATES,1000,4,4.935,true,0,0,0
++DUPLICATES,1000,5,5.226,true,0,0,0
++DUPLICATES,1000,6,4.919,true,0,0,0
++DUPLICATES,1000,7,4.659,true,0,0,0
++ALL_CHANGED,1000,1,7.643,false,1000,1000,1000
++ALL_CHANGED,1000,2,9.001,false,1000,1000,1000
++ALL_CHANGED,1000,3,7.846,false,1000,1000,1000
++ALL_CHANGED,1000,4,7.184,false,1000,1000,1000
++ALL_CHANGED,1000,5,8.404,false,1000,1000,1000
++ALL_CHANGED,1000,6,7.926,false,1000,1000,1000
++ALL_CHANGED,1000,7,9.364,false,1000,1000,1000
++TOLERANCE,1000,1,5.418,true,0,0,0
++TOLERANCE,1000,2,5.518,true,0,0,0
++TOLERANCE,1000,3,7.080,true,0,0,0
++TOLERANCE,1000,4,6.113,true,0,0,0
++TOLERANCE,1000,5,6.708,true,0,0,0
++TOLERANCE,1000,6,6.965,true,0,0,0
++TOLERANCE,1000,7,8.001,true,0,0,0
++NO_KEY_CHANGED,1000,1,14.784,false,1000,1000,0
++NO_KEY_CHANGED,1000,2,12.736,false,1000,1000,0
++NO_KEY_CHANGED,1000,3,11.714,false,1000,1000,0
++NO_KEY_CHANGED,1000,4,11.614,false,1000,1000,0
++NO_KEY_CHANGED,1000,5,13.373,false,1000,1000,0
++NO_KEY_CHANGED,1000,6,8.796,false,1000,1000,0
++NO_KEY_CHANGED,1000,7,8.654,false,1000,1000,0
++NO_KEY_TOLERANCE,1000,1,7.331,true,0,0,0
++NO_KEY_TOLERANCE,1000,2,9.727,true,0,0,0
++NO_KEY_TOLERANCE,1000,3,9.563,true,0,0,0
++NO_KEY_TOLERANCE,1000,4,9.061,true,0,0,0
++NO_KEY_TOLERANCE,1000,5,12.134,true,0,0,0
++NO_KEY_TOLERANCE,1000,6,12.312,true,0,0,0
++NO_KEY_TOLERANCE,1000,7,11.259,true,0,0,0
++SHUFFLE,10000,1,38.286,true,0,0,0
++SHUFFLE,10000,2,35.748,true,0,0,0
++SHUFFLE,10000,3,34.121,true,0,0,0
++SHUFFLE,10000,4,35.100,true,0,0,0
++SHUFFLE,10000,5,29.604,true,0,0,0
++SHUFFLE,10000,6,26.850,true,0,0,0
++SHUFFLE,10000,7,26.915,true,0,0,0
++DUPLICATES,10000,1,19.887,true,0,0,0
++DUPLICATES,10000,2,24.144,true,0,0,0
++DUPLICATES,10000,3,26.780,true,0,0,0
++DUPLICATES,10000,4,22.127,true,0,0,0
++DUPLICATES,10000,5,21.421,true,0,0,0
++DUPLICATES,10000,6,19.374,true,0,0,0
++DUPLICATES,10000,7,19.446,true,0,0,0
++ALL_CHANGED,10000,1,36.247,false,10000,10000,10000
++ALL_CHANGED,10000,2,33.378,false,10000,10000,10000
++ALL_CHANGED,10000,3,35.973,false,10000,10000,10000
++ALL_CHANGED,10000,4,36.662,false,10000,10000,10000
++ALL_CHANGED,10000,5,35.589,false,10000,10000,10000
++ALL_CHANGED,10000,6,37.946,false,10000,10000,10000
++ALL_CHANGED,10000,7,36.674,false,10000,10000,10000
++TOLERANCE,10000,1,31.215,true,0,0,0
++TOLERANCE,10000,2,31.077,true,0,0,0
++TOLERANCE,10000,3,34.965,true,0,0,0
++TOLERANCE,10000,4,39.715,true,0,0,0
++TOLERANCE,10000,5,36.570,true,0,0,0
++TOLERANCE,10000,6,30.273,true,0,0,0
++TOLERANCE,10000,7,31.243,true,0,0,0
++NO_KEY_CHANGED,10000,1,94.909,false,10000,10000,0
++NO_KEY_CHANGED,10000,2,110.675,false,10000,10000,0
++NO_KEY_CHANGED,10000,3,92.396,false,10000,10000,0
++NO_KEY_CHANGED,10000,4,93.437,false,10000,10000,0
++NO_KEY_CHANGED,10000,5,100.019,false,10000,10000,0
++NO_KEY_CHANGED,10000,6,93.682,false,10000,10000,0
++NO_KEY_CHANGED,10000,7,90.964,false,10000,10000,0
++NO_KEY_TOLERANCE,10000,1,88.674,true,0,0,0
++NO_KEY_TOLERANCE,10000,2,82.462,true,0,0,0
++NO_KEY_TOLERANCE,10000,3,85.521,true,0,0,0
++NO_KEY_TOLERANCE,10000,4,89.856,true,0,0,0
++NO_KEY_TOLERANCE,10000,5,103.507,true,0,0,0
++NO_KEY_TOLERANCE,10000,6,91.421,true,0,0,0
++NO_KEY_TOLERANCE,10000,7,84.872,true,0,0,0
+diff --git a/docs/evidence/m2-stage6/crosscheck.csv b/docs/evidence/m2-stage6/crosscheck.csv
+new file mode 100644
+index 0000000..0268787
+--- /dev/null
++++ b/docs/evidence/m2-stage6/crosscheck.csv
+@@ -0,0 +1,13 @@
++case,rows,python_rows,python_golden,java_golden,rows_equal,passed,python_native,java_native,python_common,java_common
++B01,120,120,True,True,True,True,559fcf8601144f9c100fcec8b935eac830f901370b44d31152e33d06f5c76f7b,b7179f5b0f18328ab8a5bdf06d8d588a33c659120a774b87652017f6a0a3b4fe,559fcf8601144f9c100fcec8b935eac830f901370b44d31152e33d06f5c76f7b,559fcf8601144f9c100fcec8b935eac830f901370b44d31152e33d06f5c76f7b
++B02,15,15,True,True,True,True,a7057e95e55770ccac1e77e9fe22e3de6364ec0feefc561f330580c64a427f2e,96cbf7562c77fd096dfee1faade385914995eab82772a1674eb69dc7f741a120,a7057e95e55770ccac1e77e9fe22e3de6364ec0feefc561f330580c64a427f2e,a7057e95e55770ccac1e77e9fe22e3de6364ec0feefc561f330580c64a427f2e
++B05,7,7,True,True,True,True,2f687b3c6d098472a206e29a6b948f4d1bbe6b1a0581a74b7cbff4c236569094,742ac6f4a5934f29334131274d8b9479118bd8a7bc6bc748fe69853599818acd,2f687b3c6d098472a206e29a6b948f4d1bbe6b1a0581a74b7cbff4c236569094,2f687b3c6d098472a206e29a6b948f4d1bbe6b1a0581a74b7cbff4c236569094
++B06,1,1,True,True,True,True,c635563d28a0c273a1dc4dce4aaea9b6a63d4833582da53db7b56bcf77e2c8b7,49575a12faf41ef156950ca9de2943815461214cddbcbef573c351f99c6063fb,c635563d28a0c273a1dc4dce4aaea9b6a63d4833582da53db7b56bcf77e2c8b7,c635563d28a0c273a1dc4dce4aaea9b6a63d4833582da53db7b56bcf77e2c8b7
++B07,2,2,True,True,True,True,de16c6595f46678d3f8f22cadff8488e797aca369c835b6f3d3674841735f18d,7674120966ee27c0164f8ebbfc441fc2ebad2d8ca776c05dcb06804610c8ba63,de16c6595f46678d3f8f22cadff8488e797aca369c835b6f3d3674841735f18d,de16c6595f46678d3f8f22cadff8488e797aca369c835b6f3d3674841735f18d
++B08,25,25,True,True,True,True,7fd3dee8f1aed9dbcd168dce1a3ebfee2f3ed1c1054bb85fa06553631eea207c,e8d0835a0139e3caca9158c470ba90039135ab0ee86d2ef12b85c6994db9ac75,7fd3dee8f1aed9dbcd168dce1a3ebfee2f3ed1c1054bb85fa06553631eea207c,7fd3dee8f1aed9dbcd168dce1a3ebfee2f3ed1c1054bb85fa06553631eea207c
++B09,20,20,True,True,True,True,cd576783d27e2e57c2b5b3a850b42031877abf3ec11ce587e15881623d9dea4e,39cf3a5fd8600ff7a00e630aacfecc56809a4b7c7ab0fb679672c727f2a05f43,cd576783d27e2e57c2b5b3a850b42031877abf3ec11ce587e15881623d9dea4e,cd576783d27e2e57c2b5b3a850b42031877abf3ec11ce587e15881623d9dea4e
++B11,20,20,True,True,True,True,bcd747d718e81a29f285de24d7a4ba14c623567214c61535c4c44cccb456217d,58aeeee4505823e746b707628ddddd8f61b768816729c535c0407cd944018e81,bcd747d718e81a29f285de24d7a4ba14c623567214c61535c4c44cccb456217d,bcd747d718e81a29f285de24d7a4ba14c623567214c61535c4c44cccb456217d
++B12,117,117,True,True,True,True,e0c53e6972a9d7f9b385cca35227f2c73279aa9097747275ee511eefa5d76d6b,af63928e68e1a62f2323e538dc44b21dad7c687cdc03df79de011783c6f6f7e4,e0c53e6972a9d7f9b385cca35227f2c73279aa9097747275ee511eefa5d76d6b,e0c53e6972a9d7f9b385cca35227f2c73279aa9097747275ee511eefa5d76d6b
++B13,7,7,True,True,True,True,886079da3355403119d37b6da6865437184463972cf814444f2bdfb3f5e4a00b,e0a875311fdc7d55a7629de448a695bba49acd100767922d84f9add7defd86ef,886079da3355403119d37b6da6865437184463972cf814444f2bdfb3f5e4a00b,886079da3355403119d37b6da6865437184463972cf814444f2bdfb3f5e4a00b
++B14,1,1,True,True,True,True,81d2dfc18a5829a28e8dfe1a4a3261d11f742c324e88f6ffa7e116e5961667ea,7d89d4fb9b3a41345abf93f57ccd1d3e7e32cf93c29e1944da1a54a2abcbe686,c87b0ed5aaae33f403c874e0eaeb119932c966369f282775d011dd213a148670,c87b0ed5aaae33f403c874e0eaeb119932c966369f282775d011dd213a148670
++B14.series,1,3,True,True,True,True,59dd6275e300faaca83f6fe713b6740ad5e5918b1d45ea5d55b8f524f3c93d60,697b36552890a98159c8f684f9c0030e06027780dbae2c2faf0ee981302bbd4d,7665888ac13f4cd021c418363e5b986b5e4f8bad2f60aed4ea00825882e696d8,7665888ac13f4cd021c418363e5b986b5e4f8bad2f60aed4ea00825882e696d8
+diff --git a/docs/evidence/m2-stage6/postgres-before.csv b/docs/evidence/m2-stage6/postgres-before.csv
+new file mode 100644
+index 0000000..824f7cb
+--- /dev/null
++++ b/docs/evidence/m2-stage6/postgres-before.csv
+@@ -0,0 +1,85 @@
++case,round,elapsed_ms
++B01,1,5.204400
++B01,2,5.045900
++B01,3,4.567800
++B01,4,3.991400
++B01,5,4.094100
++B01,6,4.105700
++B01,7,4.550600
++B02,1,3.766800
++B02,2,4.095700
++B02,3,3.576900
++B02,4,3.958200
++B02,5,4.588900
++B02,6,3.503200
++B02,7,3.755200
++B05,1,15.410400
++B05,2,14.687500
++B05,3,16.269400
++B05,4,16.039200
++B05,5,15.788800
++B05,6,14.682700
++B05,7,14.496300
++B06,1,10.201200
++B06,2,15.776500
++B06,3,17.380600
++B06,4,15.824300
++B06,5,14.136900
++B06,6,15.794000
++B06,7,15.258600
++B07,1,11.846100
++B07,2,12.235800
++B07,3,11.989300
++B07,4,12.358600
++B07,5,11.906500
++B07,6,12.088800
++B07,7,12.470300
++B08,1,4.186100
++B08,2,4.668100
++B08,3,3.634800
++B08,4,3.330500
++B08,5,3.414400
++B08,6,3.389000
++B08,7,3.686200
++B09,1,190.349800
++B09,2,193.082600
++B09,3,198.582500
++B09,4,193.404900
++B09,5,192.332500
++B09,6,188.808800
++B09,7,226.826200
++B11,1,4.731200
++B11,2,4.221100
++B11,3,4.710900
++B11,4,3.877700
++B11,5,3.815800
++B11,6,3.617100
++B11,7,4.034800
++B12,1,46.235700
++B12,2,45.255800
++B12,3,46.017200
++B12,4,46.163100
++B12,5,46.266600
++B12,6,48.345800
++B12,7,44.054200
++B13,1,4.872700
++B13,2,4.678000
++B13,3,4.494100
++B13,4,4.285000
++B13,5,4.343200
++B13,6,4.702400
++B13,7,4.358300
++B14,1,15.219800
++B14,2,14.942500
++B14,3,15.771800
++B14,4,14.963900
++B14,5,16.256000
++B14,6,15.704900
++B14,7,14.857200
++B14.series,1,15.011100
++B14.series,2,14.928900
++B14.series,3,15.302900
++B14.series,4,14.434100
++B14.series,5,14.968400
++B14.series,6,14.091800
++B14.series,7,15.121300
+diff --git a/docs/evidence/m2-stage6/postgres.csv b/docs/evidence/m2-stage6/postgres.csv
+new file mode 100644
+index 0000000..5281476
+--- /dev/null
++++ b/docs/evidence/m2-stage6/postgres.csv
+@@ -0,0 +1,85 @@
++case,round,elapsed_ms
++B01,1,5.275800
++B01,2,5.210400
++B01,3,5.974600
++B01,4,5.517800
++B01,5,6.190700
++B01,6,5.444100
++B01,7,5.012500
++B02,1,4.340400
++B02,2,3.736400
++B02,3,4.532600
++B02,4,3.921400
++B02,5,3.106000
++B02,6,3.056800
++B02,7,3.227500
++B05,1,14.975100
++B05,2,14.611000
++B05,3,16.114500
++B05,4,14.796800
++B05,5,14.446500
++B05,6,13.886000
++B05,7,14.258900
++B06,1,10.377900
++B06,2,10.485200
++B06,3,10.382100
++B06,4,9.959000
++B06,5,9.681700
++B06,6,10.162100
++B06,7,9.771900
++B07,1,12.470800
++B07,2,11.821400
++B07,3,11.977000
++B07,4,13.448300
++B07,5,11.372400
++B07,6,10.872300
++B07,7,11.091000
++B08,1,3.284500
++B08,2,3.506800
++B08,3,4.443700
++B08,4,3.681900
++B08,5,3.294900
++B08,6,3.636200
++B08,7,3.757100
++B09,1,140.602400
++B09,2,140.795500
++B09,3,143.951300
++B09,4,141.973900
++B09,5,144.488800
++B09,6,141.307600
++B09,7,142.820600
++B11,1,3.514400
++B11,2,3.502700
++B11,3,3.390200
++B11,4,3.129900
++B11,5,4.016300
++B11,6,3.837500
++B11,7,3.882700
++B12,1,45.686500
++B12,2,46.745700
++B12,3,43.958100
++B12,4,43.314500
++B12,5,43.254900
++B12,6,42.959900
++B12,7,42.867200
++B13,1,4.579400
++B13,2,4.362300
++B13,3,4.789800
++B13,4,4.475200
++B13,5,4.411200
++B13,6,3.946800
++B13,7,4.360600
++B14,1,14.506500
++B14,2,14.249900
++B14,3,14.907000
++B14,4,14.227000
++B14,5,14.298600
++B14,6,14.032800
++B14,7,14.236500
++B14.series,1,14.321400
++B14.series,2,15.322200
++B14.series,3,16.195900
++B14.series,4,15.130700
++B14.series,5,14.721400
++B14.series,6,14.684700
++B14.series,7,13.779100
+diff --git a/docs/testing.md b/docs/testing.md
+index 80cfd82..42fc512 100644
+--- a/docs/testing.md
++++ b/docs/testing.md
+@@ -66,6 +66,8 @@
+ 
+ ## 5. 与 bench 交叉验证
+ 
++M2 已完成 PostgreSQL 的 12 组验证。[实测数据与复现步骤](evidence/m2-stage6/README.md)保留双方原始哈希，下面的哈希比较使用同一列投影和同一编码。
++
+ ```text
+ 同一 golden + 同一查询 + 同一引擎
+   Python bench 跑一次 → hash_py
+diff --git a/packs/movie-dw/queries/postgres/B09.sql b/packs/movie-dw/queries/postgres/B09.sql
+index b1a3244..ccfd1a5 100644
+--- a/packs/movie-dw/queries/postgres/B09.sql
++++ b/packs/movie-dw/queries/postgres/B09.sql
+@@ -1,11 +1,15 @@
+ -- B09 | M2 | golden/B09.json
+ -- 按全部类型统计。entity_person 主键保证同一演员在同一影片只有一条 actor 边。
+ -- 先用固定 ID 顺序排除自身和反向组合，再对入榜的演员对查询姓名。
+-WITH actors AS (
+-    SELECT entity_id, person_id COLLATE "C" AS id
++-- 任意两人合作次数不超过其中任一人的参演数，先排除不可能达到门槛的演员。
++WITH appearances AS (
++    SELECT entity_id, person_id COLLATE "C" AS id,
++           count(*) OVER (PARTITION BY person_id) AS film_count
+     FROM public.entity_person
+     WHERE role = 'actor'
+       AND (NOT :strict OR sources IN ('imdb', 'imdb,page'))
++), actors AS (
++    SELECT entity_id, id FROM appearances WHERE film_count >= :min_collaborations
+ ), ranked AS (
+     SELECT a.id AS person1_id, b.id AS person2_id, count(*) AS collaboration_count
+     FROM actors a
+diff --git a/scripts/crosscheck_postgres.py b/scripts/crosscheck_postgres.py
+new file mode 100644
+index 0000000..192659a
+--- /dev/null
++++ b/scripts/crosscheck_postgres.py
+@@ -0,0 +1,103 @@
++"""Compare Java PostgresSampleIT output with Amazon Movies' Python Bench, read-only."""
++import argparse
++import csv
++import json
++import os
++import sys
++from pathlib import Path
++from statistics import median
++
++ROOT = Path(__file__).resolve().parents[1]
++RUN = ROOT / "backend/target/m2-benchmark"
++CASES = "B01 B02 B05 B06 B07 B08 B09 B11 B12 B13 B14 B14.series".split()
++
++
++def summarize_series(rows):
++    """B14 Bench emits film details, while DataTrust specifies a single summary row."""
++    first = rows[0]
++    return [dict(entity_count=len(rows),
++                 product_count=sum(r["product_count"] for r in rows),
++                 review_count=sum(r["review_count"] for r in rows),
++                 first_entity_id=first["entity_id"], first_title=first["display_title"],
++                 first_year=first["year"], first_version_count=len(json.loads(first["products"])),
++                 first_product_count=first["product_count"], first_review_count=first["review_count"])]
++
++
++def load(path):
++    return json.loads(path.read_text(encoding="utf-8"))
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("warehouse", type=Path, help="Amazon Movies checkout with bench/ and warehouse/")
++    args = parser.parse_args()
++    source = args.warehouse.resolve()
++    sys.path.insert(0, str(source))
++    from bench.compare import check_golden, compare_rows, result_hash
++    from warehouse.relational.adapter import Adapter
++    from psycopg.conninfo import make_conninfo
++
++    os.environ["RELATIONAL_SCHEMA"] = "public"
++    os.environ["RELATIONAL_DSN"] = make_conninfo(
++        host="127.0.0.1", port=5432, dbname="movie_dw_sample", user="datatrust",
++        password=os.environ["POSTGRES_PASSWORD"],
++        options="-c default_transaction_read_only=on -c statement_timeout=60000",
++    )
++    # The adapter calls the canonical table names "full". The database itself is the sample.
++    adapter = Adapter(scope="full", base_tables=True)
++    checks = []
++    timings = []
++    try:
++        adapter.connect()
++        target = adapter.connection.execute(
++            "SELECT current_database() AS db, current_schema() AS s, current_setting('transaction_read_only') AS ro"
++        ).fetchone()
++        if target != {"db": "movie_dw_sample", "s": "public", "ro": "on"}:
++            raise RuntimeError("Unexpected database, schema or transaction mode")
++        print(adapter.engine_version, target)
++        for name in CASES:
++            query = name.split(".")[0]
++            file = name + ".json"
++            jd = load(RUN / "java" / file)
++            golden = load(ROOT / "packs/movie-dw/golden" / file)
++            path = source / "bench/catalog/golden" / file
++            upstream = load(path)
++            if jd["goldenVersion"] != upstream["dataset_version"] or jd["columns"] != golden["columns"]:
++                raise ValueError(f"{name} version or output mismatch")
++            if jd["params"] != {k: v for k, v in upstream["params"].items() if v is not None}:
++                raise ValueError(f"{name} parameter mismatch")
++            py = adapter.execute(query, jd["params"])
++            native = check_golden(py, upstream["columns"], path)
++            columns = jd["columns"]
++            projected = summarize_series(py) if query == "B14" else py
++            java_rows = [dict(zip(columns, row, strict=True)) for row in jd["rows"]]
++            expected = [dict(zip(columns, row, strict=True)) for row in golden["rows"]]
++            same = compare_rows(projected, java_rows, columns)["equal"]
++            baseline = compare_rows(java_rows, expected, columns)["equal"]
++            py_hash = result_hash(projected, columns)
++            jd_hash = result_hash(java_rows, columns)
++            passed = native["equal"] and baseline and same and py_hash == jd_hash
++            checks.append(dict(case=name, rows=len(java_rows), python_rows=len(py),
++                               python_golden=native["equal"], java_golden=baseline,
++                               rows_equal=same, passed=passed, python_native=native["result_hash"],
++                               java_native=jd["resultHash"], python_common=py_hash, java_common=jd_hash))
++            times = [v / 1e6 for v in jd["elapsedNs"]]
++            if len(times) != 7:
++                raise ValueError(f"{name} missing benchmark rounds")
++            timings.extend(dict(case=name, round=i, elapsed_ms=f"{v:.6f}") for i, v in enumerate(times, 1))
++            print(f"{name} rows={len(java_rows)} median={median(times):.3f} ms "
++                  f"max={max(times):.3f} ms pass={passed}")
++    finally:
++        adapter.close()
++
++    for filename, records in [("crosscheck.csv", checks), ("postgres.csv", timings)]:
++        with (RUN / filename).open("w", newline="", encoding="utf-8") as output:
++            writer = csv.DictWriter(output, fieldnames=records[0], lineterminator="\n")
++            writer.writeheader()
++            writer.writerows(records)
++    if not all(c["passed"] for c in checks):
++        raise SystemExit("Cross-check failed. See crosscheck.csv")
++
++
++if __name__ == "__main__":
++    main()

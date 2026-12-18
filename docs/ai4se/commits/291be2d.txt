@@ -1,0 +1,288 @@
+commit 291be2d96bc92cf370df927eca09bbbaf1ff2ce0
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Thu Dec 10 16:31:40 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Thu Dec 10 16:31:40 2026 +0800
+
+    docs: align query counts, gate policy v1.0, add scripts README
+---
+ .../example/datatrust/executor/postgres/README.md  |  8 +++----
+ docs/ai4se/phase-1-scaffold.md                     |  2 +-
+ docs/engine-postgres.md                            |  6 ++---
+ docs/runbook.md                                    |  3 ++-
+ packs/movie-dw/gate.yaml                           |  5 +++--
+ packs/movie-dw/queries/hive/README.md              | 15 +++++++------
+ packs/movie-dw/queries/neo4j/README.md             | 21 ++++++++---------
+ packs/movie-dw/queries/postgres/README.md          | 16 ++++++++-----
+ scripts/README.md                                  | 26 ++++++++++++++++++++++
+ 9 files changed, 68 insertions(+), 34 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/executor/postgres/README.md b/backend/src/main/java/com/example/datatrust/executor/postgres/README.md
+index 22ca957..afe59da 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/postgres/README.md
++++ b/backend/src/main/java/com/example/datatrust/executor/postgres/README.md
+@@ -7,7 +7,7 @@
+ - JDBC 连接池、只读连接、语句超时、最大行数。
+ - PostgreSQL 方言处理：类型映射、`numeric`/`float8` 精度、时区。
+ - 结构自省：表、字段、主键、外键、行数。
+-- 实现 **11 条查询**：B01、B02、B05–B09、B11、B12–B14。
++- 实现 **13 条查询**：B01–B09、B11–B14。
+ - Testcontainers PostgreSQL 集成测试。
+ 
+ ## 关键点
+@@ -21,12 +21,12 @@
+ 
+ - D1：Testcontainers + 连接配置。
+ - D2：introspection + B01/B02。
+-- D3–D4：B05–B09。
++- D3–D4：B03–B09。
+ - D5：24 项断言清单 + 前 6 项实现。
+ 
+ ## DoD
+ 
+-- 11 条查询与 golden 一致（允许 `1e-6` 浮点容差）。
++- 13 条查询与 golden 一致（允许 `1e-6` 浮点容差）。
+ - 只读与超时生效。
+ - 集成测试在 CI 可跑。
+ - `docs/engine-postgres.md` 记录方言差异与坑。
+@@ -34,4 +34,4 @@
+ ## 相关
+ 
+ - [契约](../../../../../../../../../docs/contracts.md)
+-- [查询分配](../../../../../../../../../docs/roles.md#6-查询实现分配)
++- [查询分配](../../../../../../../../../docs/roles.md#5-查询实现分配)
+diff --git a/docs/ai4se/phase-1-scaffold.md b/docs/ai4se/phase-1-scaffold.md
+index cee5ce5..d730af5 100644
+--- a/docs/ai4se/phase-1-scaffold.md
++++ b/docs/ai4se/phase-1-scaffold.md
+@@ -78,7 +78,7 @@
+ | M4 第一周做 B09/S01 | 增加 B01/B02，提前验证执行器 | 先打通最小链路 |
+ | M1 负责所有报告导出 | 质量报告渲染交给 M2 | 负载再平衡 |
+ 
+-> **2026-12-10 调整（本记录之后发生，保留原文以便追溯）**：前端主责由 M4 改为 M1；比较引擎归 M2，异步编排归 M3；三块深度分工见 [`../roadmap.md`](../roadmap.md) 与 [`../roles.md`](../roles.md)。
++> **2026-12-10 调整（本记录之后发生，保留原文以便追溯）**：前端主责由 M4 改为 M1；比较引擎归 M2，异步编排归 M3；B03/B04 也做 PG，因此 M2 实际为 **13 条**（原表写 11 条）。三块深度分工见 [`../roadmap.md`](../roadmap.md) 与 [`../roles.md`](../roles.md)。
+ 
+ ### 拒绝 / 未采纳
+ 
+diff --git a/docs/engine-postgres.md b/docs/engine-postgres.md
+index a48d184..702833b 100644
+--- a/docs/engine-postgres.md
++++ b/docs/engine-postgres.md
+@@ -9,9 +9,9 @@
+ - 驱动：`org.postgresql:postgresql`
+ - 连接串示例：`jdbc:postgresql://localhost:5432/movie_dw`
+ 
+-## 查询范围（11 条）
++## 查询范围（13 条）
+ 
+-B01、B02、B05、B06、B07、B08、B09、B11、B12、B13、B14。
++B01–B09、B11–B14（共 13 条；B03/B04 也做 PG 实现）。
+ 
+ ## 方言与坑
+ 
+@@ -41,7 +41,7 @@ mvn -f backend/pom.xml test -Dtest=PostgresExecutorTest
+ 
+ ## 待办
+ 
+-- [ ] 第一周补全 11 条 SQL 与文件头注释。
++- [ ] 第一周补全 13 条 SQL 与文件头注释。
+ - [ ] 记录每条查询的实际耗时与执行计划。
+ - [ ] 与 bench 的 Python 结果做 B01/B02/B09 交叉验证。
+ - [ ] 补充索引建议（只记录，不改上游 schema）。
+diff --git a/docs/runbook.md b/docs/runbook.md
+index ad9df48..028f6de 100644
+--- a/docs/runbook.md
++++ b/docs/runbook.md
+@@ -1,6 +1,6 @@
+ # 运行手册
+ 
+-> Owner：M3 ｜ 更新：2026-12-09
++> Owner：M3 ｜ 更新：2026-12-10
+ 
+ ## 1. 前置条件
+ 
+@@ -64,6 +64,7 @@ product_genre: 25612  review: 63740
+ M2 的第一项任务是提供 `packs/movie-dw/queries/postgres/` 与一个可重复的导入脚本，
+ 把 `sample.sqlite` 的 11 张表装载进 `movie_dw`，并保证：
+ 
++- 建表 DDL 以交付包内的 `建表参考.sql` 为准，**不要**从 SQLite 类型直接猜 PG 类型；
+ - 导入后行数与上表一致；
+ - 重复执行不产生重复数据（先 `TRUNCATE` 或幂等 upsert）；
+ - 导入脚本与查询实现分开，golden 不因导入方式改变。
+diff --git a/packs/movie-dw/gate.yaml b/packs/movie-dw/gate.yaml
+index 5eaa13d..973725c 100644
+--- a/packs/movie-dw/gate.yaml
++++ b/packs/movie-dw/gate.yaml
+@@ -1,8 +1,9 @@
+-# Gate 策略 v0.1
++# Gate 策略 v1.0（100% 验收口径）
+ # 与 backend/gate 的默认策略一致；可在运行请求中覆盖。
+-
++# 判定顺序：任一未豁免失败 → BLOCK；全部通过且有 ACCEPTED 豁免 → WARN；全部通过 → PASS。
+ gate:
+   policy:
++    requireAllPass: true
+     blockOnCaseFailure: true
+     blockOnCriticalAssertion: true
+     blockOnCoreQueryFailure: true
+diff --git a/packs/movie-dw/queries/hive/README.md b/packs/movie-dw/queries/hive/README.md
+index af9947b..3168fb4 100644
+--- a/packs/movie-dw/queries/hive/README.md
++++ b/packs/movie-dw/queries/hive/README.md
+@@ -1,12 +1,12 @@
+ # queries/hive — Hive / Spark 查询实现
+ 
+-> Owner：**M3** ｜ 共 **10 条**
++> Owner：**M3** ｜ 数量：**10 条**
+ 
+ ## 文件
+ 
+ | 文件 | 用例 | 说明 |
+ |---|---|---|
+-| `B01.sql` | 年度电影数 | 先做通 |
++| `B01.sql` | 年度电影数 | 先做 |
+ | `B02.sql` | 年度评论量与均分 | 电影过滤 |
+ | `B03.sql` | 月度/季度评论量 | 补 0 逻辑 |
+ | `B04.sql` | 周几评论量 | 固定 7 行 |
+@@ -20,12 +20,13 @@
+ ## 约定
+ 
+ - 命名参数与 PG 保持一致，便于套件复用。
+-- Hive 不支持的部分（如某些窗口/日期函数）在文件头注明替代方案。
+-- 结果列顺序与 `queries.yaml` 一致。
+-- 无法 live 运行时，用 `fixtures/hive/<CASE>.json` 回放。
++- Hive 不支持的部分（某些窗口/日期函数）在文件头注明替代方案。
++- 结果列顺序与 `suite.yaml` 的 `output` 一致。
++- 无法 live 运行时，用 [`../../fixtures/queryresult/`](../../fixtures/queryresult/) 回放。
+ - 性能数字标注来源，不与 PG 直接下结论。
+ 
+ ## 参考
+ 
+-- 上游参考 SQL：`bench/catalog/reference/<CASE>.sql`
+-- 上游结果：`bench/results/*/`
++- 语义参考 SQL：ETL 项目 `bench/catalog/reference/<CASE>.sql`（只读）
++- golden：[`../../golden/`](../../golden/)
++- 上游结果：ETL 项目 `bench/results/*/`
+diff --git a/packs/movie-dw/queries/neo4j/README.md b/packs/movie-dw/queries/neo4j/README.md
+index ff161c8..24ea283 100644
+--- a/packs/movie-dw/queries/neo4j/README.md
++++ b/packs/movie-dw/queries/neo4j/README.md
+@@ -1,33 +1,34 @@
+ # queries/neo4j — Cypher 查询实现
+ 
+-> Owner：**M4** ｜ 共 **12 条**
++> Owner：**M4** ｜ 数量：**12 条**
+ 
+ ## 文件
+ 
+ | 文件 | 用例 | 说明 |
+ |---|---|---|
+-| `B01.cypher` | 年度电影数 | 先做通 |
++| `B01.cypher` | 年度电影数 | 先做 |
+ | `B02.cypher` | 年度评论量与均分 | 电影过滤 |
+ | `B05.cypher` | 片名检索与版本数 | 聚合 |
+ | `B06.cypher` | 导演作品数 | `strict` |
+ | `B07.cypher` | 演员参演/主演作品数 | `ordering` |
+ | `B08.cypher` | 类型电影数 | 去重 |
+ | `B09.cypher` | 演员—演员合作 TopN | 最重 |
+-| `B10.cypher` | 导演—演员合作 TopN | 图特色 |
++| `B10.cypher` | 导演—演员合作 TopN | 图特有 |
+ | `B11.cypher` | 高分电影 TopN | 精度 |
+-| `S01.cypher` | 实体全景 | 数组 JSON |
+-| `S02.cypher` | 类型内演员组合 | 图特色 |
+-| `S03.cypher` | 正面评价占比 | 图特色 |
++| `S01.cypher` | 实体全景 | 数组转 JSON |
++| `S02.cypher` | 类型内演员组合 | 图特有 |
++| `S03.cypher` | 正面评价占比 | 图特有 |
+ 
+ ## 约定
+ 
+-- 参数：`$yearFrom`、`$limit`（与 YAML 中的 snake_case 做映射）。
++- 参数：`$yearFrom`、`$limit`（与 YAML 的 snake_case 做映射）。
+ - 只读：只用 `MATCH` / `RETURN` / `WITH`，禁止写操作。
+-- 返回列顺序与 `queries.yaml` 的 `output` 一致。
++- 返回列顺序与 `suite.yaml` 的 `output` 一致。
+ - 列表/映射必须稳定排序，否则哈希不稳定。
+ - 文件头注释：用例、owner、golden、限制。
+ 
+ ## 参考
+ 
+-- 上游参考 SQL 仅作语义参考，Cypher 需独立实现。
+-- golden：`bench/catalog/golden/<CASE>.json`
++- 上游 SQL 仅作语义参考，Cypher 需独立实现。
++- golden：[`../../golden/`](../../golden/)
++- 图结果归一化：[`../../../../docs/engine-neo4j.md`](../../../../docs/engine-neo4j.md)
+diff --git a/packs/movie-dw/queries/postgres/README.md b/packs/movie-dw/queries/postgres/README.md
+index e6ed067..3b99368 100644
+--- a/packs/movie-dw/queries/postgres/README.md
++++ b/packs/movie-dw/queries/postgres/README.md
+@@ -1,13 +1,15 @@
+ # queries/postgres — PostgreSQL 查询实现
+ 
+-> Owner：**M2** ｜ 共 **11 条**
++> Owner：**M2** ｜ 数量：**13 条**
+ 
+ ## 文件
+ 
+ | 文件 | 用例 | 说明 |
+ |---|---|---|
+-| `B01.sql` | 年度电影数 | 先做通 |
++| `B01.sql` | 年度电影数 | 先做；`entity.year` 非空 |
+ | `B02.sql` | 年度评论量与均分 | 过滤 `v8_class='movie'` |
++| `B03.sql` | 月度/季度评论量 | `granularity` 参数；无评论期间补 0 |
++| `B04.sql` | 周几评论量 | 固定 7 行；周一=1 |
+ | `B05.sql` | 片名检索与版本数 | 标题大小写不敏感 |
+ | `B06.sql` | 导演作品数 | `strict` 口径 |
+ | `B07.sql` | 演员参演/主演作品数 | `ordering` 数字判断 |
+@@ -20,13 +22,15 @@
+ 
+ ## 约定
+ 
+-- 命名参数：`:year_from`、`:limit`。
++- 命名参数：`:year_from`、`:limit`，与 `suite.yaml` 的 `params` 同名。
+ - 文件头注释：用例、owner、golden 路径、已知限制。
+-- 结果列顺序必须与 `queries.yaml` 的 `output` 一致。
++- 结果列顺序必须与 `suite.yaml` 的 `output` 一致。
+ - 不在 SQL 中做展示格式化（保留原始值，交给归一化）。
+ - 只读：不写临时表，必要时用 CTE。
++- `strict=true` 时人物边与类型只取 IMDb 来源，口径见 `docs/engine-postgres.md`。
+ 
+ ## 参考
+ 
+-- 上游参考 SQL：`bench/catalog/reference/<CASE>.sql`
+-- golden：`bench/catalog/golden/<CASE>.json`
++- 语义参考 SQL：ETL 项目 `bench/catalog/reference/<CASE>.sql`（只读，不复制）
++- golden：[`../../golden/`](../../golden/)
++- 数据导入：[`../../../../docs/runbook.md`](../../../../docs/runbook.md) §2.1
+diff --git a/scripts/README.md b/scripts/README.md
+new file mode 100644
+index 0000000..6313112
+--- /dev/null
++++ b/scripts/README.md
+@@ -0,0 +1,26 @@
++# scripts — 仓库级工具
++
++> Owner：M1 ｜ 只在本地或 CI 运行，不属于后端运行时。
++
++| 脚本 | 用途 | 输入 | 输出 |
++|---|---|---|---|
++| `import_golden.py` | 把 ETL bench golden 转成 DataTrust 契约格式 | `bench/catalog/golden/` | `packs/movie-dw/golden/` |
++
++## import_golden.py
++
++```bash
++python scripts/import_golden.py \
++  --source "../数据存储与分析/final/bench/catalog/golden" \
++  --target packs/movie-dw/golden
++```
++
++- 只做结构转换，不重算数值。
++- bench 的 `rows` 是对象数组；输出是按 `columns` 顺序的数组。
++- 文件名带变体的（`B03.quarter`、`B14.series`）会写入 `variant` 字段。
++- 覆盖已有文件前请确认 `goldenVersion` 是否变化；变化必须通知全员。
++
++## 约定
++
++- 脚本必须可重复执行，输出稳定（同样的输入得到同样的字节）。
++- 不把凭据、绝对路径写进脚本；路径用参数传入。
++- 生成物进仓库，生成脚本也进仓库，保证可追溯。

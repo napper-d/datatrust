@@ -1,0 +1,113 @@
+commit 6f373fecf2d674119adaeccef4c6fcfe6ecf03d5
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Fri Dec 11 00:33:00 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Fri Dec 11 00:33:00 2026 +0800
+
+    docs: clarify golden vs actual, and single-node Hive sufficiency
+    
+    - golden is a specification answer (SQLite reference), not a physical truth
+    - actual must be produced independently by the engine under test
+    - single-node Hive/Spark local is sufficient: dialect differences, not distribution, drive the results
+    - list concrete dialect traps for B02/B03/B04/B09
+---
+ docs/decisions/ADR-0004-hive-fixture.md |  2 ++
+ docs/engine-hive.md                     | 34 +++++++++++++++++++++------------
+ docs/tasks/m3.md                        |  2 ++
+ packs/movie-dw/golden/README.md         | 12 ++++++++++++
+ 4 files changed, 38 insertions(+), 12 deletions(-)
+
+diff --git a/docs/decisions/ADR-0004-hive-fixture.md b/docs/decisions/ADR-0004-hive-fixture.md
+index 4d49abc..f442bc1 100644
+--- a/docs/decisions/ADR-0004-hive-fixture.md
++++ b/docs/decisions/ADR-0004-hive-fixture.md
+@@ -56,6 +56,8 @@ Hive 启动慢、环境重、现场网络/资源不可控。
+ - 新增 `test_result.evidence_source`（V4），取值 `LIVE` / `RECORDED` / `SYNTHETIC`。
+ - `SYNTHETIC`（从 golden 复制的 fixture）只用于开发与单测，**不得进入验收运行**；否则等于 golden 与自身比较。
+ - `warnOnFixtureOnly` 只对 `RECORDED` 生效，不对 `SYNTHETIC` 生效——`SYNTHETIC` 应直接被拒绝。
++- **“环境重”需要修正**：本项目只验证查询语义，**单机 Hive 或 Spark local 模式就够**，不需要集群。分片、分桶、广播 join 只影响性能，不影响 33 条查询的结果。
++- 因此本 ADR 的选项 3 仍然成立，但“现场 live”的门槛比最初估计低：`SparkSession.enableHiveSupport()` 的 local 模式即可产生 `LIVE` / `RECORDED` 证据。
+ 
+ ## 未采纳
+ 
+diff --git a/docs/engine-hive.md b/docs/engine-hive.md
+index bc137b8..16333d8 100644
+--- a/docs/engine-hive.md
++++ b/docs/engine-hive.md
+@@ -13,18 +13,28 @@
+ 
+ B01、B02、B03、B04、B05、B06、B07、B08、B09、B11。
+ 
+-## 方言与坑
+-
+-| 主题 | 说明 |
+-|---|---|
+-| 类型 | 隐式转换少，显式 `CAST`；`decimal` 精度要固定 |
+-| NULL 排序 | 与 PG 不同，必要时显式处理 |
+-| 日期 | `year()` / `month()` / `date_format` 与 PG 不一致 |
+-| 补 0 | B03/B04 需要构造完整周期序列再左连接 |
+-| 字符串 | `lower()`、`like` 行为需实测 |
+-| 聚合 | `collect_list` 顺序不稳定，输出前要排序 |
+-| 性能 | 启动与编译慢，不适合现场临时跑 |
+-| 事务 | 无事务，不能做写操作 |
++## 单机就够：差异来自方言，不来自分布式
++
++本项目要验证的是**查询语义**是否一致，不是集群性能。因此：
++
++- **单机 Hive（local metastore + 本地文件系统）或 Spark local 模式完全够用。**
++- 分片、分桶、广播 join、CBO 只影响**执行计划与耗时**，不影响本项目 33 条查询的**结果语义**。
++- 所以不要为了“像生产”去搭集群；单机跑通一次，就能拿到合法的 `LIVE` / `RECORDED` 证据。
++
++单机模式唯一削弱的是**性能对比**的代表性，这一项本来就不写进硬承诺。
++
++## 方言与坑（会真实改变结果，不是理论差异）
++
++| 用例 | SQLite 参考写法 | Hive 上的问题 | 后果 |
++|---|---|---|---|
++| B02 均分 | `ROUND(AVG(rating), 3)`，`rating` 是 REAL | Hive `avg()` 返回 `double`；PG 若列为 `numeric` 则返回精确十进制 | 同一条数据 PG 得 `4.300`，Hive 得 `4.3000000000000007`；精确比较会误报，比较层必须带容差 |
++| B03 季度 | `(month + 2) / 3` 是整数除法 | Hive 的 `/` 返回 `double`，`(2+2)/3 = 1.333...` | 必须 `CAST(... AS INT)` 或 `floor()`，否则 `period` 变成 `2010-Q1.333` |
++| B04 周几 | `((strftime('%w') + 6) % 7) + 1`，SQLite 里周日=0 | Hive `dayofweek()` 是 1=周日…7=周六；`date_format(d,'u')` 才是 1=周一…7=周日 | 用错函数会让 7 行**整体错位一天**，且行数仍然正确，很难一眼看出 |
++| B03/B04 补 0 | `WITH RECURSIVE` 生成完整周期 | 多数 Hive 版本不支持 `WITH RECURSIVE` | 需要改成显式 `UNION ALL` 序列或数字表 |
++| B09 布尔参数 | `:strict = 0` | Hive 用 `boolean`，没有 `0/1` 隐式等价 | 参数绑定与 SQL 写法都要改 |
++| B09 关联键 | `person_id` 在 SQLite 是 TEXT | Hive 中 `string` 与 `bigint` join 的隐式转换规则不同 | 类型不一致时可能静默丢行 |
++
++这些差异在单机模式下**一模一样存在**，因为它们是解析器、类型系统和函数集的问题，与是否分布式无关。
+ 
+ ## 演示策略
+ 
+diff --git a/docs/tasks/m3.md b/docs/tasks/m3.md
+index f1c7ab3..757dcc3 100644
+--- a/docs/tasks/m3.md
++++ b/docs/tasks/m3.md
+@@ -71,6 +71,8 @@ public interface RunOrchestrator {
+ 
+ > **D3 是一个决策点**：如果到 D3 结束还起不来 Hive/Spark，就停止折腾环境，转为“适配器 + SQL + fixture 回放 + 报告标注未验证”，把时间投到 JMS 深度块上。
+ > 不要在环境上耗到 D5——JMS 是本项目 3 个亮点之一，权重更高。
++>
++> **只需要单机**：Hive local metastore 或 `SparkSession.enableHiveSupport()` 的 local 模式就够。本项目验证的是查询语义，不是集群性能；分片/分桶/广播 join 不改变结果，只改变耗时。
+ 
+ ## 7. 验收命令
+ 
+diff --git a/packs/movie-dw/golden/README.md b/packs/movie-dw/golden/README.md
+index 8fb5afd..acc1098 100644
+--- a/packs/movie-dw/golden/README.md
++++ b/packs/movie-dw/golden/README.md
+@@ -49,6 +49,18 @@
+ - `variant` 字段只在同一用例有多个 golden 时出现（B03、B14）。
+ - `goldenVersion` 记录数据版本；与 `test_result.golden_version` 对齐，便于回答“这条结论基于哪版数据”。
+ 
++## golden 是什么，不是什么
++
++**是**：项目采用的**口径标准答案**。它由 ETL bench 的 SQLite 参考 SQL 在抽样库上执行得到，再经人工确认。它回答的是“按这套业务口径，正确结果应该长什么样”。
++
++**不是**：物理真理，也不是被测引擎的输出。
++
++因此：
++
++- golden **不需要**由 Hive / PG / Neo4j 产生。用 SQLite 参考实现产生完全合法，因为 SQLite 在这里扮演的是“口径说明书”，不是被测对象。
++- golden 也**不能**拿去冒充某个引擎的实际结果。比较的意义在于 `actual(被测引擎) == golden`，两边必须独立产生；否则就是 `golden == golden`，什么也没验证。
++- 当某个引擎与 golden 不一致时，先判断是引擎实现偏离了口径，还是 golden 本身的口径需要修订。**改 golden 必须走版本升级，并在运行记录里留痕。**
++
+ ## 规则
+ 
+ - 浮点值保留原始精度，不在 golden 里预先四舍五入。

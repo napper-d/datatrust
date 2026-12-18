@@ -1,0 +1,340 @@
+commit 30bf253786857507d13213070ee552b67dc2bf52
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Mon Dec 14 18:49:23 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Mon Dec 14 18:49:23 2026 +0800
+
+    fix(ui): stop the run status from impersonating the gate verdict
+    
+    A finished run now reads 已完成 instead of 通过, so it no longer sits next to a 阻断 gate. The overview KPI counts consistency results instead of mixing results with cases, and the runs table shows completed cases. The diff table renders whatever key columns the suite declares instead of a hardcoded 年份 column, so composite-key cases work and no value is printed three times.
+---
+ .../example/datatrust/suite/CaseDiffComposer.java  |  6 ++-
+ .../datatrust/suite/CaseDiffComposerTest.java      |  1 +
+ frontend/src/components/ui.jsx                     |  4 ++
+ frontend/src/data/adapters.js                      |  9 ++--
+ frontend/src/pages/Diff.jsx                        | 55 +++++++++++++++++-----
+ frontend/src/pages/Evidence.jsx                    |  2 +-
+ frontend/src/pages/Overview.jsx                    |  8 +++-
+ frontend/src/pages/Runs.jsx                        | 12 ++---
+ frontend/src/styles.css                            | 12 ++++-
+ 9 files changed, 81 insertions(+), 28 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CaseDiffComposer.java b/backend/src/main/java/com/example/datatrust/suite/CaseDiffComposer.java
+index 325397a..8d09785 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/CaseDiffComposer.java
++++ b/backend/src/main/java/com/example/datatrust/suite/CaseDiffComposer.java
+@@ -128,6 +128,10 @@ public class CaseDiffComposer {
+             Map<String, Object> row = new LinkedHashMap<>();
+             row.put("key", key);
+             if (expected != null) {
++                // 行标识列提到顶层，差异页据此渲染「这一行是谁」，不必知道具体是哪张表。
++                for (String column : keyColumns) {
++                    hoist(row, columns, expected, column);
++                }
+                 hoist(row, columns, expected, "title");
+                 hoist(row, columns, expected, "year");
+             }
+@@ -161,7 +165,7 @@ public class CaseDiffComposer {
+                 status = "MATCH";
+             }
+             row.put("status", status);
+-            counts.merge(status.toLowerCase(Locale.ROOT), 1, Integer::sum);
++            counts.merge("MATCH".equals(status) ? "matched" : status.toLowerCase(Locale.ROOT), 1, Integer::sum);
+             total++;
+             if (!"MATCH".equals(status) && diffRows.size() < MAX_ROWS) {
+                 diffRows.add(row);
+diff --git a/backend/src/test/java/com/example/datatrust/suite/CaseDiffComposerTest.java b/backend/src/test/java/com/example/datatrust/suite/CaseDiffComposerTest.java
+index f5918b7..59bbe76 100644
+--- a/backend/src/test/java/com/example/datatrust/suite/CaseDiffComposerTest.java
++++ b/backend/src/test/java/com/example/datatrust/suite/CaseDiffComposerTest.java
+@@ -182,6 +182,7 @@ class CaseDiffComposerTest {
+ 
+         JsonNode payload = composer().composeAll(run).get(0).diff();
+ 
++        assertThat(payload.path("summary").path("matched").asInt()).isEqualTo(1);
+         assertThat(payload.path("summary").path("mismatch").asInt()).isEqualTo(1);
+         assertThat(payload.path("rows")).hasSize(1);
+         assertThat(payload.path("rows").get(0).path("key").asText()).isEqualTo("1901");
+diff --git a/frontend/src/components/ui.jsx b/frontend/src/components/ui.jsx
+index 550d13b..a686de8 100644
+--- a/frontend/src/components/ui.jsx
++++ b/frontend/src/components/ui.jsx
+@@ -7,6 +7,10 @@ const STATUS = {
+   FAIL: { label: '失败', tone: 'red' },
+   ERROR: { label: '错误', tone: 'red' },
+   BLOCK: { label: '阻断', tone: 'red' },
++  // 运行自身的执行状态，和 Gate 结论分开：一次运行可以「已完成」但被 Gate 阻断。
++  COMPLETED: { label: '已完成', tone: 'green' },
++  FAILED: { label: '执行失败', tone: 'red' },
++  CANCELLED: { label: '已取消', tone: 'gray' },
+   RUNNING: { label: '运行中', tone: 'blue' },
+   PENDING: { label: '待执行', tone: 'gray' },
+   SKIPPED: { label: '跳过', tone: 'gray' },
+diff --git a/frontend/src/data/adapters.js b/frontend/src/data/adapters.js
+index 7423f39..993e05a 100644
+--- a/frontend/src/data/adapters.js
++++ b/frontend/src/data/adapters.js
+@@ -35,14 +35,16 @@ export function issueLabel(id) {
+   return id == null ? '—' : `ISS-${pad(id, 3)}`;
+ }
+ 
++// 运行状态回答「这次运行跑完了吗」，不回答「数据对不对」——后者是 Gate 的事。
++// 所以 SUCCESS 显示「已完成」而不是「通过」，否则会出现「通过 + 阻断」并排的怪相。
+ function runStatus(status) {
+   switch (String(status ?? '').toUpperCase()) {
+     case 'SUCCESS':
+-      return 'PASS';
++      return 'COMPLETED';
+     case 'FAILED':
+-      return 'FAIL';
++      return 'FAILED';
+     case 'CANCELLED':
+-      return 'BLOCK';
++      return 'CANCELLED';
+     case 'RUNNING':
+       return 'RUNNING';
+     default:
+@@ -309,6 +311,7 @@ export function toDiffs(apiDiffs, run, cases) {
+         caseId,
+         title: meta?.title ?? caseId,
+         keyword: raw.keyword ?? '',
++        keyColumns: raw.key ?? [],
+         runId: run?.id ?? '—',
+         contract: {
+           version: run?.contractVersion ?? '—',
+diff --git a/frontend/src/pages/Diff.jsx b/frontend/src/pages/Diff.jsx
+index 8b297cd..d5549bf 100644
+--- a/frontend/src/pages/Diff.jsx
++++ b/frontend/src/pages/Diff.jsx
+@@ -21,12 +21,14 @@ const METRIC_LABELS = {
+ };
+ 
+ // 指标列不写死：从比较层写入的行里取并集，movie-dw 的列名变了也不会显示空白。
+-function rowFields(rows) {
++// key 列（例如 year）是三库对齐用的标识，三个引擎必然相同，拿来当指标看不出差异，所以排除。
++function rowFields(rows, keyColumns = []) {
+   const keys = [];
+   for (const row of rows) {
+     for (const source of ['golden', 'postgres', 'hive', 'neo4j']) {
+       for (const key of Object.keys(row[source] ?? {})) {
+-        if (key === 'id' || key === 'title' || keys.includes(key)) continue;
++        if (key === 'id' || key === 'title' || keyColumns.includes(key)) continue;
++        if (keys.includes(key)) continue;
+         keys.push(key);
+       }
+     }
+@@ -34,8 +36,23 @@ function rowFields(rows) {
+   return keys;
+ }
+ 
+-function buildMetrics(rows) {
+-  return rowFields(rows).map((key) => ({ value: key, label: METRIC_LABELS[key] ?? key }));
++function buildMetrics(rows, keyColumns) {
++  const fields = rowFields(rows, keyColumns);
++  return (fields.length > 0 ? fields : rowFields(rows)).map((key) => ({
++    value: key,
++    label: METRIC_LABELS[key] ?? key
++  }));
++}
++
++function keyValues(row, keyColumns) {
++  if (!keyColumns.length) return [];
++  const sources = [row.golden, row.postgres, row.hive, row.neo4j].filter(Boolean);
++  return keyColumns.map((column) => {
++    for (const source of sources) {
++      if (source[column] != null) return source[column];
++    }
++    return row[column] ?? null;
++  });
+ }
+ 
+ const number = new Intl.NumberFormat('en-US');
+@@ -69,7 +86,10 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
+ 
+   const current = diffs.find((item) => item.caseId === caseId) ?? diffs[0] ?? null;
+   const counts = useMemo(() => statusCounts(current?.rows ?? []), [current]);
+-  const metrics = useMemo(() => buildMetrics(current?.rows ?? []), [current]);
++  const metrics = useMemo(
++    () => buildMetrics(current?.rows ?? [], current?.keyColumns ?? []),
++    [current]
++  );
+   const activeMetric = metrics.some((item) => item.value === metric)
+     ? metric
+     : (metrics[0]?.value ?? null);
+@@ -85,9 +105,9 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
+   const selected =
+     (current?.rows ?? []).find((row) => row.id === selectedId) ?? rows[0] ?? null;
+   const fields = useMemo(() => {
+-    const keys = rowFields(selected ? [selected] : []);
++    const keys = rowFields(selected ? [selected] : [], current?.keyColumns ?? []);
+     return keys.map((key) => [key, METRIC_LABELS[key] ?? key]);
+-  }, [selected]);
++  }, [selected, current]);
+ 
+   if (!run) {
+     return (
+@@ -255,8 +275,13 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
+               <table className="table diff-table">
+                 <thead>
+                   <tr>
+-                    <th>实体 / 片名</th>
+-                    <th className="num">年份</th>
++                    <th>
++                      {current.keyColumns.length
++                        ? current.keyColumns
++                            .map((column) => METRIC_LABELS[column] ?? column)
++                            .join(' / ')
++                        : '结果'}
++                    </th>
+                     <th className="num">PostgreSQL</th>
+                     <th className="num">Hive</th>
+                     <th className="num">Neo4j</th>
+@@ -272,10 +297,14 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
+                       onClick={() => setSelectedId(row.id)}
+                     >
+                       <td>
+-                        <div className="diff-title">{row.title}</div>
+-                        <span className="cell-sub mono">{row.id}</span>
++                        <div className="diff-title">
++                          {current.keyColumns.length
++                            ? keyValues(row, current.keyColumns)
++                                .map((value) => (value == null ? '—' : value))
++                                .join(' / ')
++                            : row.title ?? current.caseId}
++                        </div>
+                       </td>
+-                      <td className="num mono">{row.year ?? '—'}</td>
+                       {['postgres', 'hive', 'neo4j'].map((engine) => {
+                         const value = valueOf(row, engine, activeMetric);
+                         return (
+@@ -294,7 +323,7 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
+                   ))}
+                   {rows.length === 0 && (
+                     <tr>
+-                      <td colSpan={7}>
++                      <td colSpan={6}>
+                         <div className="kanban-empty">当前筛选下没有差异行</div>
+                       </td>
+                     </tr>
+diff --git a/frontend/src/pages/Evidence.jsx b/frontend/src/pages/Evidence.jsx
+index 15a43b5..2cf043f 100644
+--- a/frontend/src/pages/Evidence.jsx
++++ b/frontend/src/pages/Evidence.jsx
+@@ -210,7 +210,7 @@ export default function Evidence({
+                         {LAYER_LABEL[item.layer]}
+                       </Badge>
+                     </td>
+-                    <td className="muted">{TYPE_LABEL[item.type] ?? item.type}</td>
++                    <td className="muted nowrap">{TYPE_LABEL[item.type] ?? item.type}</td>
+                     <td className="mono muted">{item.target}</td>
+                     <td>
+                       <StatusBadge status={item.severity} dot={false} />
+diff --git a/frontend/src/pages/Overview.jsx b/frontend/src/pages/Overview.jsx
+index 0fd4753..a74d531 100644
+--- a/frontend/src/pages/Overview.jsx
++++ b/frontend/src/pages/Overview.jsx
+@@ -99,8 +99,12 @@ export default function Overview({
+       <div className="kpi-grid">
+         <Kpi
+           label="本次验收"
+-          value={latest.status === 'RUNNING' ? '执行中' : `${latest.passed}/${latest.cases}`}
+-          sub={`${latest.id} · ${triggerLabel(latest.trigger)}`}
++          value={
++            latest.status === 'RUNNING'
++              ? '执行中'
++              : `${latest.passed}/${latest.passed + latest.failed + latest.error}`
++          }
++          sub={`${latest.id} · 一致性结果通过率`}
+           icon="play"
+           tone="indigo"
+         />
+diff --git a/frontend/src/pages/Runs.jsx b/frontend/src/pages/Runs.jsx
+index 0709fe1..ac26974 100644
+--- a/frontend/src/pages/Runs.jsx
++++ b/frontend/src/pages/Runs.jsx
+@@ -14,8 +14,8 @@ import { triggerLabel } from '../data/uiConfig.js';
+ 
+ const FILTERS = [
+   { value: 'ALL', label: '全部' },
+-  { value: 'PASS', label: '通过' },
+-  { value: 'FAIL', label: '失败' },
++  { value: 'COMPLETED', label: '已完成' },
++  { value: 'FAILED', label: '执行失败' },
+   { value: 'RUNNING', label: '运行中' },
+   { value: 'PENDING', label: '待执行' }
+ ];
+@@ -322,19 +322,19 @@ export default function Runs({
+                     <td>
+                       <div className="case-cell">
+                         <span>
+-                          {run.passed}/{run.cases}
++                          {run.completed}/{run.cases}
+                         </span>
+                         <Progress
+-                          value={run.cases ? (run.passed / run.cases) * 100 : 0}
++                          value={run.cases ? (run.completed / run.cases) * 100 : 0}
+                           tone={run.failed ? 'amber' : 'green'}
+                         />
+                       </div>
+                     </td>
+-                    <td className="mono">{run.duration}</td>
++                    <td className="mono nowrap">{run.duration}</td>
+                     <td>
+                       <StatusBadge status={run.gate} dot={false} />
+                     </td>
+-                    <td className="muted mono">{run.startedAt}</td>
++                    <td className="muted mono nowrap">{run.startedAt}</td>
+                     <td className="chevron-cell">
+                       <Icon name="chevronRight" size={16} />
+                     </td>
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index 335cf11..0f0c518 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -1073,7 +1073,7 @@ code {
+ }
+ 
+ .table th {
+-  padding: 9px 14px;
++  padding: 9px 12px;
+   border-bottom: 1px solid var(--border);
+   background: #fbfcfe;
+   font-size: 9.5px;
+@@ -1086,7 +1086,7 @@ code {
+ }
+ 
+ .table td {
+-  padding: 10px 14px;
++  padding: 10px 12px;
+   border-bottom: 1px solid #f1f5f9;
+   vertical-align: middle;
+ }
+@@ -1107,6 +1107,12 @@ code {
+   text-align: right;
+ }
+ 
++/* 窄列被长文本挤压时，中文会一列一个字；这类短标签列禁止折行。 */
++.table td.nowrap,
++.table th.nowrap {
++  white-space: nowrap;
++}
++
+ .table-compact th {
+   padding: 7px 10px;
+ }
+@@ -1120,6 +1126,7 @@ code {
+   align-items: center;
+   gap: 8px;
+   font-size: 12.5px;
++  white-space: nowrap;
+ }
+ 
+ .cell-sub {
+@@ -1127,6 +1134,7 @@ code {
+   margin-top: 3px;
+   font-size: 10px;
+   color: var(--faint);
++  white-space: nowrap;
+ }
+ 
+ .case-cell {

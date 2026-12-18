@@ -1,0 +1,1842 @@
+commit bb83af60d4d47b689377d10348db1c87a0aefe26
+Merge: e44f638 e5c2b47
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Fri Dec 18 20:10:08 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Fri Dec 18 20:10:08 2026 +0800
+
+    Merge remote-tracking branch 'origin/feat/m4-lineage'
+    
+    # Conflicts:
+    #       backend/src/main/java/com/example/datatrust/suite/GoldenCase.java
+    #       backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+---
+ .../datatrust/executor/neo4j/GraphNormalizer.java  |  66 +++++++
+ .../executor/neo4j/Neo4jQueryExecutor.java         | 101 +++++++++++
+ .../executor/neo4j/Neo4jSchemaIntrospector.java    |  67 ++++++++
+ .../com/example/datatrust/executor/neo4j/README.md |  40 +----
+ .../example/datatrust/lineage/LineageGraph.java    |  85 +++++++++
+ .../datatrust/lineage/LineageServiceImpl.java      | 189 +++++++++++++++++++++
+ .../com/example/datatrust/lineage/MovieTables.java |  25 +++
+ .../java/com/example/datatrust/lineage/README.md   |  48 +-----
+ .../com/example/datatrust/suite/GoldenCase.java    |   2 +-
+ .../example/datatrust/web/LineageController.java   |  33 ++++
+ .../executor/neo4j/GraphNormalizerTest.java        |  19 +++
+ .../executor/neo4j/Neo4jExecutorTest.java          | 114 +++++++++++++
+ .../executor/neo4j/Neo4jQueryExecutorTest.java     |  54 ++++++
+ .../datatrust/executor/neo4j/Neo4jSampleIT.java    | 107 ++++++++++++
+ .../datatrust/lineage/LineageGraphTest.java        |  52 ++++++
+ .../datatrust/lineage/LineageServiceTest.java      | 141 +++++++++++++++
+ .../example/datatrust/suite/GoldenCaseTest.java    |  19 +++
+ .../example/datatrust/web/SuiteAndRunApiTest.java  |  14 +-
+ docs/ai4se/m4.md                                   |  27 ++-
+ docs/engine-neo4j.md                               |  80 ++++-----
+ docs/lineage.md                                    |  65 +++++++
+ docs/roles.md                                      |   2 +-
+ docs/tasks/m4.md                                   |  22 +--
+ packs/movie-dw/queries/neo4j/B01.cypher            |   5 +
+ packs/movie-dw/queries/neo4j/B02.cypher            |   6 +
+ packs/movie-dw/queries/neo4j/B05.cypher            |   9 +
+ packs/movie-dw/queries/neo4j/B06.cypher            |   9 +
+ packs/movie-dw/queries/neo4j/B07.cypher            |  11 ++
+ packs/movie-dw/queries/neo4j/B08.cypher            |   6 +
+ packs/movie-dw/queries/neo4j/B09.cypher            |  13 ++
+ packs/movie-dw/queries/neo4j/B10.cypher            |   9 +
+ packs/movie-dw/queries/neo4j/B11.cypher            |   8 +
+ packs/movie-dw/queries/neo4j/README.md             |   4 +-
+ packs/movie-dw/queries/neo4j/S01.cypher            |  20 +++
+ packs/movie-dw/queries/neo4j/S02.cypher            |  12 ++
+ packs/movie-dw/queries/neo4j/S03.cypher            |  10 ++
+ 36 files changed, 1354 insertions(+), 140 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/executor/neo4j/GraphNormalizer.java b/backend/src/main/java/com/example/datatrust/executor/neo4j/GraphNormalizer.java
+new file mode 100644
+index 0000000..7a4d2bd
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/executor/neo4j/GraphNormalizer.java
+@@ -0,0 +1,66 @@
++package com.example.datatrust.executor.neo4j;
++
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.databind.SerializationFeature;
++import java.time.temporal.TemporalAccessor;
++import java.time.temporal.TemporalAmount;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Map;
++import java.util.TreeMap;
++import org.neo4j.driver.types.Node;
++import org.neo4j.driver.types.Path;
++import org.neo4j.driver.types.Point;
++import org.neo4j.driver.types.Relationship;
++
++/** Convert structured cells to canonical compact JSON, preserving list and path order. */
++final class GraphNormalizer {
++    private static final ObjectMapper JSON = new ObjectMapper()
++            .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
++
++    private GraphNormalizer() {}
++
++    static Object cell(Object raw) {
++        Object value = normalize(raw);
++        if (!(value instanceof Map || value instanceof List)) return value;
++        try {
++            return JSON.writeValueAsString(value);
++        } catch (JsonProcessingException ex) {
++            throw new IllegalArgumentException("Cannot serialize graph value", ex);
++        }
++    }
++
++    private static Object normalize(Object value) {
++        if (value instanceof Node node) {
++            var labels = new ArrayList<String>();
++            node.labels().forEach(labels::add);
++            labels.sort(String::compareTo);
++            return Map.of("labels", labels, "properties", normalize(node.asMap()));
++        }
++        if (value instanceof Relationship edge) {
++            return Map.of("type", edge.type(), "properties", normalize(edge.asMap()));
++        }
++        if (value instanceof Path path) {
++            var steps = new ArrayList<>();
++            steps.add(normalize(path.start()));
++            for (var step : path) {
++                boolean forward = step.start().elementId().equals(step.relationship().startNodeElementId());
++                steps.add(Map.of("forward", forward, "relationship", normalize(step.relationship())));
++                steps.add(normalize(step.end()));
++            }
++            return steps;
++        }
++        if (value instanceof Map<?, ?> map) {
++            Map<String, Object> sorted = new TreeMap<>();
++            map.forEach((key, item) -> sorted.put(key.toString(), normalize(item)));
++            return sorted;
++        }
++        if (value instanceof List<?> list) return list.stream().map(GraphNormalizer::normalize).toList();
++        if (value instanceof TemporalAccessor || value instanceof TemporalAmount || value instanceof Point) {
++            return value.toString();
++        }
++        if (value instanceof byte[] bytes) return java.util.Base64.getEncoder().encodeToString(bytes);
++        return value;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutor.java b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutor.java
+new file mode 100644
+index 0000000..f7a3e3a
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutor.java
+@@ -0,0 +1,101 @@
++package com.example.datatrust.executor.neo4j;
++
++import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.QueryExecutionException;
++import com.example.datatrust.executor.spi.QueryExecutor;
++import com.example.datatrust.executor.spi.QueryLanguage;
++import com.example.datatrust.executor.spi.QueryRequest;
++import com.example.datatrust.executor.spi.QueryResult;
++import java.time.Duration;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++import org.neo4j.driver.AccessMode;
++import org.neo4j.driver.Driver;
++import org.neo4j.driver.SessionConfig;
++import org.neo4j.driver.TransactionConfig;
++import org.neo4j.driver.exceptions.AuthenticationException;
++import org.neo4j.driver.exceptions.Neo4jException;
++import org.neo4j.driver.exceptions.ServiceUnavailableException;
++import org.neo4j.driver.summary.QueryType;
++import org.springframework.stereotype.Component;
++
++@Component
++public class Neo4jQueryExecutor implements QueryExecutor {
++    private final Driver driver;
++    private final ExecutorProperties defaults;
++
++    public Neo4jQueryExecutor(Driver driver, ExecutorProperties defaults) {
++        this.driver = driver;
++        this.defaults = defaults;
++    }
++
++    @Override
++    public EngineType engineType() {
++        return EngineType.NEO4J;
++    }
++
++    @Override
++    public QueryResult execute(QueryRequest request) {
++        if (request.engine() != engineType() || request.language() != QueryLanguage.CYPHER) {
++            throw new QueryExecutionException(request.caseId(), engineType(), "Expected Neo4j Cypher", null);
++        }
++        int limit = request.maxRows() > 0 ? request.maxRows() : defaults.maxRows();
++        int timeout = request.timeoutMs() > 0 ? request.timeoutMs() : defaults.defaultTimeoutMs();
++        var sessionConfig = SessionConfig.builder().withDefaultAccessMode(AccessMode.READ)
++                .withFetchSize(Math.min(limit, 1000)).build();
++        var config = TransactionConfig.builder().withTimeout(Duration.ofMillis(timeout)).build();
++        long start = System.nanoTime();
++        // Use the database parser instead of scanning for keywords in strings/comments.
++        // Never commit a query transaction, including on truncation and exceptions.
++        try (var session = driver.session(sessionConfig); var tx = session.beginTransaction(config)) {
++            var params = parameters(request);
++            var plan = tx.run("EXPLAIN\n" + request.body(), params).consume();
++            if (plan.queryType() != QueryType.READ_ONLY) {
++                throw new IllegalArgumentException("Only read-only Cypher is allowed");
++            }
++            var result = tx.run(request.body(), params);
++            var columns = result.keys();
++            var rows = new ArrayList<List<Object>>();
++            while (rows.size() < limit && result.hasNext()) {
++                var row = result.next();
++                rows.add(row.values().stream().map(v -> GraphNormalizer.cell(v.asObject())).toList());
++            }
++            boolean truncated = result.hasNext();
++            tx.rollback();
++            return new QueryResult(columns, rows, (System.nanoTime() - start) / 1_000_000, truncated);
++        } catch (RuntimeException ex) {
++            throw failure(request.caseId(), ex);
++        }
++    }
++
++    private static Map<String, Object> parameters(QueryRequest request) {
++        var params = new HashMap<>(request.parameters());
++        // Optional filters in movie-dw are omitted in YAML, while Cypher requires a bound null.
++        switch (request.caseId()) {
++            case "B06", "B07" -> {
++                params.putIfAbsent("person_id", null);
++                params.putIfAbsent("person_name", null);
++            }
++            case "B08", "B09", "S03" -> params.putIfAbsent("genre_id", null);
++            case "S01" -> {
++                params.putIfAbsent("entity_id", null);
++                params.putIfAbsent("tconst", null);
++            }
++            default -> { }
++        }
++        return params;
++    }
++
++    static QueryExecutionException failure(String caseId, RuntimeException ex) {
++        String code = switch (ex) {
++            case AuthenticationException ignored -> "NEO4J_AUTH";
++            case ServiceUnavailableException ignored -> "NEO4J_CONNECTION";
++            case Neo4jException driverError -> driverError.code();
++            default -> "NEO4J_QUERY";
++        };
++        return new QueryExecutionException(caseId, EngineType.NEO4J, code + ": " + ex.getMessage(), ex);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jSchemaIntrospector.java b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jSchemaIntrospector.java
+new file mode 100644
+index 0000000..273a432
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jSchemaIntrospector.java
+@@ -0,0 +1,67 @@
++package com.example.datatrust.executor.neo4j;
++
++import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.spi.ColumnSchema;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.SchemaIntrospector;
++import com.example.datatrust.executor.spi.TableSchema;
++import java.time.Duration;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.TreeMap;
++import org.neo4j.driver.Driver;
++import org.neo4j.driver.SessionConfig;
++import org.neo4j.driver.TransactionConfig;
++import org.neo4j.driver.Value;
++import org.springframework.stereotype.Component;
++
++@Component
++public class Neo4jSchemaIntrospector implements SchemaIntrospector {
++    private final Driver driver;
++    private final ExecutorProperties defaults;
++
++    public Neo4jSchemaIntrospector(Driver driver, ExecutorProperties defaults) {
++        this.driver = driver;
++        this.defaults = defaults;
++    }
++
++    @Override
++    public EngineType engineType() {
++        return EngineType.NEO4J;
++    }
++
++    @Override
++    public List<TableSchema> introspect() {
++        var timeout = Duration.ofMillis(defaults.defaultTimeoutMs());
++        try (var session = driver.session(SessionConfig.defaultConfig())) {
++            return session.executeRead(tx -> {
++                var columns = new TreeMap<String, List<ColumnSchema>>();
++                var result = tx.run("""
++                        CALL db.schema.nodeTypeProperties()
++                        YIELD nodeLabels, propertyName, propertyTypes, mandatory
++                        UNWIND nodeLabels AS label
++                        RETURN 'node:' + label AS name, propertyName, propertyTypes, mandatory
++                        UNION
++                        CALL db.schema.relTypeProperties()
++                        YIELD relType, propertyName, propertyTypes, mandatory
++                        RETURN 'rel:' + replace(substring(relType, 1), '`', '') AS name,
++                               propertyName, propertyTypes, mandatory
++                        """);
++                while (result.hasNext()) {
++                    var row = result.next();
++                    var fields = columns.computeIfAbsent(row.get("name").asString(), ignored -> new ArrayList<>());
++                    if (!row.get("propertyName").isNull()) {
++                        var types = row.get("propertyTypes").asList(Value::asString).stream().sorted().toList();
++                        fields.add(new ColumnSchema(row.get("propertyName").asString(),
++                                String.join("|", types), !row.get("mandatory").asBoolean(false)));
++                    }
++                }
++                return columns.entrySet().stream().map(entry -> new TableSchema(entry.getKey(),
++                        entry.getValue().stream().sorted(java.util.Comparator.comparing(ColumnSchema::name)).toList(),
++                        List.of())).toList();
++            }, TransactionConfig.builder().withTimeout(timeout).build());
++        } catch (RuntimeException ex) {
++            throw Neo4jQueryExecutor.failure("schema", ex);
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/neo4j/README.md b/backend/src/main/java/com/example/datatrust/executor/neo4j/README.md
+index fa197ec..052ca66 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/neo4j/README.md
++++ b/backend/src/main/java/com/example/datatrust/executor/neo4j/README.md
+@@ -1,37 +1,7 @@
+-# executor/neo4j — Neo4j 适配
++# Neo4j 执行器 · M4
+ 
+-> Owner：**M4**
++- Neo4jQueryExecutor 实现 QueryExecutor，处理参数绑定、只读计划检查、事务超时、行数限制与错误包装。
++- GraphNormalizer 将图对象和嵌套值序列化为稳定的表格单元格，保留数据库列序与行序。
++- Neo4jSchemaIntrospector 将节点和关系属性映射为 TableSchema。
+ 
+-## 职责
+-
+-- Neo4j Driver（Bolt）、只读会话、超时、最大行数。
+-- 实现 **12 条查询**：B01、B02、B05–B09、B11、B10、S01–S03。
+-- 图结果归一化：节点、关系、路径 → 表格（列顺序稳定）。
+-- 结构自省：标签、关系类型、属性键。
+-- Testcontainers Neo4j 集成测试。
+-
+-## 关键点
+-
+-- 图查询结果中的 `List` / `Map` 需要稳定序列化，否则哈希不稳定。
+-- S01 的 `genres` / `directors` / `cast` 输出紧凑 JSON 字符串，顺序必须与 golden 一致。
+-- B09 的配对固定 `person1_id < person2_id`，排除自配对。
+-- 只读：禁止 `CREATE` / `MERGE` / `DELETE` / `SET`。
+-
+-## 第一周
+-
+-- D1：Testcontainers + Cypher executor。
+-- D2：图结果归一化 + B01/B02/B09。
+-- D3–D4：S01 + UI 骨架 + 差异页原型。
+-- D5：与 M1 联调 + `docs/engine-neo4j.md` 初稿。
+-
+-## DoD
+-
+-- 12 条查询与 golden 一致。
+-- 图结果归一化有单元测试。
+-- 集成测试在 CI 可跑。
+-- 血缘查询可被 `lineage` 复用。
+-
+-## 相关
+-
+-- [契约](../../../../../../../../../docs/contracts.md)
+-- [lineage](../../lineage/README.md)
++配置、图模型、限制和测试命令见[引擎说明](../../../../../../../../../docs/engine-neo4j.md)。标准答案和结果由 CasePlanner 与 CaseRunner 对接，执行器不写验收表。
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/LineageGraph.java b/backend/src/main/java/com/example/datatrust/lineage/LineageGraph.java
+new file mode 100644
+index 0000000..cea6efe
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/lineage/LineageGraph.java
+@@ -0,0 +1,85 @@
++package com.example.datatrust.lineage;
++
++import java.util.ArrayDeque;
++import java.util.LinkedHashMap;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Set;
++
++/** One request's directed graph. Insertion order determines BFS and export order. */
++final class LineageGraph {
++    private final Map<String, LineageNodeView> nodes = new LinkedHashMap<>();
++    private final Map<String, Set<LineageEdgeView>> outgoing = new LinkedHashMap<>();
++
++    String node(LineageNodeKind kind, String name, String label, Map<String, Object> metadata) {
++        String type = kind.name().toLowerCase(Locale.ROOT);
++        String key = type + ":" + name;
++        nodes.putIfAbsent(key, new LineageNodeView(key, type, label, metadata));
++        return key;
++    }
++
++    boolean contains(String key) {
++        return nodes.containsKey(key);
++    }
++
++    void link(String from, LineageEdgeKind kind, String to) {
++        if (!nodes.containsKey(from) || !nodes.containsKey(to)) {
++            throw new IllegalArgumentException("Unknown lineage endpoint");
++        }
++        outgoing.computeIfAbsent(from, ignored -> new LinkedHashSet<>())
++                .add(new LineageEdgeView(from, to, kind.name()));
++    }
++
++    ImpactResult impact(String root, int maxDepth) {
++        if (!nodes.containsKey(root)) {
++            return new ImpactResult(root, List.of(), List.of(), false);
++        }
++        int limit = maxDepth < 0 ? 6 : maxDepth;
++        Map<String, Integer> depths = new LinkedHashMap<>();
++        var queue = new ArrayDeque<String>();
++        var edges = new LinkedHashSet<LineageEdgeView>();
++        depths.put(root, 0);
++        queue.add(root);
++        boolean truncated = false;
++        while (!queue.isEmpty()) {
++            String from = queue.remove();
++            int depth = depths.get(from);
++            for (var edge : outgoing.getOrDefault(from, Set.of())) {
++                if (!depths.containsKey(edge.to())) {
++                    if (depth == limit) {
++                        truncated = true;
++                        continue;
++                    }
++                    depths.put(edge.to(), depth + 1);
++                    queue.add(edge.to());
++                }
++                edges.add(edge);
++            }
++        }
++        depths.remove(root);
++        return new ImpactResult(root, depths.keySet().stream().map(nodes::get).toList(),
++                List.copyOf(edges), truncated);
++    }
++
++    String mermaid() {
++        var text = new StringBuilder("flowchart LR\n");
++        Map<String, String> ids = new LinkedHashMap<>();
++        for (var node : nodes.values()) {
++            String id = "n" + ids.size();
++            ids.put(node.key(), id);
++            text.append("  ").append(id).append("[\"").append(node.kind()).append(": ")
++                    .append(escape(node.label())).append("\"]\n");
++        }
++        outgoing.values().forEach(edges -> edges.forEach(edge ->
++                text.append("  ").append(ids.get(edge.from())).append(" -->|").append(edge.kind())
++                        .append("| ").append(ids.get(edge.to())).append('\n')));
++        return text.toString();
++    }
++
++    private static String escape(String label) {
++        return label.replace("#", "#35;").replace("&", "#38;").replace("\"", "#quot;")
++                .replace("<", "#60;").replace(">", "#62;").replaceAll("\\R", " ");
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/LineageServiceImpl.java b/backend/src/main/java/com/example/datatrust/lineage/LineageServiceImpl.java
+new file mode 100644
+index 0000000..8cec834
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/lineage/LineageServiceImpl.java
+@@ -0,0 +1,189 @@
++package com.example.datatrust.lineage;
++
++import static com.example.datatrust.lineage.LineageEdgeKind.BLOCKS;
++import static com.example.datatrust.lineage.LineageEdgeKind.COVERS;
++import static com.example.datatrust.lineage.LineageEdgeKind.EXECUTES;
++import static com.example.datatrust.lineage.LineageEdgeKind.PRODUCES;
++import static com.example.datatrust.lineage.LineageEdgeKind.RAISES;
++import static com.example.datatrust.lineage.LineageNodeKind.CONTRACT;
++import static com.example.datatrust.lineage.LineageNodeKind.DIFF;
++import static com.example.datatrust.lineage.LineageNodeKind.FINDING;
++import static com.example.datatrust.lineage.LineageNodeKind.GATE;
++import static com.example.datatrust.lineage.LineageNodeKind.IMPL;
++import static com.example.datatrust.lineage.LineageNodeKind.RUN;
++import static com.example.datatrust.lineage.LineageNodeKind.TABLE;
++
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.regex.Pattern;
++import org.springframework.jdbc.core.simple.JdbcClient;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Isolation;
++import org.springframework.transaction.annotation.Transactional;
++
++/** Derive a consistent read model from the imported suite and actual evidence. */
++@Service
++@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
++public class LineageServiceImpl implements LineageService {
++    private static final List<String> ENGINES = List.of("postgres", "hive", "neo4j");
++    private static final Pattern EVIDENCE = Pattern.compile("(finding|diff|run:[0-9]+):([0-9]+)");
++    private final JdbcClient jdbc;
++
++    public LineageServiceImpl(JdbcClient jdbc) {
++        this.jdbc = jdbc;
++    }
++
++    @Override
++    public CoverageMatrix coverage(long suiteId) {
++        Map<String, Map<String, CoverageCell>> cells = new LinkedHashMap<>();
++        for (var unit : units(suiteId)) {
++            var row = cells.computeIfAbsent(unit.contract(), ignored -> {
++                Map<String, CoverageCell> empty = new LinkedHashMap<>();
++                ENGINES.forEach(engine -> empty.put(engine, new CoverageCell(false, "MISSING", null)));
++                return empty;
++            });
++            if (unit.engine() != null) {
++                row.put(unit.engine(), new CoverageCell(true, unit.status(), unit.resultId()));
++            }
++        }
++        return new CoverageMatrix(List.copyOf(cells.keySet()), ENGINES, cells);
++    }
++
++    @Override
++    public ImpactResult impact(String nodeKey, int maxDepth) {
++        // A later PASS must not erase the evidence for an explicitly requested failure.
++        var key = EVIDENCE.matcher(nodeKey);
++        if (key.matches()) {
++            long id;
++            try {
++                id = Long.parseLong(key.group(2));
++            } catch (NumberFormatException ex) {
++                return new ImpactResult(nodeKey, List.of(), List.of(), false);
++            }
++            var resultIds = "finding".equals(key.group(1))
++                    ? jdbc.sql("select result_id from issue where id = ? and result_id is not null")
++                            .param(id).query(Long.class).list()
++                    : List.of(id);
++            var graph = new LineageGraph();
++            if (!resultIds.isEmpty()) addEvidence(graph, resultIds);
++            return graph.impact(nodeKey, maxDepth);
++        }
++        // The frozen impact port has no suiteId. Never merge contracts from different suites.
++        return jdbc.sql("select id from test_suite order by created_at desc, id desc limit 1")
++                .query(Long.class).optional()
++                .map(id -> graph(id).impact(nodeKey, maxDepth))
++                .orElseGet(() -> new ImpactResult(nodeKey, List.of(), List.of(), false));
++    }
++
++    @Override
++    public String toMermaid(long suiteId) {
++        return graph(suiteId).mermaid();
++    }
++
++    private record Unit(String contract, String title, String engine, String file, Long resultId, String status) {}
++
++    // Only read ids and statuses, never the potentially large actual and diff JSON.
++    private List<Unit> units(long suiteId) {
++        return jdbc.sql("""
++                select c.query_id, c.title, impl->>'engine', impl->>'file',
++                       r.id, coalesce(r.status, 'PENDING')
++                from query_case c
++                left join lateral jsonb_array_elements(c.definition->'implementations') impl on true
++                left join engine_profile e on e.name = impl->>'engine'
++                left join lateral (
++                    select t.id, t.status
++                    from test_result t join test_run run on run.id = t.run_id
++                    where t.query_case_id = c.id and t.engine_profile_id = e.id and run.suite_id = c.suite_id
++                    order by run.created_at desc, run.id desc, t.id desc limit 1
++                ) r on true
++                where c.suite_id = ? order by c.query_id, impl->>'engine'
++                """).param(suiteId).query((rs, i) -> new Unit(rs.getString(1), rs.getString(2),
++                        rs.getString(3), rs.getString(4), rs.getObject(5, Long.class), rs.getString(6))).list();
++    }
++
++    private LineageGraph graph(long suiteId) {
++        var graph = new LineageGraph();
++        boolean movie = jdbc.sql("select name from test_suite where id = ?").param(suiteId)
++                .query(String.class).optional().filter("movie-dw"::equals).isPresent();
++        var units = units(suiteId);
++        for (Unit unit : units) {
++            String id = unit.contract();
++            String contract = graph.node(CONTRACT, id, id, Map.of("title", unit.title() == null ? id : unit.title()));
++            if (movie) {
++                for (String table : MovieTables.inputs(id)) {
++                    graph.link(graph.node(TABLE, table, table, Map.of()), COVERS, contract);
++                }
++            }
++            if (unit.engine() == null) continue;
++            String name = id + ":" + unit.engine();
++            String impl = graph.node(IMPL, name, name, Map.of("file", unit.file(), "status", unit.status()));
++            graph.link(contract, COVERS, impl);
++        }
++        var results = units.stream().map(Unit::resultId).filter(java.util.Objects::nonNull).toList();
++        if (!results.isEmpty()) addEvidence(graph, results);
++        // Hand-entered findings have no result id. Require a run to disambiguate the suite.
++        jdbc.sql("""
++                select i.id, i.case_id, i.engine, i.run_id, i.title, i.status
++                from issue i join test_run r on i.run_id = r.id
++                where r.suite_id = ? and i.result_id is null and i.dedup_key is null
++                  and i.case_id is not null order by i.id
++                """).param(suiteId).query(rs -> {
++                    String id = rs.getString("case_id");
++                    String engine = rs.getString("engine");
++                    String source = engine == null ? "contract:" + id : "impl:" + id + ":" + engine;
++                    if (!graph.contains(source)) return;
++                    String finding = graph.node(FINDING, rs.getString("id"), rs.getString("title"),
++                            Map.of("status", rs.getString("status"), "runId", rs.getLong("run_id"), "source", "manual"));
++                    graph.link(source, RAISES, finding);
++                });
++        return graph;
++    }
++
++    private void addEvidence(LineageGraph graph, List<Long> results) {
++        jdbc.sql("""
++                select t.id as result_id, t.run_id, t.status, c.query_id, e.name as engine,
++                       i.id as finding_id, i.title, i.status as finding_status, g.id as gate_id, g.decision,
++                       exists (select 1 from jsonb_array_elements(g.reasons) reason
++                               where reason->>'severity' = 'BLOCKER'
++                                 and reason->'details'->>'resultId' = t.id::text) as blocks
++                from test_result t
++                join query_case c on c.id = t.query_case_id
++                join engine_profile e on e.id = t.engine_profile_id
++                left join issue i on i.result_id = t.id
++                left join lateral (select * from gate_result where run_id = t.run_id
++                                   order by created_at desc, id desc limit 1) g on true
++                where t.id in (:ids) order by t.id, i.id
++                """).param("ids", results).query(rs -> {
++                    long result = rs.getLong("result_id");
++                    long run = rs.getLong("run_id");
++                    String name = rs.getString("query_id") + ":" + rs.getString("engine");
++                    String status = rs.getString("status");
++                    // A run shared across implementations would link unrelated failures.
++                    String execution = graph.node(RUN, run + ":" + result, "#" + run + " " + name + " " + status,
++                            Map.of("runId", run, "resultId", result, "status", status));
++                    if (graph.contains("impl:" + name)) graph.link("impl:" + name, EXECUTES, execution);
++                    String source = execution;
++                    if ("FAIL".equals(status) || "ERROR".equals(status)) {
++                        source = graph.node(DIFF, Long.toString(result), name + " " + status,
++                                Map.of("resultId", result, "runId", run, "status", status));
++                        graph.link(execution, PRODUCES, source);
++                    }
++                    String finding = null;
++                    if (rs.getObject("finding_id") != null) {
++                        finding = graph.node(FINDING, rs.getString("finding_id"), rs.getString("title"),
++                                Map.of("status", rs.getString("finding_status"), "resultId", result,
++                                        "runId", run, "source", source));
++                        graph.link(source, RAISES, finding);
++                    }
++                    if (rs.getObject("gate_id") == null) return;
++                    String decision = rs.getString("decision");
++                    String gate = graph.node(GATE, rs.getString("gate_id"), "#" + run + " " + decision,
++                            Map.of("runId", run, "decision", decision));
++                    graph.link(execution, PRODUCES, gate);
++                    if ("BLOCK".equals(decision) && rs.getBoolean("blocks")) {
++                        graph.link(finding == null ? source : finding, BLOCKS, gate);
++                    }
++                });
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/MovieTables.java b/backend/src/main/java/com/example/datatrust/lineage/MovieTables.java
+new file mode 100644
+index 0000000..caed454
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/lineage/MovieTables.java
+@@ -0,0 +1,25 @@
++package com.example.datatrust.lineage;
++
++import java.util.List;
++
++/** Logical inputs of the movie-dw contracts, independent of physical engine storage. */
++final class MovieTables {
++    private MovieTables() {}
++
++    static List<String> inputs(String id) {
++        return switch (id) {
++            case "B01" -> List.of("entity");
++            case "B02", "B03", "B04" -> List.of("product", "review");
++            case "B05", "B11", "B14" -> List.of("entity", "entity_product", "review");
++            case "B06", "B07", "B10" -> List.of("entity_person", "person");
++            case "B09" -> List.of("entity_person", "person", "entity_genre");
++            case "B08" -> List.of("entity_genre", "genre_dim");
++            case "B12", "S03" -> List.of("entity", "entity_genre", "entity_product", "review");
++            case "B13" -> List.of("product");
++            case "S01" -> List.of("entity", "entity_genre", "genre_dim", "entity_person", "person",
++                    "entity_product", "review");
++            case "S02" -> List.of("entity_genre", "entity_person", "person", "entity_product", "review");
++            default -> List.of();
++        };
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/README.md b/backend/src/main/java/com/example/datatrust/lineage/README.md
+index 55e0448..b6e9341 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/README.md
++++ b/backend/src/main/java/com/example/datatrust/lineage/README.md
+@@ -1,44 +1,8 @@
+-# lineage — 血缘与影响分析
++# 血缘与影响分析 · M4
+ 
+-> Owner：**M4**
++- LineageServiceImpl 读取导入快照、最近结果、问题和 Gate，输出覆盖矩阵与证据图。
++- MovieTables 提供 movie-dw 的契约级输入表映射。
++- LineageGraph 负责下游 BFS、深度截断、去重与 Mermaid 输出。
++- GET `/api/lineage/{nodeId}/impact?maxDepth=6` 使用最近创建的套件。
+ 
+-## 职责
+-
+-- `LineageNode` / `LineageEdge`：数据集、表、字段、查询、报告之间的关系。
+-- 影响分析：给定节点，向下游 BFS，返回受影响的用例、报告、Gate。
+-- Mermaid 导出（`lineage.mmd`），供文档与 UI 使用。
+-- 提供 `GET /api/lineage/{nodeId}/impact`。
+-
+-## 图模型
+-
+-```text
+-dataset ──contains──▶ table ──column──▶ column
+-   │                     │
+-   └──usedBy──▶ queryCase ──produces──▶ testResult ──feeds──▶ report
+-```
+-
+-- 节点唯一键：`(kind, name)`。
+-- 边唯一键：`(from_id, to_id, kind)`。
+-- 只读展示，不在 UI 中编辑图。
+-
+-## 不做
+-
+-- 完整元数据目录。
+-- 复杂图可视化（先用 Mermaid + 简单 SVG）。
+-- 自动推断所有字段级血缘（先覆盖关键表与查询）。
+-
+-## 第一周
+-
+-- D3–D4：节点/边模型 + Mermaid 导出。
+-- D5：与 Neo4j 查询联调。
+-
+-## DoD
+-
+-- 能回答“改这张表会影响哪些用例/报告”。
+-- Mermaid 图可在报告中渲染。
+-- 影响分析有单元测试。
+-
+-## 相关
+-
+-- [Neo4j 适配](../executor/neo4j/README.md)
+-- [架构](../../../../../../../../docs/architecture.md)
++节点、边和限制见[血缘说明](../../../../../../../../docs/lineage.md)。模块测试使用临时 PostgreSQL，执行 `mvn -f backend/pom.xml "-Dtest=Lineage*Test" test`。
+diff --git a/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java b/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java
+index 1dd2466..efa38db 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java
++++ b/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java
+@@ -29,7 +29,7 @@ public record GoldenCase(
+     public GoldenCase {
+         columns = columns == null ? List.of() : List.copyOf(columns);
+         rows = rows == null ? List.of() : List.copyOf(rows);
+-        // 与 QueryRequest 保持一致：未指定的筛选条件（如 genre_id）允许显式为 null。
++        // 与 QueryRequest 保持一致：未指定的筛选条件（如 genre_id、B06 的 person_id）允许显式为 null。
+         params = params == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(params));
+     }
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/web/LineageController.java b/backend/src/main/java/com/example/datatrust/web/LineageController.java
+new file mode 100644
+index 0000000..8c451c3
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/LineageController.java
+@@ -0,0 +1,33 @@
++package com.example.datatrust.web;
++
++import com.example.datatrust.lineage.ImpactResult;
++import com.example.datatrust.lineage.LineageService;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.RequestParam;
++import org.springframework.web.bind.annotation.RestController;
++
++@Tag(name = "lineage")
++@RestController
++public class LineageController {
++    private final LineageService lineage;
++
++    public LineageController(LineageService lineage) {
++        this.lineage = lineage;
++    }
++
++    @Operation(summary = "查询节点的下游影响，例如 contract:B05 或 finding:9")
++    @GetMapping("/api/lineage/{nodeId}/impact")
++    public ImpactResult impact(@PathVariable String nodeId, @RequestParam(defaultValue = "6") String maxDepth) {
++        int depth;
++        try {
++            depth = Integer.parseInt(maxDepth);
++        } catch (NumberFormatException ex) {
++            throw new IllegalArgumentException("maxDepth 必须是非负整数");
++        }
++        if (depth < 0) throw new IllegalArgumentException("maxDepth 必须是非负整数");
++        return lineage.impact(nodeId, depth);
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/executor/neo4j/GraphNormalizerTest.java b/backend/src/test/java/com/example/datatrust/executor/neo4j/GraphNormalizerTest.java
+new file mode 100644
+index 0000000..307b1e3
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/executor/neo4j/GraphNormalizerTest.java
+@@ -0,0 +1,19 @@
++package com.example.datatrust.executor.neo4j;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import java.util.Arrays;
++import java.util.List;
++import java.util.Map;
++import org.junit.jupiter.api.Test;
++
++class GraphNormalizerTest {
++    @Test
++    void keepsNullsNumericTypesAndOrderedCompactJson() {
++        assertThat(GraphNormalizer.cell(null)).isNull();
++        assertThat(GraphNormalizer.cell(1L)).isEqualTo(1L);
++        assertThat(GraphNormalizer.cell(List.of("剧情", "冒险", "科幻"))).isEqualTo("[\"剧情\",\"冒险\",\"科幻\"]");
++        assertThat(GraphNormalizer.cell(Map.of("b", List.of(), "a", Arrays.asList(null, "A"))))
++                .isEqualTo("{\"a\":[null,\"A\"],\"b\":[]}");
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java
+new file mode 100644
+index 0000000..d678a35
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java
+@@ -0,0 +1,114 @@
++package com.example.datatrust.executor.neo4j;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.QueryExecutionException;
++import com.example.datatrust.executor.spi.QueryLanguage;
++import com.example.datatrust.executor.spi.QueryRequest;
++import com.example.datatrust.suite.SuiteYamlParser;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.Map;
++import org.junit.jupiter.api.AfterAll;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.Test;
++import org.neo4j.driver.AuthTokens;
++import org.neo4j.driver.Driver;
++import org.neo4j.driver.GraphDatabase;
++import org.testcontainers.containers.Neo4jContainer;
++import org.testcontainers.junit.jupiter.Container;
++import org.testcontainers.junit.jupiter.Testcontainers;
++
++@Testcontainers(disabledWithoutDocker = true)
++class Neo4jExecutorTest {
++    @Container
++    static final Neo4jContainer<?> GRAPH = new Neo4jContainer<>("neo4j:5.26-community").withRandomPassword();
++    static final ExecutorProperties DEFAULTS = new ExecutorProperties(30000, 2);
++    static Driver driver;
++    static Neo4jQueryExecutor executor;
++
++    @BeforeAll
++    static void seed() {
++        driver = GraphDatabase.driver(GRAPH.getBoltUrl(), AuthTokens.basic("neo4j", GRAPH.getAdminPassword()));
++        executor = new Neo4jQueryExecutor(driver, DEFAULTS);
++        try (var session = driver.session()) {
++            session.run("""
++                    CREATE (:Person {name:'A', person_id:'p1'})-[:ACTED_IN {ordering:'2'}]->
++                           (:Entity {entity_id:'e1', year:2008})
++                    """).consume();
++        }
++    }
++
++    @AfterAll
++    static void close() {
++        if (driver != null) driver.close();
++    }
++
++    private QueryRequest request(String body, int limit) {
++        return new QueryRequest("test", EngineType.NEO4J, QueryLanguage.CYPHER, body, Map.of("n", 3), 0, limit);
++    }
++
++    @Test
++    void usesDefaultsAndDistinguishesExactlyFullResultsFromTruncation() {
++        String cypher = "UNWIND range(1,$n) AS i RETURN i, null AS missing ORDER BY i";
++        var result = executor.execute(request(cypher, 0));
++        assertThat(result.truncated()).isTrue();
++        assertThat(result.columns()).containsExactly("i", "missing");
++        assertThat(result.rows()).hasSize(2);
++        assertThat(result.rows().get(1)).containsExactly(2L, null);
++        assertThat(executor.execute(request(cypher, 3)).truncated()).isFalse();
++    }
++
++    @Test
++    void rejectsWritesAndPreservesReadOnlyStringLiterals() {
++        assertThatThrownBy(() -> executor.execute(request("/* read? */ CREATE (:Forbidden)", 1)))
++                .isInstanceOf(QueryExecutionException.class).hasMessageContaining("case=test");
++        var read = executor.execute(request("OPTIONAL MATCH (n:Forbidden) RETURN count(n), 'DELETE'", 1));
++        assertThat(read.rows().getFirst()).containsExactly(0L, "DELETE");
++        assertThatThrownBy(() -> executor.execute(request("MATCH (n) SET n.x = 3 RETURN n", 1)))
++                .isInstanceOf(QueryExecutionException.class);
++    }
++
++    @Test
++    void normalizesPathsAndNestedCollectionsWithoutDatabaseIds() {
++        var result = executor.execute(request("""
++                MATCH p=(m:Entity)<-[r:ACTED_IN]-(a:Person)
++                RETURN a, r, p, {z: [2, null], a: ['B', 'A']} AS nested
++                """, 1));
++        var row = result.rows().getFirst();
++        assertThat(row.get(0)).isEqualTo("{\"labels\":[\"Person\"],\"properties\":{\"name\":\"A\",\"person_id\":\"p1\"}}");
++        assertThat(row.get(1)).isEqualTo("{\"properties\":{\"ordering\":\"2\"},\"type\":\"ACTED_IN\"}");
++        assertThat(row.get(2).toString()).contains("\"forward\":false", "p1", "e1").doesNotContain("elementId");
++        assertThat(row.get(3)).isEqualTo("{\"a\":[\"B\",\"A\"],\"z\":[2,null]}");
++    }
++
++    @Test
++    void introspectsBothNodesAndRelationships() {
++        var schema = new Neo4jSchemaIntrospector(driver, DEFAULTS).introspect();
++        assertThat(schema).extracting(t -> t.name()).contains("node:Person", "node:Entity", "rel:ACTED_IN");
++        assertThat(schema.stream().filter(t -> t.name().equals("node:Entity")).findFirst().orElseThrow().columns())
++                .extracting(c -> c.name()).containsExactly("entity_id", "year");
++    }
++
++    @Test
++    void allDeclaredQueriesRunWithTheExactSuiteBindings() throws Exception {
++        Path pack = Path.of("../packs/movie-dw");
++        var suite = new SuiteYamlParser().parse(pack.resolve("suite.yaml"));
++        int executed = 0;
++        for (var item : suite.cases()) {
++            for (var impl : item.implementations()) {
++                if (!"neo4j".equals(impl.engine())) continue;
++                var result = executor.execute(new QueryRequest(item.queryId(), EngineType.NEO4J,
++                        QueryLanguage.CYPHER, Files.readString(pack.resolve(impl.file())), item.params(), 0, 0));
++                assertThat(result.columns()).as(item.queryId()).containsExactlyElementsOf(item.output());
++                assertThat(result.evidenceSource()).isEqualTo("LIVE");
++                if (item.queryId().equals("B01")) assertThat(result.rows().getFirst()).containsExactly(2008L, 1L);
++                executed++;
++            }
++        }
++        assertThat(executed).isEqualTo(12);
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutorTest.java b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutorTest.java
+new file mode 100644
+index 0000000..1cfc64f
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutorTest.java
+@@ -0,0 +1,54 @@
++package com.example.datatrust.executor.neo4j;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.verifyNoInteractions;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.spi.EngineType;
++import com.example.datatrust.executor.spi.QueryExecutionException;
++import com.example.datatrust.executor.spi.QueryLanguage;
++import com.example.datatrust.executor.spi.QueryRequest;
++import java.time.Duration;
++import java.util.Map;
++import org.junit.jupiter.api.Test;
++import org.mockito.ArgumentCaptor;
++import org.neo4j.driver.AccessMode;
++import org.neo4j.driver.Driver;
++import org.neo4j.driver.Session;
++import org.neo4j.driver.SessionConfig;
++import org.neo4j.driver.TransactionConfig;
++import org.neo4j.driver.exceptions.ServiceUnavailableException;
++
++class Neo4jQueryExecutorTest {
++    private final Driver driver = mock(Driver.class);
++    private final Neo4jQueryExecutor executor = new Neo4jQueryExecutor(driver, new ExecutorProperties(0, 0));
++
++    @Test
++    void passesReadModeAndTimeoutToDriverAndClosesSessionOnFailure() {
++        Session session = mock(Session.class);
++        when(driver.session(any(SessionConfig.class))).thenReturn(session);
++        when(session.beginTransaction(any(TransactionConfig.class))).thenThrow(new ServiceUnavailableException("offline"));
++        var request = new QueryRequest("B01", EngineType.NEO4J, QueryLanguage.CYPHER, "RETURN 1", Map.of(), 2345, 1);
++        assertThatThrownBy(() -> executor.execute(request)).isInstanceOf(QueryExecutionException.class)
++                .hasMessageContaining("B01").hasMessageContaining("NEO4J_CONNECTION").hasCauseInstanceOf(ServiceUnavailableException.class);
++        var mode = ArgumentCaptor.forClass(SessionConfig.class);
++        var config = ArgumentCaptor.forClass(TransactionConfig.class);
++        verify(driver).session(mode.capture());
++        verify(session).beginTransaction(config.capture());
++        verify(session).close();
++        assertThat(mode.getValue().defaultAccessMode()).isEqualTo(AccessMode.READ);
++        assertThat(config.getValue().timeout()).isEqualTo(Duration.ofMillis(2345));
++    }
++
++    @Test
++    void rejectsWrongLanguageBeforeOpeningSession() {
++        var request = new QueryRequest("X", EngineType.NEO4J, QueryLanguage.SQL, "SELECT 1", Map.of(), 0, 0);
++        assertThatThrownBy(() -> executor.execute(request)).isInstanceOf(QueryExecutionException.class);
++        verifyNoInteractions(driver);
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java
+new file mode 100644
+index 0000000..631e604
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java
+@@ -0,0 +1,107 @@
++package com.example.datatrust.executor.neo4j;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.junit.jupiter.api.DynamicTest.dynamicTest;
++
++import com.example.datatrust.compare.ValueEquality;
++import com.example.datatrust.suite.CasePlanner;
++import com.example.datatrust.suite.QueryCaseRepository;
++import com.example.datatrust.suite.SuiteImportService;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.time.Duration;
++import java.util.ArrayList;
++import java.util.List;
++import org.junit.jupiter.api.DynamicTest;
++import org.junit.jupiter.api.TestFactory;
++import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.test.context.DynamicPropertyRegistry;
++import org.springframework.test.context.DynamicPropertySource;
++import org.testcontainers.containers.PostgreSQLContainer;
++import org.testcontainers.containers.Neo4jContainer;
++import org.testcontainers.junit.jupiter.Container;
++import org.testcontainers.junit.jupiter.Testcontainers;
++import org.testcontainers.utility.MountableFile;
++
++/** Opt-in, isolated, full row-by-row comparison against the local ETL CSV export. */
++@SpringBootTest
++@Testcontainers
++@EnabledIfEnvironmentVariable(named = "DATATRUST_NEO4J_CSV", matches = ".+")
++class Neo4jSampleIT {
++
++    private static final String IMPORT = """
++            neo4j-admin dbms set-initial-password "${NEO4J_AUTH#*/}"
++            neo4j-admin database import full neo4j --id-type=string --multiline-fields=true \
++              --legacy-style-quoting=false --bad-tolerance=0 --threads=4 --max-off-heap-memory=512m \
++              --report-file=/tmp/import.report --nodes=Entity=/sample/Entity.csv \
++              --nodes=Product=/sample/Product.csv --nodes=Genre=/sample/Genre.csv \
++              --nodes=Person=/sample/Person.csv --nodes=Reviewer=/sample/Reviewer.csv \
++              --relationships=BELONGS_TO=/sample/BELONGS_TO.csv \
++              --relationships=HAS_GENRE=/sample/HAS_GENRE.csv \
++              --relationships=REVIEWED=/sample/REVIEWED.csv --relationships=/sample/credits.csv
++            exec neo4j console
++            """;
++
++    @Container
++    static final Neo4jContainer<?> GRAPH = sampleGraph();
++    @Container
++    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
++
++    @DynamicPropertySource
++    static void databases(DynamicPropertyRegistry registry) {
++        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
++        registry.add("spring.datasource.username", POSTGRES::getUsername);
++        registry.add("spring.datasource.password", POSTGRES::getPassword);
++        registry.add("spring.neo4j.uri", GRAPH::getBoltUrl);
++        registry.add("spring.neo4j.authentication.username", () -> "neo4j");
++        registry.add("spring.neo4j.authentication.password", GRAPH::getAdminPassword);
++    }
++
++    @Autowired SuiteImportService suites;
++    @Autowired QueryCaseRepository cases;
++    @Autowired CasePlanner planner;
++    @Autowired Neo4jQueryExecutor executor;
++
++    private static Neo4jContainer<?> sampleGraph() {
++        var graph = new Neo4jContainer<>("neo4j:5.26-community").withRandomPassword()
++                .withStartupTimeout(Duration.ofMinutes(3)).withCommand("bash", "-ec", IMPORT);
++        Path csv = Path.of(System.getenv("DATATRUST_NEO4J_CSV"));
++        for (String name : List.of("Entity", "Product", "Genre", "Person", "Reviewer",
++                "BELONGS_TO", "HAS_GENRE", "REVIEWED", "credits")) {
++            var file = csv.resolve(name + ".csv");
++            if (!Files.isRegularFile(file)) throw new IllegalArgumentException("Missing " + file);
++            graph.withCopyFileToContainer(MountableFile.forHostPath(file), "/sample/" + name + ".csv");
++        }
++        return graph;
++    }
++
++    @TestFactory
++    List<DynamicTest> compareAllQueries() {
++        var suite = suites.require(suites.importPack("movie-dw").suiteId());
++        var tests = new ArrayList<DynamicTest>();
++        for (var item : cases.findBySuiteIdOrderByQueryIdAsc(suite.getId())) {
++            if (!planner.implementations(item).contains("neo4j")) continue;
++            tests.add(dynamicTest(item.getQueryId(), () -> {
++                var plan = planner.plan(suite, item, "neo4j");
++                var golden = plan.golden();
++                var actual = executor.execute(plan.request());
++                assertThat(actual.columns()).containsExactlyElementsOf(golden.columns());
++                assertThat(actual.truncated()).isFalse();
++                assertThat(actual.rows()).hasSize(golden.actualRowCount());
++                for (int i = 0; i < golden.actualRowCount(); i++) {
++                    for (int j = 0; j < golden.columns().size(); j++) {
++                        Object expected = golden.rows().get(i).get(j);
++                        Object value = actual.rows().get(i).get(j);
++                        assertThat(ValueEquality.equal(expected, value, plan.options().tolerance()))
++                                .as("%s row %d %s: expected %s, got %s", item.getQueryId(), i,
++                                        golden.columns().get(j), expected, value).isTrue();
++                    }
++                }
++            }));
++        }
++        assertThat(tests).hasSize(12);
++        return tests;
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/lineage/LineageGraphTest.java b/backend/src/test/java/com/example/datatrust/lineage/LineageGraphTest.java
+new file mode 100644
+index 0000000..9779015
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/lineage/LineageGraphTest.java
+@@ -0,0 +1,52 @@
++package com.example.datatrust.lineage;
++
++import static com.example.datatrust.lineage.LineageEdgeKind.COVERS;
++import static com.example.datatrust.lineage.LineageNodeKind.CONTRACT;
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
++
++import java.time.Duration;
++import java.util.Map;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++class LineageGraphTest {
++    private final LineageGraph graph = new LineageGraph();
++
++    @BeforeEach
++    void buildDiamondWithCycle() {
++        for (String name : new String[]{"A", "B", "C", "D"}) {
++            graph.node(CONTRACT, name, name + "\"]\nX --> Y", Map.of());
++        }
++        graph.link("contract:A", COVERS, "contract:B");
++        graph.link("contract:A", COVERS, "contract:B");
++        graph.link("contract:A", COVERS, "contract:C");
++        graph.link("contract:B", COVERS, "contract:D");
++        graph.link("contract:C", COVERS, "contract:D");
++        graph.link("contract:D", COVERS, "contract:A");
++    }
++
++    @Test
++    void cyclesAndMultiplePathsDoNotDuplicateNodes() {
++        var result = assertTimeoutPreemptively(Duration.ofSeconds(1), () -> graph.impact("contract:A", 2));
++        assertThat(result.nodes()).extracting(LineageNodeView::key)
++                .containsExactly("contract:B", "contract:C", "contract:D");
++        assertThat(result.edges()).hasSize(5);
++        assertThat(result.truncated()).isFalse();
++    }
++
++    @Test
++    void truncatesOnlyWhenUnseenDownstreamNodesRemain() {
++        assertThat(graph.impact("contract:A", 0).nodes()).isEmpty();
++        assertThat(graph.impact("contract:A", 1).truncated()).isTrue();
++        assertThat(graph.impact("contract:A", 1).edges()).hasSize(2);
++        assertThat(graph.impact("unknown", 1).truncated()).isFalse();
++        assertThat(graph.impact("contract:A", -1)).isEqualTo(graph.impact("contract:A", 6));
++    }
++
++    @Test
++    void exportEscapesLabelsAndKeepsStableIds() {
++        assertThat(graph.mermaid()).startsWith("flowchart LR").contains("n0 -->|COVERS| n1", "#quot;")
++                .doesNotContain("\nX -->").isEqualTo(graph.mermaid());
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java b/backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java
+new file mode 100644
+index 0000000..5317961
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java
+@@ -0,0 +1,141 @@
++package com.example.datatrust.lineage;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++import com.example.datatrust.gate.AcceptanceService;
++import com.example.datatrust.suite.SuiteImportService;
++import jakarta.persistence.EntityManager;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.jdbc.core.simple.JdbcClient;
++import org.springframework.test.context.DynamicPropertyRegistry;
++import org.springframework.test.context.DynamicPropertySource;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.transaction.annotation.Transactional;
++import org.testcontainers.containers.PostgreSQLContainer;
++import org.testcontainers.junit.jupiter.Container;
++import org.testcontainers.junit.jupiter.Testcontainers;
++
++@SpringBootTest
++@AutoConfigureMockMvc
++@Transactional
++@Testcontainers(disabledWithoutDocker = true)
++class LineageServiceTest {
++    @Container
++    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
++
++    @DynamicPropertySource
++    static void database(DynamicPropertyRegistry registry) {
++        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
++        registry.add("spring.datasource.username", POSTGRES::getUsername);
++        registry.add("spring.datasource.password", POSTGRES::getPassword);
++    }
++
++    @Autowired SuiteImportService suites;
++    @Autowired JdbcClient jdbc;
++    @Autowired AcceptanceService acceptance;
++    @Autowired LineageService lineage;
++    @Autowired MockMvc mvc;
++    @Autowired EntityManager entities;
++
++    @Test
++    void historicalFindingKeepsItsOwnGateAfterPassingRerun() throws Exception {
++        long suite = suites.importPack("movie-dw").suiteId();
++        entities.flush();
++        long first = insertRun(suite);
++        long failed = insertResult(suite, first, "FAIL");
++        acceptance.onRunFinished(first);
++        entities.flush();
++        long issue = jdbc.sql("select id from issue where result_id = ?").param(failed).query(Long.class).single();
++        long second = insertRun(suite);
++        long passed = insertResult(suite, second, "PASS");
++        acceptance.onRunFinished(second);
++        entities.flush();
++
++        assertThat(lineage.coverage(suite).cells().get("B05").get("neo4j"))
++                .isEqualTo(new CoverageCell(true, "PASS", passed));
++        assertThat(lineage.impact("impl:B05:neo4j", 6).nodes()).extracting(LineageNodeView::kind)
++                .doesNotContain("diff", "finding");
++        mvc.perform(get("/api/issues/{id}", issue)).andExpect(status().isOk())
++                .andExpect(jsonPath("$.status").value("CLOSED"))
++                .andExpect(jsonPath("$.detail.resultId").value(failed))
++                .andExpect(jsonPath("$.detail.runId").value(first));
++        mvc.perform(get("/api/lineage/finding:{id}/impact", issue)).andExpect(status().isOk())
++                .andExpect(jsonPath("$.nodes.length()").value(1))
++                .andExpect(jsonPath("$.nodes[0].metadata.runId").value(first))
++                .andExpect(jsonPath("$.edges[0].kind").value("BLOCKS"));
++        var original = lineage.impact("run:" + first + ":" + failed, 6);
++        assertThat(original.nodes()).extracting(LineageNodeView::kind)
++                .containsExactlyInAnyOrder("diff", "finding", "gate");
++        assertThat(lineage.impact("diff:" + failed, 6).nodes()).extracting(LineageNodeView::key)
++                .contains("finding:" + issue);
++        assertThat(lineage.impact("run:" + second + ":" + failed, 6).nodes()).isEmpty();
++    }
++
++    private long insertRun(long suite) {
++        return jdbc.sql("insert into test_run(suite_id, status) values (?, 'SUCCESS') returning id")
++                .param(suite).query(Long.class).single();
++    }
++
++    private long insertResult(long suite, long run, String status) {
++        return jdbc.sql("""
++                insert into test_result(run_id, query_case_id, engine_profile_id, status)
++                select ?, c.id, e.id, ? from query_case c cross join engine_profile e
++                where c.suite_id = ? and c.query_id = 'B05' and e.name = 'neo4j' returning id
++                """).params(run, status, suite).query(Long.class).single();
++    }
++
++    @Test
++    void coversRealSuiteAndIsolatesFailuresWithinOneRun() throws Exception {
++        assertThat(lineage.impact("contract:B05", 6).nodes()).isEmpty();
++        long suite = suites.importPack("movie-dw").suiteId();
++        entities.flush();
++        var matrix = lineage.coverage(suite);
++        assertThat(matrix.contracts()).hasSize(17);
++        assertThat(matrix.engines()).containsExactly("postgres", "hive", "neo4j");
++        assertThat(matrix.cells().values().stream().flatMap(row -> row.values().stream())
++                .filter(CoverageCell::covered)).hasSize(33);
++        assertThat(matrix.cells().get("B03").get("neo4j")).isEqualTo(new CoverageCell(false, "MISSING", null));
++        assertThat(matrix.cells().get("B05").get("neo4j")).isEqualTo(new CoverageCell(true, "PENDING", null));
++
++        long run = insertRun(suite);
++        jdbc.sql("""
++                insert into test_result(run_id, query_case_id, engine_profile_id, status)
++                select ?, c.id, e.id, case when e.name = 'neo4j' then 'PASS' else 'FAIL' end
++                from query_case c cross join engine_profile e
++                where c.suite_id = ? and c.query_id in ('B05','B01')
++                """).params(run, suite).update();
++        acceptance.onRunFinished(run);
++        entities.flush();
++        var result = lineage.impact("contract:B05", 6);
++        assertThat(result.nodes()).extracting(LineageNodeView::kind).containsExactlyInAnyOrder(
++                "impl", "impl", "impl", "run", "run", "run", "diff", "diff", "finding", "finding", "gate");
++        assertThat(result.edges()).filteredOn(e -> e.kind().equals("BLOCKS")).hasSize(2);
++        assertThat(result.nodes()).noneMatch(n -> n.label().contains("B01"));
++        assertThat(lineage.impact("table:product", 1).nodes()).extracting(LineageNodeView::key)
++                .containsExactly("contract:B02", "contract:B03", "contract:B04", "contract:B13");
++        assertThat(lineage.impact("table:entity_genre", 1).nodes()).extracting(LineageNodeView::key)
++                .contains("contract:B09", "contract:S02");
++        assertThat(lineage.coverage(suite).cells().get("B05").get("neo4j").status()).isEqualTo("PASS");
++        mvc.perform(get("/api/lineage/contract:B05/impact").param("maxDepth", "1"))
++                .andExpect(status().isOk()).andExpect(jsonPath("$.nodes.length()").value(3))
++                .andExpect(jsonPath("$.truncated").value(true));
++        mvc.perform(get("/api/lineage/contract:B05/impact").param("maxDepth", "-1"))
++                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
++        jdbc.sql("insert into issue(run_id, case_id, engine, title) values (?, 'B05', 'neo4j', 'Manual check')")
++                .param(run).update();
++        var manual = lineage.impact("impl:B05:neo4j", 6);
++        assertThat(manual.nodes()).extracting(LineageNodeView::label).contains("Manual check");
++        assertThat(manual.edges()).noneMatch(e -> e.kind().equals("BLOCKS"));
++        String mermaid = lineage.toMermaid(suite);
++        assertThat(mermaid).contains("BLOCKS", "contract: B05", "gate:");
++        Files.writeString(Path.of("target", "lineage-test.mmd"), mermaid);
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/suite/GoldenCaseTest.java b/backend/src/test/java/com/example/datatrust/suite/GoldenCaseTest.java
+new file mode 100644
+index 0000000..42bb007
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/suite/GoldenCaseTest.java
+@@ -0,0 +1,19 @@
++package com.example.datatrust.suite;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.nio.file.Path;
++import org.junit.jupiter.api.Test;
++
++class GoldenCaseTest {
++    @Test
++    void readsExplicitNullWithoutLosingTheKeyOrAllowingMutation() throws Exception {
++        var golden = new ObjectMapper().readValue(
++                Path.of("../packs/movie-dw/golden/B06.json").toFile(), GoldenCase.class);
++        assertThat(golden.params()).containsEntry("person_id", null);
++        assertThatThrownBy(() -> golden.params().put("person_id", "other"))
++                .isInstanceOf(UnsupportedOperationException.class);
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+index eee6601..ee26760 100644
+--- a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
++++ b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+@@ -193,14 +193,17 @@ class SuiteAndRunApiTest {
+ 
+     @Test
+     void packStatusReportsWhichFilesAreStillMissing() throws Exception {
+-        // 其他引擎陆续交付时，接口的缺失清单必须与当前套件引用的文件一致。
++        // 各引擎分批交付，按本次检出的契约文件核对接口，不固定缺失数；
++        // 同时核对已交付的 postgres 查询文件确实存在。
+         Path pack = Path.of("../packs/movie-dw");
+-        var queries = new SuiteYamlParser().parse(pack.resolve("suite.yaml")).cases().stream()
+-                .flatMap(query -> query.implementations().stream()).toList();
++        var suite = new SuiteYamlParser().parse(pack.resolve("suite.yaml"));
++        var queries = suite.cases().stream().flatMap(query -> query.implementations().stream()).toList();
+         assertThat(queries).filteredOn(impl -> impl.engine().equals("postgres")).hasSize(11)
+                 .allMatch(impl -> Files.isRegularFile(pack.resolve(impl.file())));
+         var missing = queries.stream().map(impl -> impl.file())
+                 .filter(file -> !Files.isRegularFile(pack.resolve(file))).toList();
++        String expected = missing.isEmpty() ? "OK"
++                : missing.size() == suite.implementationCount() ? "MISSING" : "PARTIAL";
+         mvc.perform(get("/api/packs"))
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$.length()").value(1))
+@@ -208,9 +211,8 @@ class SuiteAndRunApiTest {
+                 .andExpect(jsonPath("$[0].cases").value(17))
+                 .andExpect(jsonPath("$[0].implementations").value(33))
+                 .andExpect(jsonPath("$[0].checks[?(@.label == 'golden')].status", hasItem("OK")))
+-                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status",
+-                        hasItem(missing.isEmpty() ? "OK" : "PARTIAL")))
+-                .andExpect(jsonPath("$[0].missing", equalTo(missing.stream().limit(12).toList())))
++                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem(expected)))
++                .andExpect(jsonPath("$[0].missing", equalTo(missing.stream().distinct().limit(12).toList())))
+                 .andExpect(jsonPath("$[0].missingTotal").value(missing.size()));
+     }
+ 
+diff --git a/docs/ai4se/m4.md b/docs/ai4se/m4.md
+index e929838..0e033cf 100644
+--- a/docs/ai4se/m4.md
++++ b/docs/ai4se/m4.md
+@@ -1,13 +1,30 @@
+ # M4 · AI4SE 日志
+ 
+-> Owner：待认领 ｜ 主责：Neo4j、血缘、影响分析
++> Owner：M4 ｜ 主责：Neo4j、血缘、影响分析
+ > 记录规范：[README.md](README.md) ｜ 模板：[template.md](template.md)
+ 
+-## 认领后先做
++## 2026-12-17 · 提交前复查
+ 
+-1. 读 [`../roles.md`](../roles.md) 第 6 节 M4 部分。
+-2. 确认 12 条图查询的优先级：B01/B02/B09 → S01 → B05–B08/B11 → B10 → S02/S03。
+-3. 在下方补一条“UI 与图查询范围”记录（哪些页面先做、哪些延后）。
++- 目标与 Prompt 摘要：按 M4 任务卡和验收要求审查、补漏并提交 PR，等 M1 审核。
++- 约束：保留冻结接口、下游遍历语义及 M1 的前端所有权。验证历史问题的来源、真实套件组装和抽样数据一致性。
++- AI 复查与修正：原实现从最新结果构图，复测通过后无法直接按历史问题定位原 Gate。指定证据 ID 时改为读取对应结果，并加入失败后复测通过的 HTTP 回归测试。补充 B09 的可选类型依赖表。抽样测试改走 Spring、真实套件导入与 CasePlanner。
++- 取舍：保留 impact 的下游语义，反查来源使用问题详情的 detail.runId 和 detail.resultId。没有在图里加入反向边，避免把无关用例带入影响范围。
++- 验证：沿用以下完整 verify 命令，113 项全部通过，未跳过。上游 SQLite 参考 SQL 另跑 12 条，行序、列名和全部值与 golden 相同。mmdc 渲染 74 个节点，前端构建、Compose 配置和契约包校验通过。
++- 提交证据：feb8e5b（空参数）、0b4d09c（Neo4j 执行器）、22cc724（查询与包状态测试）、1271a8d（真实套件抽样验证）、27b21fb（血缘、HTTP 与回归测试）。待 M1 审核与合并。
++
++## 2026-12-17 · 血缘与 Neo4j 首轮开发
++
++- 目标：从现有接口搭建覆盖与影响分析，执行 12 条 Neo4j 查询并核对标准答案。
++- 约束：只读参考上游 ETL 的图结构和 SQL 语义。保留 v1.1 接口、套件、golden 和 M1 前端，测试数据隔离。
++- Prompt 摘要：开始搭建 M4 分工，参考本机 ETL 项目和 napper-d/amazon-movie-warehouse。
++- 开始前核对：上游 114759e 的本地抽样库与运行手册所列文件哈希不同。先核对行数，再逐项比对结果。
++
++- AI 产出：[血缘服务和接口](../lineage.md)、[执行器与测试](../engine-neo4j.md)、[12 条 Cypher](../../packs/movie-dw/queries/neo4j/)。覆盖页仅作数据口径评审，建议见血缘文档。
++- 实现取舍（AI 建议，待组员复核）：按每个结果区分运行节点，避免同批 B01 的问题被错误连接到 B05。读取已有证据生成图，避免维护重复状态。B09、B10 按原始人物边现场统计，S02 先按实体计算评论数。
++- 调试：首次实测发现容器自定义启动命令跳过初始密码设置，改为显式初始化随机密码。6 个 golden 含 null 参数，原 GoldenCase 使用 Map.copyOf 导致读取失败，改为不可修改的防御性拷贝。包状态测试改为核对当前检出的文件。
++- 验证：设置 DATATRUST_NEO4J_CSV 后执行 `mvn -B -ntp -f backend/pom.xml "-Dtest=*Test,*Tests,Neo4jSampleIT" verify`，112 项通过，0 失败、0 错误、0 跳过。12 条抽样查询共 271 行、943 个单元格按平台规则一致。`python scripts/validate_pack.py` 通过，mmdc 渲染集成测试生成的 74 节点图成功。
++- 证据：`backend/target/surefire-reports/`、`backend/target/lineage-test.mmd` 和上述文档中的复现命令。基于 73b616b，分支 feat/m4-lineage。
++- 遗留：核对团队抽样库哈希，交 M1 评审共享读取逻辑、接口和覆盖页接线。抽样比对不代表三引擎联合验收。
+ 
+ ## 2026-12-09 · 阶段 1（发起人 + AI 完成）
+ 
+diff --git a/docs/engine-neo4j.md b/docs/engine-neo4j.md
+index 35ecba9..d0e4784 100644
+--- a/docs/engine-neo4j.md
++++ b/docs/engine-neo4j.md
+@@ -1,54 +1,58 @@
+-# Neo4j 引擎说明
++# Neo4j 引擎
+ 
+-> Owner：M4 ｜ 更新：2026-12-09 ｜ 状态：待第一周填写
++M4 · 2026-12-17 · [查询目录](../packs/movie-dw/queries/neo4j/README.md) · [血缘分析](lineage.md)
+ 
+-## 连接
++## 运行配置
+ 
+-- URI：`bolt://localhost:7687`
+-- 用户：`neo4j` / 环境变量 `NEO4J_PASSWORD`
+-- 驱动：`org.neo4j.driver:neo4j-java-driver`
+-- 只读会话：`session.executeRead(...)`
++应用使用 Spring Boot 的 Neo4j Driver。默认 URI 为 `bolt://localhost:7687`，通过 `DATATRUST_NEO4J_URI`、`DATATRUST_NEO4J_USER`、`DATATRUST_NEO4J_PASSWORD` 覆盖。容器 Compose 的密码变量另为 `NEO4J_PASSWORD`，两端应保持一致。空容器不含电影数据。
+ 
+-## 查询范围（12 条）
++`Neo4jQueryExecutor` 由 CaseRunner 自动发现。参数直接沿用套件中的 snake_case，按用例为省略的可选条件补 null。Driver 使用 READ 会话和显式事务，先 EXPLAIN 检查 READ_ONLY，再执行并回滚。只使用项目受信任的契约查询，连接线上库时应配置只读账号。超时使用事务级 timeoutMs，行数使用 maxRows，超出时返回前 N 行并设置 truncated。请求值为零时使用平台默认值。连接和认证错误分别标记 NEO4J_CONNECTION、NEO4J_AUTH。
+ 
+-B01、B02、B05、B06、B07、B08、B09、B10、B11、S01、S02、S03。
++`GraphNormalizer` 保留标量、空值和列表顺序。映射按键排序。节点记录标签和属性，关系记录类型和属性，路径按顺序记录节点、关系和遍历方向。内部 ID 不写入输出。S01 由 Cypher 排序后序列化为紧凑 JSON。结构自省读取节点标签、关系类型、属性类型与可空性，未推断主键。
+ 
+-## 方言与坑
++## 数据模型与查询
+ 
+-| 主题 | 说明 |
+-|---|---|
+-| 只读 | 只用 `MATCH` / `WITH` / `RETURN`；禁止 `CREATE` / `MERGE` / `SET` / `DELETE` |
+-| NULL | Cypher 的 `null` 与 SQL NULL 语义接近但不完全相同 |
+-| 排序 | `ORDER BY` 对混合类型不稳定；输出前统一类型 |
+-| 列表 | `collect()` 顺序不保证，必须显式排序 |
+-| 映射 | 返回 Map 时键顺序不保证，归一化要按列名 |
+-| 数值 | 整数与浮点区分；比例计算用 `toFloat()` |
+-| 路径 | 路径对象需转成稳定结构再比较 |
+-| 数组输出 | S01 的 `genres`/`directors`/`cast` 输出紧凑 JSON，顺序必须与 golden 一致 |
+-
+-## 只读与保护
++测试依照上游 [图导出模型](https://github.com/napper-d/amazon-movie-warehouse/blob/114759e/warehouse/graph/load/export.py) 导入 Entity、Product、Person、Genre、Reviewer 和相应关系。只需基础边 BELONGS_TO、HAS_GENRE、DIRECTED、ACTED_IN、REVIEWED。B09、B10 现场遍历人物合作关系，S02 先算单部电影的评论量再汇总演员对，不依赖预计算边或 APOC。
+ 
+-- `QueryRequest.timeoutMs` 映射到事务超时。
+-- 最大行数由平台截断；必要时在 Cypher 中 `LIMIT`。
+-- 连接失败与认证失败要区分错误码。
++Neo4j 5.26 可直接执行。测试导入不建额外索引或约束。已有上游库的 Entity.entity_id、Person.person_id 和 Genre.genre_id 唯一约束可用于定位节点。执行器不修改上游结构。
+ 
+ ## 验证
+ 
+-```bash
+-# 集成测试（需要 Docker）
+-mvn -f backend/pom.xml test -Dtest=Neo4jExecutorTest
++常规 CI 通过 Testcontainers 启动独立 Neo4j，以最小数据运行 12 条查询，检查字段、只读、参数、截断、图结构和序列化。需要 JDK 21、Maven 和 Docker。
++
++```powershell
++mvn -f backend/pom.xml "-Dtest=Neo4j*Test,GraphNormalizerTest" test
+ ```
+ 
+-## 待办
++带数据的测试单独运行。先从 ETL 的抽样库导出 CSV。下面的 PowerShell 示例在 DataTrust 根目录执行，使用 Python 3，ETL 文件只读。替换第一行的路径即可。
++
++```powershell
++$env:ETL_REPO = (Resolve-Path '../amazon-movie-warehouse').Path
++Get-FileHash "$env:ETL_REPO/data/sample.sqlite" -Algorithm SHA256
++@'
++import os, sqlite3, sys
++from pathlib import Path
++repo = Path(os.environ["ETL_REPO"]).resolve()
++sys.path.insert(0, str(repo))
++from warehouse.graph.load.export import export
++out = Path("tmp/graphcsv")
++out.mkdir(parents=True, exist_ok=True)
++with sqlite3.connect((repo / "data/sample.sqlite").as_uri() + "?mode=ro", uri=True) as db:
++    export(db, out)
++'@ | py -3 -B -
++if ($LASTEXITCODE) { throw 'CSV export failed' }
++$env:DATATRUST_NEO4J_CSV = (Resolve-Path tmp/graphcsv).Path
++mvn -f backend/pom.xml "-Dtest=Neo4jSampleIT" test
++```
++
++Neo4jSampleIT 将九个需要的 CSV 复制到独立容器，通过 neo4j-admin 导入临时图。测试由 Spring 启动执行器，调用 SuiteImportService 将真实套件写入临时 PostgreSQL，再用 CasePlanner 从快照、引擎配置和查询文件组装请求。检查列名、行数、顺序、截断标记，并用平台 ValueEquality 逐格比较。退出后 Testcontainers 回收临时库。本地 CSV 位于 Git 忽略的 tmp/ 下，禁止提交原始数据。
+ 
+-- [ ] 第一周补全 12 条 Cypher。
+-- [ ] 图结果归一化的单元测试。
+-- [ ] 记录索引/约束使用情况（只读，不改上游库）。
+-- [ ] 与 golden 做 B01/B02/B09 对比。
+-- [ ] 血缘查询复用本文的只读会话。
++### 2026-12-17 本地验证
+ 
+-## 相关
++| 范围 | 结果 |
++|---|---|
++| B01、B02、B05–B11、S01–S03 | 12 条通过，271 行，943 个单元格 |
++| 测试图 | 94,790 个节点，141,163 条关系 |
++| 文件 | 109,416,448 字节，SHA-256 为 `d174e15f5e1ef1aad33f44ab2a10ec1af377e592dad9f9d4a72b8eb68a0053c5` |
+ 
+-- [查询目录](../packs/movie-dw/queries/neo4j/README.md)
+-- [血缘模块](../backend/src/main/java/com/example/datatrust/lineage/README.md)
+-- [契约](contracts.md)
++本地抽样库的 11 张表行数与[运行手册](runbook.md)相符，文件哈希不同。另将每份 golden 的 params 传给上游 114759e 的 `bench/catalog/reference/*.sql`，在只读 SQLite 上独立核对了 12 条查询的列名、行序和全部值，均与 golden 一致。该结论仅覆盖这 12 条查询，正式统一验收仍需核实团队指定的抽样文件。
+diff --git a/docs/lineage.md b/docs/lineage.md
+new file mode 100644
+index 0000000..27e7e45
+--- /dev/null
++++ b/docs/lineage.md
+@@ -0,0 +1,65 @@
++# 血缘与影响分析
++
++M4 · 2026-12-17 · [接口约定](contracts.md#93-lineageservicem4)
++
++## 如何查询
++
++先导入套件。查询血缘不要求 Neo4j 在线，使用的是平台 PostgreSQL 中已产生的验收证据。
++
++```powershell
++Invoke-RestMethod -Method Post 'http://localhost:8080/api/suites/import?packId=movie-dw'
++Invoke-RestMethod 'http://localhost:8080/api/lineage/contract:B05/impact'
++Invoke-RestMethod 'http://localhost:8080/api/lineage/table:product/impact?maxDepth=1'
++```
++
++- `coverage(suiteId)` 返回 17 行 × 3 列。33 格有实现声明，尚无结果时显示 PENDING。18 格无声明，显示 MISSING。声明与文件是否就绪分开判断，文件见 `GET /api/packs`。
++- `impact(nodeKey, maxDepth)` 只沿下游遍历。表、契约、实现取创建时间最近的套件，同一时间取较大 ID。指定执行、差异或发现时按实际结果 ID 定位历史证据。空库、未知节点返回空集合。根节点由 root 单独表示。
++- `toMermaid(suiteId)` 输出 flowchart LR 文本。矩阵和导出目前通过 Java 接口调用。
++
++## 证据如何关联
++
++[LineageServiceImpl](../backend/src/main/java/com/example/datatrust/lineage/LineageServiceImpl.java) 在只读、可重复读事务中构建临时图。按契约与引擎分别取有结果的最新运行，按该运行取最后一次 Gate。避免读取大列 actual 和 diff。无需定期同步 lineage_node 和 lineage_edge，也没有第二份需清理的证据。
++
++| 节点示例 | 来源与下游 |
++|---|---|
++| `table:product` | MovieTables 维护 movie-dw 的逻辑输入，COVERS 指向 B02、B03、B04、B13。按表维护，不解析字段级血缘。 |
++| `contract:B05` | 由 query_case 导入快照生成，COVERS 指向声明的三个实现。 |
++| `impl:B05:neo4j` | 文件、最近状态来自声明和结果，EXECUTES 指向一次执行。 |
++| `run:7:42` | 表示运行 7 的结果 42。用结果 ID 隔离同批其他用例，PRODUCES 指向差异和运行级 Gate。 |
++| `diff:42` | FAIL 或 ERROR 会生成节点，status 区分比较失败和执行异常。RAISES 指向 result_id 匹配的发现。 |
++| `finding:9` | metadata 保留来源、运行和结果 ID，便于反查。人工登记必须能通过 run_id 确定套件，并按契约或具体实现挂接。 |
++| `gate:12` | 结论读取 gate_result。仅当判定为 BLOCK 且 BLOCKER 理由明确引用该 resultId 时才连 BLOCKS，未关联问题则从差异直连。 |
++
++[LineageGraph](../backend/src/main/java/com/example/datatrust/lineage/LineageGraph.java) 用队列执行 BFS，入队时标记节点，保留汇合边和环边。默认深度 6，0 表示不展开。仅当深度边界外还有未访问节点时设置 truncated。遍历时间与访问的节点和边数之和成正比。
++
++## 从发现反查来源
++
++对自动登记的问题，先读问题详情，再按返回的两个 ID 定位执行和差异。下例假设问题编号为 9。
++
++```powershell
++$api = 'http://localhost:8080/api'
++$issue = Invoke-RestMethod "$api/issues/9"
++$run = $issue.detail.runId
++$result = $issue.detail.resultId
++Invoke-RestMethod "$api/lineage/run:${run}:$result/impact"
++Invoke-RestMethod "$api/lineage/diff:$result/impact"
++Invoke-RestMethod "$api/lineage/finding:9/impact"
++Invoke-RestMethod "$api/gates/$run"
++```
++
++复测通过会更新 lastSeenRun 并关闭自动问题，detail.runId 与 detail.resultId 仍指向最后一次失败。再次失败时同一问题会指向新的失败结果。finding 的下游只含它实际阻断的 Gate。手工登记没有 resultId，不推断差异或阻断关系。
++
++## 验证与前端衔接
++
++```powershell
++mvn -f backend/pom.xml "-Dtest=Lineage*Test" test
++mmdc -i backend/target/lineage-test.mmd -o backend/target/lineage-test.svg
++```
++
++集成测试使用独立 PostgreSQL 容器和真实套件，构造同批 B01、B05 结果，调用 AcceptanceService 建单和判定。B05 应返回 3 个实现、2 个自动发现、1 个 Gate，B01 的问题不能混入。该示例图只用于测试。
++
++覆盖页评审建议（M1）：
++
++- App.jsx 当前仅按 caseId 汇总问题，历史运行的发现可能进入当前图。接入时按 resultId 关联，并单列手工发现。
++- Lineage.jsx 当前在没有结果时回退为 SKIPPED。建议区分未执行、已跳过和未声明。
++- Gate 是运行级结论。BLOCK 也可能来自覆盖不完整，不能用当前契约的发现数量解释所有阻断。可用 BLOCKS 边和 Gate 理由标出具体原因。
+diff --git a/docs/roles.md b/docs/roles.md
+index c1bfab1..f897346 100644
+--- a/docs/roles.md
++++ b/docs/roles.md
+@@ -20,7 +20,7 @@
+ | M1 | 待认领 | 平台组装、API、前端、文档 | 无（薄而宽的组装层） | R1 |
+ | M2 | 待认领 | PostgreSQL、一致性比较、24 项规则 | **比较引擎** | R2 |
+ | M3 | 待认领 | Hive/Spark、Docker/CI | **异步编排（JMS）** | R3 |
+-| M4 | 待认领 | Neo4j、血缘 | **影响分析** | R4 |
++| M4 | Scilana | Neo4j、血缘 | **影响分析** | R4 |
+ 
+ > 认领后把姓名填进上表，并在 `docs/ai4se/mN.md` 写下自己的第一条记录。
+ 
+diff --git a/docs/tasks/m4.md b/docs/tasks/m4.md
+index fbad778..3dfc0c7 100644
+--- a/docs/tasks/m4.md
++++ b/docs/tasks/m4.md
+@@ -1,6 +1,6 @@
+ # M4 任务卡 · 血缘与影响分析 + Neo4j
+ 
+-> 认领人：待填 ｜ 发布：2026-12-12 ｜ 更新：2026-12-14 ｜ 契约：`docs/contracts.md` v1.1
++> 认领人：Scilana ｜ 发布：2026-12-12 ｜ 更新：2026-12-17 ｜ 契约：`docs/contracts.md` v1.1
+ > 你的深度块：**从证据链回答“改动会影响谁”**。不是画图。
+ >
+ > **你的起点不是空目录**：`lineage/` 里已经有接口 `LineageService`、实体 `LineageNode` /
+@@ -71,8 +71,10 @@ public interface LineageService {
+ ## 7. 验收命令
+ 
+ ```bash
+-mvn -Dtest='Lineage*Test' test
+-mvn -Dtest='Neo4j*Test' test        # 需要 Docker
++mvn -f backend/pom.xml "-Dtest=Lineage*Test" test
++mvn -f backend/pom.xml "-Dtest=Neo4j*Test,GraphNormalizerTest" test
++# 按 docs/engine-neo4j.md 准备抽样 CSV，设置 DATATRUST_NEO4J_CSV 后运行
++mvn -f backend/pom.xml "-Dtest=Neo4jSampleIT" test
+ ```
+ 
+ - B05 返回 3 实现 + 2 发现 + Gate；
+@@ -82,13 +84,13 @@ mvn -Dtest='Neo4j*Test' test        # 需要 Docker
+ 
+ ## 8. DoD
+ 
+-- [ ] 覆盖矩阵正确（缺实现要能标出）
+-- [ ] 影响分析有环/深度/去重测试
+-- [ ] Mermaid 导出可用
+-- [ ] 图结果归一化成稳定表格
+-- [ ] 12 条 Cypher 可执行
+-- [ ] `docs/lineage.md` 写清节点/边定义
+-- [ ] 评审 M1 的 `Lineage.jsx`（数据口径，不改样式）
++- [x] 覆盖矩阵正确（17 × 3，33 格有声明、18 格 MISSING，文件就绪度另见 /api/packs）
++- [x] 影响分析有环/深度/去重测试，覆盖复测通过后查询原始阻断证据
++- [x] Mermaid 导出可用（mmdc 实际渲染测试图）
++- [x] 图结果归一化成稳定表格
++- [x] 12 条 Cypher 可执行，见[抽样验证与数据版本说明](../engine-neo4j.md)
++- [x] [血缘文档](../lineage.md)写清节点/边定义
++- [x] 评审 M1 的 `Lineage.jsx`（数据口径，不改样式），见[联调建议](../lineage.md#验证与前端衔接)
+ - [ ] PR 至少 1 人评审（M1）
+ 
+ ## 9. 不要做
+diff --git a/packs/movie-dw/queries/neo4j/B01.cypher b/packs/movie-dw/queries/neo4j/B01.cypher
+new file mode 100644
+index 0000000..5cc9dc6
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B01.cypher
+@@ -0,0 +1,5 @@
++// B01 | M4 | golden/B01.json | Neo4j 5.26, read-only movie sample
++MATCH (m:Entity)
++WHERE m.year >= $year_from AND m.year <= $year_to
++RETURN m.year AS year, count(DISTINCT m.entity_id) AS entity_count
++ORDER BY year
+diff --git a/packs/movie-dw/queries/neo4j/B02.cypher b/packs/movie-dw/queries/neo4j/B02.cypher
+new file mode 100644
+index 0000000..f1936fa
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B02.cypher
+@@ -0,0 +1,6 @@
++// B02 | M4 | golden/B02.json | Neo4j 5.26, read-only movie sample
++MATCH (:Reviewer)-[r:REVIEWED]->(:Product {v8_class: 'movie'})
++WITH toInteger(left(r.review_date, 4)) AS year, r.rating AS score
++WHERE year >= $year_from AND year <= $year_to
++RETURN year, count(*) AS review_count, CASE WHEN count(score) > 0 THEN round(sum(score) * 1.0 / count(score), 3, 'HALF_UP') END AS avg_rating
++ORDER BY year
+diff --git a/packs/movie-dw/queries/neo4j/B05.cypher b/packs/movie-dw/queries/neo4j/B05.cypher
+new file mode 100644
+index 0000000..5cf1662
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B05.cypher
+@@ -0,0 +1,9 @@
++// B05 | M4 | golden/B05.json | Neo4j 5.26, read-only movie sample
++MATCH (m:Entity)
++WHERE m.title_key CONTAINS toLower($keyword)
++RETURN m.entity_id AS entity_id, m.display_title AS display_title, m.year AS year,
++       m.size AS version_count,
++       COUNT { (m)<-[:BELONGS_TO]-(:Product) } AS product_count,
++       COUNT { (m)<-[:BELONGS_TO]-(:Product)<-[:REVIEWED]-() } AS review_count
++ORDER BY review_count DESC, product_count DESC, entity_id
++LIMIT $limit
+diff --git a/packs/movie-dw/queries/neo4j/B06.cypher b/packs/movie-dw/queries/neo4j/B06.cypher
+new file mode 100644
+index 0000000..62156c5
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B06.cypher
+@@ -0,0 +1,9 @@
++// B06 | M4 | golden/B06.json | Neo4j 5.26, read-only movie sample
++MATCH (p:Person)
++WHERE p.person_id = $person_id OR ($person_id IS NULL AND
++      (p.name = $person_name OR (p.name_key = toLower($person_name)
++       AND NOT EXISTS { (:Person {name: $person_name}) })))
++MATCH (p)-[credit:DIRECTED]->(m:Entity)
++WHERE NOT $strict OR credit.sources IN ['imdb', 'imdb,page']
++RETURN p.person_id AS person_id, p.name AS name, count(DISTINCT m) AS directed_count
++ORDER BY directed_count DESC, person_id
+diff --git a/packs/movie-dw/queries/neo4j/B07.cypher b/packs/movie-dw/queries/neo4j/B07.cypher
+new file mode 100644
+index 0000000..c49a893
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B07.cypher
+@@ -0,0 +1,11 @@
++// B07 | M4 | golden/B07.json | Neo4j 5.26, read-only movie sample
++MATCH (p:Person)
++WHERE p.person_id = $person_id OR ($person_id IS NULL AND
++      (p.name = $person_name OR (p.name_key = toLower($person_name)
++       AND NOT EXISTS { (:Person {name: $person_name}) })))
++MATCH (p)-[credit:ACTED_IN]->(m:Entity)
++WHERE NOT $strict OR credit.sources IN ['imdb', 'imdb,page']
++RETURN p.person_id AS person_id, p.name AS name, count(DISTINCT m) AS acted_count,
++       count(DISTINCT CASE WHEN credit.ordering =~ '[0-9]+' AND toInteger(credit.ordering) <= 5
++                           THEN m END) AS lead_count
++ORDER BY acted_count DESC, person_id
+diff --git a/packs/movie-dw/queries/neo4j/B08.cypher b/packs/movie-dw/queries/neo4j/B08.cypher
+new file mode 100644
+index 0000000..a00f657
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B08.cypher
+@@ -0,0 +1,6 @@
++// B08 | M4 | golden/B08.json | Neo4j 5.26, read-only movie sample
++MATCH (g:Genre)<-[link:HAS_GENRE]-(movie:Entity)
++WHERE ($genre_id IS NULL OR g.genre_id = $genre_id)
++  AND (NOT $strict OR link.source = 'imdb')
++RETURN g.genre_id AS genre_id, g.name_zh AS name_zh, count(DISTINCT movie) AS entity_count
++ORDER BY entity_count DESC, genre_id
+diff --git a/packs/movie-dw/queries/neo4j/B09.cypher b/packs/movie-dw/queries/neo4j/B09.cypher
+new file mode 100644
+index 0000000..0ad326f
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B09.cypher
+@@ -0,0 +1,13 @@
++// B09 | M4 | golden/B09.json | Neo4j 5.26, read-only movie sample
++MATCH (a:Person)-[x:ACTED_IN]->(m:Entity)<-[y:ACTED_IN]-(b:Person)
++WHERE a.person_id < b.person_id
++  AND (NOT $strict OR all(c IN [x,y] WHERE c.sources IN ['imdb', 'imdb,page']))
++  AND ($genre_id IS NULL OR EXISTS {
++    MATCH (m)-[link:HAS_GENRE]->(:Genre {genre_id: $genre_id})
++    WHERE NOT $strict OR link.source = 'imdb'
++  })
++WITH a, b, count(DISTINCT m) AS collaboration_count
++WHERE collaboration_count >= $min_collaborations
++ORDER BY collaboration_count DESC, a.person_id, b.person_id LIMIT $top_n
++RETURN a.person_id AS person1_id, a.name AS person1_name,
++       b.person_id AS person2_id, b.name AS person2_name, collaboration_count
+diff --git a/packs/movie-dw/queries/neo4j/B10.cypher b/packs/movie-dw/queries/neo4j/B10.cypher
+new file mode 100644
+index 0000000..2ba6dc7
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B10.cypher
+@@ -0,0 +1,9 @@
++// B10 | M4 | golden/B10.json | Neo4j 5.26, read-only movie sample
++MATCH (a:Person)-[x:DIRECTED]->(m:Entity)<-[y:ACTED_IN]-(b:Person)
++WHERE a.person_id <> b.person_id
++  AND (NOT $strict OR all(c IN [x,y] WHERE c.sources IN ['imdb', 'imdb,page']))
++WITH a, b, count(DISTINCT m) AS collaboration_count
++WHERE collaboration_count >= $min_collaborations
++ORDER BY collaboration_count DESC, a.person_id, b.person_id LIMIT $top_n
++RETURN a.person_id AS director_id, a.name AS director_name,
++       b.person_id AS actor_id, b.name AS actor_name, collaboration_count
+diff --git a/packs/movie-dw/queries/neo4j/B11.cypher b/packs/movie-dw/queries/neo4j/B11.cypher
+new file mode 100644
+index 0000000..2b2c116
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B11.cypher
+@@ -0,0 +1,8 @@
++// B11 | M4 | golden/B11.json | Neo4j 5.26, read-only movie sample
++MATCH (m:Entity)<-[:BELONGS_TO]-(:Product)<-[r:REVIEWED]-()
++WITH m, count(*) AS review_count, sum(r.rating) AS total, count(r.rating) AS rated
++WHERE review_count >= $min_reviews AND rated > 0 AND total >= $min_rating * rated
++WITH m, review_count, total * 1.0 / rated AS score
++ORDER BY score DESC, review_count DESC, m.entity_id LIMIT $top_n
++RETURN m.entity_id AS entity_id, m.display_title AS display_title, m.year AS year,
++       review_count, round(score, 3, 'HALF_UP') AS avg_rating
+diff --git a/packs/movie-dw/queries/neo4j/README.md b/packs/movie-dw/queries/neo4j/README.md
+index 24ea283..d85afc9 100644
+--- a/packs/movie-dw/queries/neo4j/README.md
++++ b/packs/movie-dw/queries/neo4j/README.md
+@@ -6,7 +6,7 @@
+ 
+ | 文件 | 用例 | 说明 |
+ |---|---|---|
+-| `B01.cypher` | 年度电影数 | 先做 |
++| `B01.cypher` | 年度电影数 | 按实体去重 |
+ | `B02.cypher` | 年度评论量与均分 | 电影过滤 |
+ | `B05.cypher` | 片名检索与版本数 | 聚合 |
+ | `B06.cypher` | 导演作品数 | `strict` |
+@@ -21,7 +21,7 @@
+ 
+ ## 约定
+ 
+-- 参数：`$yearFrom`、`$limit`（与 YAML 的 snake_case 做映射）。
++- 参数沿用 YAML 的 snake_case，例如 `$year_from`、`$limit`。可选参数由执行器补 null。
+ - 只读：只用 `MATCH` / `RETURN` / `WITH`，禁止写操作。
+ - 返回列顺序与 `suite.yaml` 的 `output` 一致。
+ - 列表/映射必须稳定排序，否则哈希不稳定。
+diff --git a/packs/movie-dw/queries/neo4j/S01.cypher b/packs/movie-dw/queries/neo4j/S01.cypher
+new file mode 100644
+index 0000000..b4727b0
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/S01.cypher
+@@ -0,0 +1,20 @@
++// S01 | M4 | golden/S01.json | Neo4j 5.26, read-only movie sample
++MATCH (m:Entity)
++WHERE m.entity_id = $entity_id OR ($entity_id IS NULL AND m.tconst = $tconst)
++OPTIONAL MATCH (m)<-[:BELONGS_TO]-(:Product)<-[r:REVIEWED]-()
++WITH m, count(r) AS review_count, avg(r.rating) AS score
++RETURN m.entity_id AS entity_id, m.display_title AS display_title, m.year AS year,
++       m.runtime_minutes AS runtime_minutes, m.imdb_title_type AS imdb_title_type,
++       COLLECT {
++         MATCH (m)-[:HAS_GENRE {source: 'imdb'}]->(g:Genre)
++         RETURN g.name_zh ORDER BY g.genre_id
++       } AS genres,
++       COLLECT {
++         MATCH (m)<-[:DIRECTED]-(d:Person)
++         RETURN d.name ORDER BY d.person_id
++       } AS directors,
++       COLLECT {
++         MATCH (m)<-[a:ACTED_IN]-(p:Person)
++         RETURN p.name ORDER BY a.ordering IS NULL, coalesce(toInteger(a.ordering), 0), p.person_id
++       } AS cast,
++       review_count, round(score, 3, 'HALF_UP') AS avg_rating
+diff --git a/packs/movie-dw/queries/neo4j/S02.cypher b/packs/movie-dw/queries/neo4j/S02.cypher
+new file mode 100644
+index 0000000..781b5f1
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/S02.cypher
+@@ -0,0 +1,12 @@
++// S02 | M4 | golden/S02.json | Neo4j 5.26, read-only movie sample
++MATCH (:Genre {genre_id: $genre_id})<-[:HAS_GENRE {source: 'imdb'}]-(m:Entity)
++WITH DISTINCT m
++WITH m, COUNT { (m)<-[:BELONGS_TO]-(:Product)<-[:REVIEWED]-() } AS reviews
++MATCH (a:Person)-[x:ACTED_IN]->(m)<-[y:ACTED_IN]-(b:Person)
++WHERE a.person_id < b.person_id
++  AND (NOT $strict OR all(c IN [x,y] WHERE c.sources IN ['imdb', 'imdb,page']))
++WITH DISTINCT a, b, m, reviews
++WITH a, b, count(*) AS entity_count, sum(reviews) AS review_count
++ORDER BY review_count DESC, entity_count DESC, a.person_id, b.person_id LIMIT $top_n
++RETURN a.person_id AS person1_id, a.name AS person1_name,
++       b.person_id AS person2_id, b.name AS person2_name, entity_count, review_count
+diff --git a/packs/movie-dw/queries/neo4j/S03.cypher b/packs/movie-dw/queries/neo4j/S03.cypher
+new file mode 100644
+index 0000000..a12f466
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/S03.cypher
+@@ -0,0 +1,10 @@
++// S03 | M4 | golden/S03.json | Neo4j 5.26, read-only movie sample
++MATCH (m:Entity)<-[:BELONGS_TO]-(:Product)<-[r:REVIEWED]-()
++WHERE m.year >= $year_from AND m.year <= $year_to
++  AND ($genre_id IS NULL OR EXISTS { (m)-[:HAS_GENRE {source: 'imdb'}]->(:Genre {genre_id: $genre_id}) })
++WITH m, count(r) AS review_count, count(CASE WHEN r.rating >= 4 THEN 1 END) AS positive_count
++WHERE review_count >= 5
++RETURN m.entity_id AS entity_id, m.display_title AS display_title, review_count, positive_count,
++       round(positive_count * 1.0 / review_count, 4, 'HALF_UP') AS positive_ratio
++ORDER BY positive_ratio DESC, review_count DESC, entity_id
++LIMIT $top_n

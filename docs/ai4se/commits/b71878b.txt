@@ -1,0 +1,25 @@
+commit b71878bd2235a85616fbfea025a2024ce867b8ce
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Mon Dec 14 18:23:48 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Mon Dec 14 18:23:48 2026 +0800
+
+    docs(contract): bump to v1.1 and list the additive changes
+---
+ docs/contracts.md | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/docs/contracts.md b/docs/contracts.md
+index 125c8c7..7fdb772 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -1,7 +1,8 @@
+ # 契约
+ 
+-> Owner：M1 ｜ 更新：2026-12-10 ｜ 状态：**v1.0（已冻结）**
++> Owner：M1 ｜ 更新：2026-12-14 ｜ 状态：**v1.1（v1.0 冻结后只做加法）**
+ > 冻结：W1 D2 → v0.1，**2026-12-10 → v1.0**。冻结后修改走本文第 8 节。
++> v1.1 增量：`QueryResult.evidenceSource`、`suite.yaml` 的 `key`、§9.1.1 差异视图、§9.7 断言口径。均为新增字段 / 新增段落，未改既有语义。
+ 
+ 契约先行是 4 人并行的前提。引擎 owner 只依赖本文与 `executor/spi`，不互相等代码。
+ 

@@ -1,0 +1,858 @@
+commit 93f791fb317c3f88516883a1c4fd64bcf742da22
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Mon Dec 14 17:50:38 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Mon Dec 14 17:50:38 2026 +0800
+
+    feat(contract): carry evidence source on results and register engines from the pack
+    
+    QueryResult gains evidenceSource (LIVE/RECORDED/SYNTHETIC) with a defaulted 4-arg constructor, so existing executors keep compiling while Gate can tell live evidence from replay. EngineRegistry upserts packs/*/engines/*.yaml into engine_profile at startup, keeping passwords as env placeholders, and GET /api/engines exposes the catalog.
+---
+ .../datatrust/catalog/EngineCatalogService.java    |  57 +++++
+ .../example/datatrust/catalog/EngineRegistry.java  | 257 +++++++++++++++++++++
+ .../java/com/example/datatrust/catalog/README.md   |   8 +-
+ .../datatrust/executor/spi/EvidenceSource.java     |  40 ++++
+ .../datatrust/executor/spi/QueryResult.java        |  29 ++-
+ .../com/example/datatrust/executor/spi/README.md   |   3 +-
+ .../example/datatrust/web/EngineController.java    |  31 +++
+ .../com/example/datatrust/web/dto/EngineView.java  |  16 ++
+ .../datatrust/catalog/EngineRegistryTest.java      | 145 ++++++++++++
+ .../datatrust/executor/spi/QueryResultTest.java    |  30 +++
+ .../example/datatrust/web/SuiteAndRunApiTest.java  |  12 +
+ docs/contracts.md                                  |  12 +-
+ docs/share.md                                      |  14 +-
+ docs/tasks/m3.md                                   |   2 +-
+ 14 files changed, 639 insertions(+), 17 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/catalog/EngineCatalogService.java b/backend/src/main/java/com/example/datatrust/catalog/EngineCatalogService.java
+new file mode 100644
+index 0000000..b575e76
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/catalog/EngineCatalogService.java
+@@ -0,0 +1,57 @@
++package com.example.datatrust.catalog;
++
++import com.example.datatrust.web.dto.EngineView;
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.util.Comparator;
++import java.util.List;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * 引擎目录读侧。写侧只有一个入口：启动时 {@link EngineRegistry} 从 pack 导入。
++ *
++ * <p>不提供 {@code POST /api/engines}：pack 才是唯一配置来源，多一个写入通道就多一种不一致。
++ */
++@Service
++public class EngineCatalogService {
++
++    private final EngineProfileRepository engines;
++    private final ObjectMapper json;
++
++    public EngineCatalogService(EngineProfileRepository engines, ObjectMapper json) {
++        this.engines = engines;
++        this.json = json;
++    }
++
++    @Transactional(readOnly = true)
++    public List<EngineView> list() {
++        return engines.findAll().stream()
++                .sorted(Comparator.comparing(EngineProfile::getName))
++                .map(this::toView)
++                .toList();
++    }
++
++    private EngineView toView(EngineProfile profile) {
++        return new EngineView(
++                profile.getId(),
++                profile.getName(),
++                profile.getType(),
++                profile.getLanguage(),
++                profile.isEnabled(),
++                readConfig(profile.getConfig()),
++                profile.getCreatedAt());
++    }
++
++    private JsonNode readConfig(String raw) {
++        if (raw == null || raw.isBlank()) {
++            return json.createObjectNode();
++        }
++        try {
++            return json.readTree(raw);
++        } catch (JsonProcessingException ex) {
++            return json.createObjectNode();
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/catalog/EngineRegistry.java b/backend/src/main/java/com/example/datatrust/catalog/EngineRegistry.java
+new file mode 100644
+index 0000000..e64abe9
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/catalog/EngineRegistry.java
+@@ -0,0 +1,257 @@
++package com.example.datatrust.catalog;
++
++import com.example.datatrust.config.PackLocator;
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.DeserializationFeature;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.LinkedHashMap;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Set;
++import java.util.stream.Stream;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.boot.ApplicationArguments;
++import org.springframework.boot.ApplicationRunner;
++import org.springframework.stereotype.Component;
++
++/**
++ * 启动时把 {@code packs/{packId}/engines/*.yaml} 注册进 {@code engine_profile}。
++ *
++ * <p>Pack 是引擎配置的唯一来源：这里只 upsert，不删除、不改密码。密码永远留在环境变量里，
++ * 数据库只保存占位符（例如 {@code ${POSTGRES_PASSWORD}}），避免凭据落库。
++ *
++ * <p>幂等：同一引擎名重复启动只更新元信息，不新增行，{@code test_result.engine_profile_id}
++ * 因此保持稳定。
++ */
++@Component
++public class EngineRegistry implements ApplicationRunner {
++
++    private static final Logger log = LoggerFactory.getLogger(EngineRegistry.class);
++    private static final String SUITE_FILE = "suite.yaml";
++    private static final String ENGINES_DIR = "engines";
++    private static final Set<String> TYPES = Set.of("POSTGRES", "HIVE", "NEO4J");
++    private static final Set<String> LANGUAGES = Set.of("SQL", "CYPHER");
++
++    private final PackLocator packs;
++    private final EngineProfileRepository engines;
++    private final ObjectMapper json;
++    private final ObjectMapper yaml = new ObjectMapper(new YAMLFactory())
++            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
++
++    public EngineRegistry(PackLocator packs, EngineProfileRepository engines, ObjectMapper json) {
++        this.packs = packs;
++        this.engines = engines;
++        this.json = json;
++    }
++
++    @Override
++    public void run(ApplicationArguments args) {
++        RegistrationReport report = registerAll();
++        if (report.created() + report.updated() > 0) {
++            log.info("引擎注册完成：新增 {}，更新 {}，跳过 {}",
++                    report.created(), report.updated(), report.skipped());
++        }
++        report.problems().forEach(problem -> log.warn("引擎注册：{}", problem));
++    }
++
++    /** 扫描所有候选 pack 根目录并 upsert。返回统计，便于测试与启动日志。 */
++    public RegistrationReport registerAll() {
++        return register(packDirs());
++    }
++
++    /** 对给定 pack 目录注册。抽出来是为了让测试只扫临时目录，不受仓库内真实 pack 干扰。 */
++    RegistrationReport register(List<Path> packDirs) {
++        int created = 0;
++        int updated = 0;
++        int skipped = 0;
++        List<String> problems = new ArrayList<>();
++        Set<String> seenNames = new LinkedHashSet<>();
++
++        for (Path file : engineFiles(packDirs)) {
++            RawEngine raw;
++            try {
++                raw = read(file);
++            } catch (IOException | RuntimeException ex) {
++                skipped++;
++                problems.add(file + " 解析失败：" + ex.getMessage());
++                continue;
++            }
++            String problem = validate(raw);
++            if (problem != null) {
++                skipped++;
++                problems.add(file + " 被拒绝：" + problem);
++                continue;
++            }
++            String name = raw.name().trim().toLowerCase(Locale.ROOT);
++            if (!seenNames.add(name)) {
++                skipped++;
++                problems.add(file + " 与更早的 pack 重复声明引擎 " + name + "，已忽略");
++                continue;
++            }
++            if (upsert(raw, name)) {
++                created++;
++            } else {
++                updated++;
++            }
++        }
++        return new RegistrationReport(created, updated, skipped, List.copyOf(problems));
++    }
++
++    /** 按 pack 根目录收集 pack 目录（含 suite.yaml），按路径去重并排序，保证启动行为可复现。 */
++    private List<Path> packDirs() {
++        Set<Path> dirs = new LinkedHashSet<>();
++        for (Path root : packs.candidateRoots()) {
++            if (!Files.isDirectory(root)) {
++                continue;
++            }
++            try (Stream<Path> children = Files.list(root)) {
++                children
++                        .filter(Files::isDirectory)
++                        .filter(dir -> Files.isRegularFile(dir.resolve(SUITE_FILE)))
++                        .map(dir -> dir.toAbsolutePath().normalize())
++                        .sorted(Comparator.comparing(Path::toString))
++                        .forEach(dirs::add);
++            } catch (IOException ex) {
++                log.warn("扫描 {} 失败：{}", root, ex.getMessage());
++            }
++        }
++        return List.copyOf(dirs);
++    }
++
++    /** 收集给定 pack 目录下的 {@code engines/*.yaml}。 */
++    private List<Path> engineFiles(List<Path> packDirs) {
++        Set<Path> files = new LinkedHashSet<>();
++        for (Path packDir : packDirs) {
++            Path enginesDir = packDir.resolve(ENGINES_DIR);
++            if (!Files.isDirectory(enginesDir)) {
++                continue;
++            }
++            try (Stream<Path> engineFiles = Files.list(enginesDir)) {
++                engineFiles
++                        .filter(path -> path.getFileName().toString().endsWith(".yaml"))
++                        .map(path -> path.toAbsolutePath().normalize())
++                        .sorted()
++                        .forEach(files::add);
++            } catch (IOException ex) {
++                log.warn("扫描 {} 失败：{}", enginesDir, ex.getMessage());
++            }
++        }
++        return List.copyOf(files);
++    }
++
++    private RawEngine read(Path file) throws IOException {
++        RawEngineFile parsed = yaml.readValue(Files.readString(file), RawEngineFile.class);
++        if (parsed == null || parsed.engine() == null) {
++            throw new IllegalArgumentException("缺少顶层 engine 节点");
++        }
++        return parsed.engine();
++    }
++
++    private static String validate(RawEngine raw) {
++        if (raw.name() == null || raw.name().isBlank()) {
++            return "缺少 name";
++        }
++        if (raw.type() == null || !TYPES.contains(raw.type().trim().toUpperCase(Locale.ROOT))) {
++            return "type 必须是 POSTGRES / HIVE / NEO4J，收到 " + raw.type();
++        }
++        if (raw.language() == null || !LANGUAGES.contains(raw.language().trim().toUpperCase(Locale.ROOT))) {
++            return "language 必须是 SQL / CYPHER，收到 " + raw.language();
++        }
++        if (!Boolean.TRUE.equals(raw.readOnly())) {
++            return "readOnly 必须为 true（平台只做只读查询）";
++        }
++        if (isBlank(raw.url()) && isBlank(raw.uri())) {
++            return "缺少 url（JDBC）或 uri（Neo4j）";
++        }
++        return null;
++    }
++
++    /** @return true 表示新建，false 表示更新已有行 */
++    private boolean upsert(RawEngine raw, String name) {
++        EngineProfile profile = engines.findByName(name).orElseGet(() -> {
++            EngineProfile fresh = new EngineProfile();
++            fresh.setName(name);
++            return fresh;
++        });
++        boolean isNew = profile.getId() == null;
++        profile.setType(raw.type().trim().toUpperCase(Locale.ROOT));
++        profile.setLanguage(raw.language().trim().toUpperCase(Locale.ROOT));
++        profile.setConfig(config(raw));
++        profile.setEnabled(true);
++        engines.save(profile);
++        return isNew;
++    }
++
++    /** 只写非敏感字段；密码保存占位符原文，不保存解析后的值。 */
++    private String config(RawEngine raw) {
++        Map<String, Object> config = new LinkedHashMap<>();
++        putIfPresent(config, "dataset", raw.dataset());
++        putIfPresent(config, "dialect", raw.dialect());
++        putIfPresent(config, "url", raw.url());
++        putIfPresent(config, "uri", raw.uri());
++        putIfPresent(config, "username", raw.username());
++        putIfPresent(config, "passwordRef", raw.password());
++        putIfPresent(config, "owner", raw.owner());
++        putIfPresent(config, "demoMode", raw.demoMode());
++        config.put("readOnly", true);
++        if (raw.timeoutMs() != null) {
++            config.put("timeoutMs", raw.timeoutMs());
++        }
++        if (raw.maxRows() != null) {
++            config.put("maxRows", raw.maxRows());
++        }
++        try {
++            return json.writeValueAsString(config);
++        } catch (JsonProcessingException ex) {
++            throw new IllegalStateException("引擎配置序列化失败：" + raw.name(), ex);
++        }
++    }
++
++    private static void putIfPresent(Map<String, Object> target, String key, String value) {
++        if (!isBlank(value)) {
++            target.put(key, value.trim());
++        }
++    }
++
++    private static boolean isBlank(String value) {
++        return value == null || value.isBlank();
++    }
++
++    /** 注册统计。 */
++    public record RegistrationReport(int created, int updated, int skipped, List<String> problems) {
++    }
++
++    // ---------------------------------------------------------------------
++    // 原始结构：字段名与 engine.yaml 一一对应。
++    // ---------------------------------------------------------------------
++
++    record RawEngineFile(RawEngine engine) {
++    }
++
++    record RawEngine(
++            String name,
++            String type,
++            String language,
++            String dialect,
++            String dataset,
++            String url,
++            String uri,
++            String username,
++            String password,
++            Boolean readOnly,
++            Integer timeoutMs,
++            Integer maxRows,
++            String owner,
++            String demoMode
++    ) {
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/catalog/README.md b/backend/src/main/java/com/example/datatrust/catalog/README.md
+index 43d62e0..2e59502 100644
+--- a/backend/src/main/java/com/example/datatrust/catalog/README.md
++++ b/backend/src/main/java/com/example/datatrust/catalog/README.md
+@@ -4,7 +4,7 @@
+ 
+ ## 职责
+ 
+-- `EngineProfile`：引擎名称、类型、语言、连接配置（密码加密存储）。
++- `EngineProfile`：引擎名称、类型、语言、连接配置（密码只存环境变量占位符，明文不入库）。
+ - `Dataset`：数据集名称、版本、`manifest.json` 快照。
+ - `DataTable` / `DataColumn`：结构快照，供 UI 与规则校验使用。
+ - 导入 ETL 的 `data/manifest.json`，记录权威行数与哈希。
+@@ -25,15 +25,15 @@
+ ## 第一周
+ 
+ - D1：`EngineProfile` / `Dataset` 实体与 Repository。
+-- D2：`POST /api/engines`、`POST /api/engines/{id}/test` 骨架。
++- D2：`EngineRegistry` 启动时从 `engines/*.yaml` 幂等注册；`GET /api/engines` 读侧。
+ - D3：manifest 导入器 + `GET /api/datasets/{id}/schema`。
+ - D4–D5：与 `suite` 联调，B01 端到端所需的数据集元数据。
+ 
+ ## DoD
+ 
+-- 能注册 PG / Neo4j / Hive 三个引擎配置。
++- 能注册 PG / Neo4j / Hive 三个引擎配置（启动自动完成，无需手工 SQL）。
+ - 能导入 manifest 并在 API 返回数据集版本。
+-- 连接测试有明确错误信息，不泄露密码。
++- 配置可读，且不泄露密码。
+ 
+ ## 相关
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/executor/spi/EvidenceSource.java b/backend/src/main/java/com/example/datatrust/executor/spi/EvidenceSource.java
+new file mode 100644
+index 0000000..d2c207d
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/executor/spi/EvidenceSource.java
+@@ -0,0 +1,40 @@
++package com.example.datatrust.executor.spi;
++
++import java.util.Locale;
++import java.util.Set;
++
++/**
++ * 证据来源标记。运行结果必须能说明「这条数据是现场跑的、回放的、还是合成的」。
++ *
++ * <ul>
++ *   <li>{@link #LIVE}：执行器现场连库执行；</li>
++ *   <li>{@link #RECORDED}：回放 {@code fixtures/recorded/} 里的历史结果；</li>
++ *   <li>{@link #SYNTHETIC}：人工构造的假数据，只能用于开发，不得进入验收运行。</li>
++ * </ul>
++ *
++ * <p>用字符串而不是枚举，是为了让 {@code test_result.evidence_source}、
++ * REST DTO 与执行器 SPI 三处保持同一套词表，不必互相转换。
++ */
++public final class EvidenceSource {
++
++    public static final String LIVE = "LIVE";
++    public static final String RECORDED = "RECORDED";
++    public static final String SYNTHETIC = "SYNTHETIC";
++
++    private static final Set<String> ALL = Set.of(LIVE, RECORDED, SYNTHETIC);
++
++    private EvidenceSource() {
++    }
++
++    /** 归一化：空白视为 {@link #LIVE}；取值非法直接报错，避免脏标记静默入库。 */
++    public static String normalize(String raw) {
++        if (raw == null || raw.isBlank()) {
++            return LIVE;
++        }
++        String normalized = raw.trim().toUpperCase(Locale.ROOT);
++        if (!ALL.contains(normalized)) {
++            throw new IllegalArgumentException("非法 evidenceSource：" + raw + "（允许 LIVE / RECORDED / SYNTHETIC）");
++        }
++        return normalized;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/spi/QueryResult.java b/backend/src/main/java/com/example/datatrust/executor/spi/QueryResult.java
+index 252b450..fb0e4ea 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/spi/QueryResult.java
++++ b/backend/src/main/java/com/example/datatrust/executor/spi/QueryResult.java
+@@ -10,16 +10,21 @@ import java.util.List;
+  * <p>行内元素允许为 {@code null}（数据库 NULL）；列名不允许为 null。
+  * 结果在构造时做防御性拷贝，调用方可以安全地跨线程读取。
+  *
+- * @param columns   列名，保持查询返回顺序
+- * @param rows      行数据，保持查询返回顺序
+- * @param elapsedMs 执行耗时（不含归一化与比较）
+- * @param truncated 是否因为 {@code maxRows} 被截断
++ * <p>契约 v0.1 只增不改：{@code evidenceSource} 是新增字段，旧的四参数构造器保留，
++ * 默认按 {@link EvidenceSource#LIVE} 处理。
++ *
++ * @param columns        列名，保持查询返回顺序
++ * @param rows           行数据，保持查询返回顺序
++ * @param elapsedMs      执行耗时（不含归一化与比较）
++ * @param truncated      是否因为 {@code maxRows} 被截断
++ * @param evidenceSource 证据来源：{@code LIVE} / {@code RECORDED} / {@code SYNTHETIC}
+  */
+ public record QueryResult(
+         List<String> columns,
+         List<List<Object>> rows,
+         long elapsedMs,
+-        boolean truncated
++        boolean truncated,
++        String evidenceSource
+ ) {
+ 
+     public QueryResult {
+@@ -29,9 +34,23 @@ public record QueryResult(
+             copiedRows.add(Collections.unmodifiableList(new ArrayList<>(row)));
+         }
+         rows = List.copyOf(copiedRows);
++        evidenceSource = EvidenceSource.normalize(evidenceSource);
++    }
++
++    /** 兼容旧调用方：未声明证据来源时按现场执行处理。 */
++    public QueryResult(List<String> columns, List<List<Object>> rows, long elapsedMs, boolean truncated) {
++        this(columns, rows, elapsedMs, truncated, EvidenceSource.LIVE);
+     }
+ 
+     public int rowCount() {
+         return rows.size();
+     }
++
++    public boolean isRecorded() {
++        return EvidenceSource.RECORDED.equals(evidenceSource);
++    }
++
++    public boolean isSynthetic() {
++        return EvidenceSource.SYNTHETIC.equals(evidenceSource);
++    }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/executor/spi/README.md b/backend/src/main/java/com/example/datatrust/executor/spi/README.md
+index 38350c0..82d04e4 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/spi/README.md
++++ b/backend/src/main/java/com/example/datatrust/executor/spi/README.md
+@@ -9,8 +9,9 @@
+ | `QueryExecutor` | 执行入口：`execute(QueryRequest) → QueryResult` |
+ | `SchemaIntrospector` | 结构自省：`introspect() → List<TableSchema>` |
+ | `QueryRequest` | 用例、引擎、语言、正文、参数、超时、行数上限 |
+-| `QueryResult` | 列、行、耗时、是否截断 |
++| `QueryResult` | 列、行、耗时、是否截断、证据来源 |
+ | `EngineType` | `POSTGRES` / `HIVE` / `NEO4J` / `FIXTURE` |
++| `EvidenceSource` | `LIVE` / `RECORDED` / `SYNTHETIC`，归一化与校验 |
+ | `QueryLanguage` | `SQL` / `CYPHER` |
+ | `QueryExecutionException` | 带 caseId 与 engine 的执行异常 |
+ | `TableSchema` / `ColumnSchema` | 结构快照 |
+diff --git a/backend/src/main/java/com/example/datatrust/web/EngineController.java b/backend/src/main/java/com/example/datatrust/web/EngineController.java
+new file mode 100644
+index 0000000..cbca83a
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/EngineController.java
+@@ -0,0 +1,31 @@
++package com.example.datatrust.web;
++
++import com.example.datatrust.catalog.EngineCatalogService;
++import com.example.datatrust.web.dto.EngineView;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import java.util.List;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RestController;
++
++/**
++ * 引擎目录。只读：配置来自 {@code packs/{packId}/engines/*.yaml}，启动时自动注册。
++ */
++@Tag(name = "engines")
++@RestController
++@RequestMapping("/api/engines")
++public class EngineController {
++
++    private final EngineCatalogService engines;
++
++    public EngineController(EngineCatalogService engines) {
++        this.engines = engines;
++    }
++
++    @Operation(summary = "已注册的引擎（来自 pack，按名称排序）")
++    @GetMapping
++    public List<EngineView> list() {
++        return engines.list();
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/EngineView.java b/backend/src/main/java/com/example/datatrust/web/dto/EngineView.java
+new file mode 100644
+index 0000000..501bda0
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/EngineView.java
+@@ -0,0 +1,16 @@
++package com.example.datatrust.web.dto;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import java.time.Instant;
++
++/** 引擎列表项。{@code config} 只含非敏感字段，密码是占位符。 */
++public record EngineView(
++        Long id,
++        String name,
++        String type,
++        String language,
++        boolean enabled,
++        JsonNode config,
++        Instant createdAt
++) {
++}
+diff --git a/backend/src/test/java/com/example/datatrust/catalog/EngineRegistryTest.java b/backend/src/test/java/com/example/datatrust/catalog/EngineRegistryTest.java
+new file mode 100644
+index 0000000..fc0fa58
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/catalog/EngineRegistryTest.java
+@@ -0,0 +1,145 @@
++package com.example.datatrust.catalog;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.config.PackProperties;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.List;
++import java.util.Optional;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.io.TempDir;
++
++/**
++ * 寮曟搸娉ㄥ唽锛氫粠 pack 璇诲彇銆佹牎楠屻€佸箓绛?upsert銆佷笉钀藉瘑鐮併€? *
++ * <p>鐢ㄤ复鏃剁洰褰曟瀯閫?pack锛屼笉渚濊禆浠撳簱閲岀殑鐪熷疄閰嶇疆锛屼篃涓嶉渶瑕?Docker銆? */
++class EngineRegistryTest {
++
++    @TempDir
++    Path root;
++
++    private EngineProfileRepository repository() {
++        EngineProfileRepository repository = mock(EngineProfileRepository.class);
++        when(repository.findByName(any())).thenReturn(Optional.empty());
++        when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
++        return repository;
++    }
++
++    private EngineRegistry registry(EngineProfileRepository repository) {
++        PackLocator locator = new PackLocator(new PackProperties(root.toString()));
++        return new EngineRegistry(locator, repository, new ObjectMapper());
++    }
++
++    private void writePack(String packId, String engineFile, String yaml) throws IOException {
++        Path dir = root.resolve(packId);
++        Files.createDirectories(dir.resolve("engines"));
++        Files.writeString(dir.resolve("suite.yaml"), "suite:\n  id: " + packId + "\n");
++        Files.writeString(dir.resolve("engines").resolve(engineFile), yaml);
++    }
++
++    @Test
++    void registersEngineAndKeepsPasswordAsPlaceholder() throws IOException {
++        writePack("demo", "postgres.yaml", """
++                engine:
++                  name: postgres
++                  type: POSTGRES
++                  language: SQL
++                  dataset: movie_dw
++                  url: jdbc:postgresql://localhost:5432/movie_dw
++                  username: datatrust
++                  password: ${POSTGRES_PASSWORD}
++                  readOnly: true
++                  timeoutMs: 60000
++                  maxRows: 10000
++                  owner: M2
++                """);
++        EngineProfileRepository repository = repository();
++
++        EngineRegistry.RegistrationReport report = registry(repository).register(List.of(root.resolve("demo")));
++
++        assertThat(report.created()).isEqualTo(1);
++        assertThat(report.problems()).isEmpty();
++        EngineProfile saved = capture(repository, "postgres");
++        assertThat(saved.getType()).isEqualTo("POSTGRES");
++        assertThat(saved.getLanguage()).isEqualTo("SQL");
++        assertThat(saved.isEnabled()).isTrue();
++        assertThat(saved.getConfig())
++                .contains("\"passwordRef\":\"${POSTGRES_PASSWORD}\"")
++                .contains("\"readOnly\":true")
++                .doesNotContain("datatrust123");
++    }
++
++    @Test
++    void rejectsWritableOrUnknownEngine() throws IOException {
++        writePack("demo", "bad.yaml", """
++                engine:
++                  name: bad
++                  type: MYSQL
++                  language: SQL
++                  url: jdbc:mysql://localhost/db
++                  readOnly: true
++                """);
++        writePack("demo", "writable.yaml", """
++                engine:
++                  name: writable
++                  type: POSTGRES
++                  language: SQL
++                  url: jdbc:postgresql://localhost/db
++                  readOnly: false
++                """);
++        EngineProfileRepository repository = repository();
++
++        EngineRegistry.RegistrationReport report = registry(repository).register(List.of(root.resolve("demo")));
++
++        assertThat(report.created()).isZero();
++        assertThat(report.skipped()).isEqualTo(2);
++        assertThat(report.problems()).hasSize(2);
++        verify(repository, never()).save(any());
++    }
++
++    @Test
++    void updatesExistingRowInsteadOfCreatingANewOne() throws IOException {
++        writePack("demo", "neo4j.yaml", """
++                engine:
++                  name: neo4j
++                  type: NEO4J
++                  language: CYPHER
++                  dataset: movie_dw
++                  uri: bolt://localhost:7687
++                  password: ${NEO4J_PASSWORD}
++                  readOnly: true
++                """);
++        EngineProfileRepository repository = mock(EngineProfileRepository.class);
++        EngineProfile existing = new EngineProfile();
++        existing.setId(42L);
++        existing.setName("neo4j");
++        existing.setType("NEO4J");
++        existing.setLanguage("CYPHER");
++        when(repository.findByName("neo4j")).thenReturn(Optional.of(existing));
++        when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
++
++        EngineRegistry.RegistrationReport report = registry(repository).register(List.of(root.resolve("demo")));
++
++        assertThat(report.created()).isZero();
++        assertThat(report.updated()).isEqualTo(1);
++        assertThat(existing.getId()).isEqualTo(42L);
++        assertThat(existing.getConfig()).contains("\"uri\":\"bolt://localhost:7687\"");
++    }
++
++    private static EngineProfile capture(EngineProfileRepository repository, String name) {
++        org.mockito.ArgumentCaptor<EngineProfile> captor =
++                org.mockito.ArgumentCaptor.forClass(EngineProfile.class);
++        verify(repository).save(captor.capture());
++        EngineProfile saved = captor.getValue();
++        assertThat(saved.getName()).isEqualTo(name);
++        return saved;
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/executor/spi/QueryResultTest.java b/backend/src/test/java/com/example/datatrust/executor/spi/QueryResultTest.java
+new file mode 100644
+index 0000000..3083a4d
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/executor/spi/QueryResultTest.java
+@@ -0,0 +1,30 @@
++package com.example.datatrust.executor.spi;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import java.util.List;
++import org.junit.jupiter.api.Test;
++
++class QueryResultTest {
++
++    @Test
++    void defaultsToLiveWhenEvidenceSourceIsNotProvided() {
++        QueryResult result = new QueryResult(List.of("year"), List.of(List.of(1900)), 3L, false);
++
++        assertThat(result.evidenceSource()).isEqualTo(EvidenceSource.LIVE);
++        assertThat(result.isRecorded()).isFalse();
++        assertThat(result.isSynthetic()).isFalse();
++    }
++
++    @Test
++    void normalizesEvidenceSourceAndRejectsUnknownValues() {
++        QueryResult recorded = new QueryResult(List.of("year"), List.of(), 1L, false, " recorded ");
++
++        assertThat(recorded.evidenceSource()).isEqualTo(EvidenceSource.RECORDED);
++        assertThat(recorded.isRecorded()).isTrue();
++        assertThatThrownBy(() -> new QueryResult(List.of("year"), List.of(), 1L, false, "FAKE"))
++                .isInstanceOf(IllegalArgumentException.class)
++                .hasMessageContaining("evidenceSource");
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+index cac5f44..efc27c2 100644
+--- a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
++++ b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+@@ -153,6 +153,18 @@ class SuiteAndRunApiTest {
+                 .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+     }
+ 
++    @Test
++    void enginesAreRegisteredFromThePackOnStartup() throws Exception {
++        mvc.perform(get("/api/engines"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(3))
++                .andExpect(jsonPath("$[*].name", hasItem("postgres")))
++                .andExpect(jsonPath("$[*].name", hasItem("hive")))
++                .andExpect(jsonPath("$[*].name", hasItem("neo4j")))
++                .andExpect(jsonPath("$[*].type", hasItem("POSTGRES")))
++                .andExpect(jsonPath("$[*].enabled", hasItem(true)));
++    }
++
+     @Test
+     void issuesEndpointReturnsAnArray() throws Exception {
+         mvc.perform(get("/api/issues"))
+diff --git a/docs/contracts.md b/docs/contracts.md
+index 8315c0e..02c508f 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -66,6 +66,13 @@ public interface QueryExecutor {
+ | `rows` | list<list<object>> | 行数据，元素允许 `null` |
+ | `elapsedMs` | long | 执行耗时，不含比较 |
+ | `truncated` | boolean | 是否因行数上限截断 |
++| `evidenceSource` | string | **v1.1 新增**，`LIVE` / `RECORDED` / `SYNTHETIC`，默认 `LIVE` |
++
++`evidenceSource` 说明：
++
++- 执行器必须如实标记。连真实库执行 → `LIVE`；回放 `fixtures/recorded/` → `RECORDED`；测试假数据 → `SYNTHETIC`。
++- 平台把它写进 `test_result.evidence_source`。Gate 据此判定：全部 `LIVE` 才可能 `PASS`；出现 `RECORDED` 最多 `WARN`；出现 `SYNTHETIC` 直接 `BLOCK`。
++- 四参数构造器保留，等价于 `LIVE`，因此 v1.0 的实现无需改动。
+ 
+ ## 3. suite.yaml
+ 
+@@ -186,8 +193,9 @@ gate:
+ 
+ | 方法 | 路径 | 说明 |
+ |---|---|---|
+-| POST | `/api/engines` | 新增引擎 |
+-| POST | `/api/engines/{id}/test` | 测试连接 |
++| GET | `/api/engines` | 已注册引擎（来自 pack，启动时自动导入） |
++| ~~POST~~ | ~~`/api/engines`~~ | **v1 不实现**：pack 是唯一配置来源 |
++| ~~POST~~ | ~~`/api/engines/{id}/test`~~ | **v1 不实现**：连接自检由执行器单测覆盖 |
+ | POST | `/api/datasets/import` | 导入数据集 |
+ | GET | `/api/datasets/{id}/schema` | 表/字段 |
+ | POST | `/api/suites/import?packId=movie-dw` | 导入套件（幂等；`packId` 缺省 `movie-dw`） |
+diff --git a/docs/share.md b/docs/share.md
+index da3bcfc..cd98258 100644
+--- a/docs/share.md
++++ b/docs/share.md
+@@ -18,6 +18,7 @@
+ | POST | `/api/suites/import?packId=movie-dw` | 解析 `packs/movie-dw/suite.yaml`，幂等导入；当前 17 用例 / 33 实现 |
+ | GET | `/api/suites` | 套件列表 |
+ | GET | `/api/suites/{id}/cases` | 契约目录（engines / owners / golden / 实现数） |
++| GET | `/api/engines` | 已注册引擎（启动时从 `packs/*/engines/*.yaml` 自动导入） |
+ | POST | `/api/runs` | 创建运行，返回 202；缺省用最近导入的套件 |
+ | GET | `/api/runs` | 最近运行（含 `gate / passed / failed / error / engines` 汇总） |
+ | GET | `/api/runs/{id}` | 摘要 + 进度 + 各状态计数 |
+@@ -48,6 +49,10 @@ QueryResult execute(QueryRequest request);
+ 约束：只读、有超时与行数上限、异常统一包成 `QueryExecutionException`。
+ 执行器只返回结果；写 `test_result` 是编排层的事。
+ 
++`QueryResult` 第五个字段 `evidenceSource`（v1.1 新增，默认 `LIVE`）必须如实填：
++连真实库 → `LIVE`；回放 `fixtures/recorded/` → `RECORDED`；测试假数据 → `SYNTHETIC`。
++Gate 据此判定，`SYNTHETIC` 不得进入验收运行。旧的四参数构造器仍可用。
++
+ ### 3.2 比较层（`compare/ComparisonEngine`）
+ 
+ ```java
+@@ -104,9 +109,10 @@ String toMermaid(long suiteId);
+ ## 4. 数据库现状
+ 
+ - Flyway V1–V4 已应用，14 张表。
+-- `engine_profile` 只有一行 `postgres`（id=1）。`test_result.engine_profile_id` 有外键，
+-  Hive / Neo4j 的结果要先插入对应行（`name` 唯一）。
+-- `movie_dw` 是空库，等 PG 导入脚本。
++- `engine_profile` 在启动时从 `packs/*/engines/*.yaml` 幂等 upsert（`postgres` / `hive` / `neo4j`），
++  不需要再手工插行；密码只存 `${ENV}` 占位符，明文不入库。`GET /api/engines` 可核对。
++- 目标库：验收运行必须连**抽样库** `movie_dw_sample`（与 golden 的 `20261202-sample` 对齐）。
++  本机 `movie_dw` 是全量数据，只能用于展示，不能用来跑验收，否则 33 个实现会因数据范围不同全部误报。
+ - `test_suite=1`、`query_case=17`；运行 / 结果 / 问题 / Gate 表为空。
+ - 表之间没有级联删除。手工清理顺序：
+   `issue_event → issue → gate_result → assertion_result → test_result → test_run`。
+@@ -115,7 +121,7 @@ String toMermaid(long suiteId);
+ 
+ | 命令 | 结果 |
+ |---|---|
+-| `mvn -o -B -f backend/pom.xml test` | 42 tests, 0 failures |
++| `mvn -o -B -f backend/pom.xml test` | 48 tests, 0 failures |
+ | `cd frontend && npm run build` | 43 modules，built |
+ | `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12） |
+ 
+diff --git a/docs/tasks/m3.md b/docs/tasks/m3.md
+index 9ecf6c1..e9e3bd5 100644
+--- a/docs/tasks/m3.md
++++ b/docs/tasks/m3.md
+@@ -89,7 +89,7 @@ docker compose -f docker/docker-compose.yml config --quiet
+ 
+ - [ ] 状态机有非法流转测试
+ - [ ] 幂等、重试、取消、进度都有测试
+-- [ ] `FixtureQueryExecutor` 可回放 JSON，并正确设置 `evidence_source`
++- [ ] `FixtureQueryExecutor` 可回放 JSON，并设置 `QueryResult.evidenceSource = RECORDED`
+ - [ ] 10 条 Hive SQL 有文件、有文件头注释、与 `suite.yaml` 的 `params`/`output` 一致
+ - [ ] Hive DDL 与装载脚本可重复执行（环境已验证，直接接 `localhost:10000`）
+ - [ ] Compose 一条命令起 PG + Neo4j + ActiveMQ；`--profile hive` 追加单机 Spark

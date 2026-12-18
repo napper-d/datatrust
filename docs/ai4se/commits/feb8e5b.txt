@@ -1,0 +1,60 @@
+commit feb8e5ba1c9212a51ffe1aad679f409553979aaa
+Author:     Scilana <yipengli699@gmail.com>
+AuthorDate: Thu Dec 17 19:03:07 2026 +0800
+Commit:     Scilana <yipengli699@gmail.com>
+CommitDate: Thu Dec 17 19:03:07 2026 +0800
+
+    fix(suite): retain null filters in movie golden parameters
+---
+ .../java/com/example/datatrust/suite/GoldenCase.java  |  5 ++++-
+ .../com/example/datatrust/suite/GoldenCaseTest.java   | 19 +++++++++++++++++++
+ 2 files changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java b/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java
+index 13b2742..41745d4 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java
++++ b/backend/src/main/java/com/example/datatrust/suite/GoldenCase.java
+@@ -1,6 +1,8 @@
+ package com.example.datatrust.suite;
+ 
+ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
++import java.util.Collections;
++import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Map;
+ 
+@@ -27,7 +29,8 @@ public record GoldenCase(
+     public GoldenCase {
+         columns = columns == null ? List.of() : List.copyOf(columns);
+         rows = rows == null ? List.of() : List.copyOf(rows);
+-        params = params == null ? Map.of() : Map.copyOf(params);
++        // 可选过滤条件在 golden 中保留显式 null，例如 B06 的 person_id。
++        params = params == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(params));
+     }
+ 
+     public int actualRowCount() {
+diff --git a/backend/src/test/java/com/example/datatrust/suite/GoldenCaseTest.java b/backend/src/test/java/com/example/datatrust/suite/GoldenCaseTest.java
+new file mode 100644
+index 0000000..42bb007
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/suite/GoldenCaseTest.java
+@@ -0,0 +1,19 @@
++package com.example.datatrust.suite;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.nio.file.Path;
++import org.junit.jupiter.api.Test;
++
++class GoldenCaseTest {
++    @Test
++    void readsExplicitNullWithoutLosingTheKeyOrAllowingMutation() throws Exception {
++        var golden = new ObjectMapper().readValue(
++                Path.of("../packs/movie-dw/golden/B06.json").toFile(), GoldenCase.class);
++        assertThat(golden.params()).containsEntry("person_id", null);
++        assertThatThrownBy(() -> golden.params().put("person_id", "other"))
++                .isInstanceOf(UnsupportedOperationException.class);
++    }
++}

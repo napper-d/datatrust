@@ -1,0 +1,388 @@
+commit a2ae0252d8f39757726bbe43ed56355c0eb6f9f4
+Author:     huangmaojun666 <3487602092@qq.com>
+AuthorDate: Thu Dec 17 18:37:19 2026 +0800
+Commit:     huangmaojun666 <3487602092@qq.com>
+CommitDate: Thu Dec 17 18:37:19 2026 +0800
+
+    完成归一化和行哈希
+---
+ .../com/example/datatrust/compare/Normalizer.java  | 55 +++++++++++++++
+ .../com/example/datatrust/compare/RowHasher.java   | 47 +++++++++++++
+ .../example/datatrust/compare/ValueEquality.java   | 53 ++++-----------
+ .../compare/ComparisonNormalizerTest.java          | 78 ++++++++++++++++++++++
+ .../datatrust/compare/ComparisonRowHasherTest.java | 58 ++++++++++++++++
+ 5 files changed, 251 insertions(+), 40 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/compare/Normalizer.java b/backend/src/main/java/com/example/datatrust/compare/Normalizer.java
+new file mode 100644
+index 0000000..433cb26
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/compare/Normalizer.java
+@@ -0,0 +1,55 @@
++package com.example.datatrust.compare;
++
++import java.math.BigDecimal;
++import java.sql.Timestamp;
++import java.time.OffsetDateTime;
++import java.time.ZonedDateTime;
++import java.util.Locale;
++
++/** 生成精确哈希所需的值。容差比较留给 ValueEquality.equal。 */
++final class Normalizer {
++    private Normalizer() {}
++
++    static String cell(Object value) {
++        if (value == null) {
++            return null;
++        }
++        if (value instanceof Number number) {
++            if (isNaN(number) || isInfinite(number)) {
++                return number.toString();
++            }
++            return decimal(number).stripTrailingZeros().toPlainString();
++        }
++        return text(value);
++    }
++
++    static boolean isInfinite(Number number) {
++        return (number instanceof Double || number instanceof Float)
++                && Double.isInfinite(number.doubleValue());
++    }
++
++    static boolean isNaN(Number number) {
++        return (number instanceof Double || number instanceof Float)
++                && Double.isNaN(number.doubleValue());
++    }
++
++    static BigDecimal decimal(Number number) {
++        return number instanceof BigDecimal value ? value : new BigDecimal(number.toString());
++    }
++
++    static String text(Object value) {
++        return temporal(value).toString().trim().toLowerCase(Locale.ROOT);
++    }
++
++    // 只有明确给出时区的值才能换算到 UTC。无时区的 JDBC 值保留本地时间。
++    static Object temporal(Object value) {
++        return switch (value) {
++            case OffsetDateTime time -> time.toInstant();
++            case ZonedDateTime time -> time.toInstant();
++            case Timestamp time -> time.toLocalDateTime();
++            case java.sql.Date date -> date.toLocalDate();
++            case java.sql.Time time -> time.toLocalTime();
++            default -> value;
++        };
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/compare/RowHasher.java b/backend/src/main/java/com/example/datatrust/compare/RowHasher.java
+new file mode 100644
+index 0000000..4757f41
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/compare/RowHasher.java
+@@ -0,0 +1,47 @@
++package com.example.datatrust.compare;
++
++import java.nio.charset.StandardCharsets;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
++import java.util.HexFormat;
++import java.util.List;
++
++/** 对已按契约列顺序对齐的单行生成 SHA-256。每次调用独立，供并发任务使用。 */
++final class RowHasher {
++    private RowHasher() {}
++
++    static String hash(List<String> columns, List<?> row) {
++        if (columns.size() != row.size()) {
++            throw new IllegalArgumentException("列数与行宽不一致");
++        }
++        MessageDigest digest = sha256();
++        for (int i = 0; i < columns.size(); i++) {
++            append(digest, columns.get(i));
++            Object value = row.get(i);
++            // 数字 1.0 与文本 "1" 的规范文本相同，但不能据此认定两者相等。
++            digest.update((byte) (value instanceof Number ? 1 : 0));
++            append(digest, Normalizer.cell(value));
++        }
++        return HexFormat.of().formatHex(digest.digest());
++    }
++
++    // 以 UTF-8 字节数划定边界，-1 表示 SQL NULL。值内可包含任意分隔符。
++    private static void append(MessageDigest digest, String text) {
++        byte[] bytes = text == null ? null : text.getBytes(StandardCharsets.UTF_8);
++        int length = bytes == null ? -1 : bytes.length;
++        for (int shift = 24; shift >= 0; shift -= 8) {
++            digest.update((byte) (length >>> shift));
++        }
++        if (bytes != null) {
++            digest.update(bytes);
++        }
++    }
++
++    private static MessageDigest sha256() {
++        try {
++            return MessageDigest.getInstance("SHA-256");
++        } catch (NoSuchAlgorithmException e) {
++            throw new IllegalStateException("JDK 缺少 SHA-256", e);
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/compare/ValueEquality.java b/backend/src/main/java/com/example/datatrust/compare/ValueEquality.java
+index cb70840..05d4062 100644
+--- a/backend/src/main/java/com/example/datatrust/compare/ValueEquality.java
++++ b/backend/src/main/java/com/example/datatrust/compare/ValueEquality.java
+@@ -1,10 +1,12 @@
+ package com.example.datatrust.compare;
+ 
++import static com.example.datatrust.compare.Normalizer.decimal;
++import static com.example.datatrust.compare.Normalizer.isInfinite;
++import static com.example.datatrust.compare.Normalizer.isNaN;
++
+ import java.math.BigDecimal;
+-import java.math.MathContext;
+ import java.util.ArrayList;
+ import java.util.List;
+-import java.util.Locale;
+ 
+ /**
+  * 跨引擎取值比较的唯一规则。
+@@ -17,16 +19,13 @@ import java.util.Locale;
+  * <ul>
+  *   <li>{@code null} 只与 {@code null} 相等；</li>
+  *   <li>数值按 {@code |a-b| <= tolerance * max(1, |a|, |b|)} 比较，{@code -0.0} 与 {@code 0.0} 相等；</li>
+- *   <li>其余类型按 {@code String.valueOf} 去首尾空白后比较（Hive 的 {@code char} 补空格、
+- *       Neo4j 的 {@code Long} 与 {@code Integer} 都靠这条收敛）。</li>
++ *   <li>带时区的时间按同一瞬间比较，文本忽略首尾空白和大小写。</li>
+  * </ul>
+  *
+  * <p>纯函数，无数据库依赖。
+  */
+ public final class ValueEquality {
+ 
+-    private static final MathContext MATH = MathContext.DECIMAL64;
+-
+     private ValueEquality() {
+     }
+ 
+@@ -40,13 +39,16 @@ public final class ValueEquality {
+         if (left instanceof Boolean a && right instanceof Boolean b) {
+             return a.equals(b);
+         }
+-        return text(left).equals(text(right));
++        return Normalizer.text(left).equals(Normalizer.text(right));
+     }
+ 
+     private static boolean numbersEqual(Number left, Number right, double tolerance) {
+         if (isNaN(left) || isNaN(right)) {
+             return isNaN(left) && isNaN(right);
+         }
++        if (isInfinite(left) || isInfinite(right)) {
++            return isInfinite(left) && isInfinite(right) && left.doubleValue() == right.doubleValue();
++        }
+         BigDecimal a = decimal(left);
+         BigDecimal b = decimal(right);
+         if (a.compareTo(b) == 0) {
+@@ -58,16 +60,6 @@ public final class ValueEquality {
+         return gap.compareTo(allowed) <= 0;
+     }
+ 
+-    private static boolean isNaN(Number number) {
+-        if (number instanceof Double value) {
+-            return value.isNaN();
+-        }
+-        if (number instanceof Float value) {
+-            return value.isNaN();
+-        }
+-        return false;
+-    }
+-
+     /**
+      * 行标识：按 {@code key} 列取值拼成字符串。
+      *
+@@ -95,13 +87,10 @@ public final class ValueEquality {
+         if (value == null) {
+             return "null";
+         }
+-        if (value instanceof Number number) {
+-            if (isNaN(number)) {
+-                return "NaN";
+-            }
+-            return decimal(number).stripTrailingZeros().toPlainString();
++        if (value instanceof Number) {
++            return Normalizer.cell(value);
+         }
+-        return String.valueOf(value).trim();
++        return Normalizer.temporal(value).toString().trim();
+     }
+ 
+     private static int indexOf(List<String> columns, String column) {
+@@ -113,20 +102,4 @@ public final class ValueEquality {
+         return -1;
+     }
+ 
+-    private static BigDecimal decimal(Number number) {
+-        if (number instanceof BigDecimal value) {
+-            return value;
+-        }
+-        if (number instanceof Double || number instanceof Float) {
+-            double value = number.doubleValue();
+-            if (Double.isNaN(value) || Double.isInfinite(value)) {
+-                return BigDecimal.valueOf(value);
+-            }
+-            return new BigDecimal(number.toString(), MATH);
+-        }
+-        return new BigDecimal(number.toString(), MATH);
+-    }
+-
+-    private static String text(Object value) {
+-        return String.valueOf(value).trim().toLowerCase(Locale.ROOT);
+-    }}
++}
+diff --git a/backend/src/test/java/com/example/datatrust/compare/ComparisonNormalizerTest.java b/backend/src/test/java/com/example/datatrust/compare/ComparisonNormalizerTest.java
+new file mode 100644
+index 0000000..4ed5a7d
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/compare/ComparisonNormalizerTest.java
+@@ -0,0 +1,78 @@
++package com.example.datatrust.compare;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import java.math.BigDecimal;
++import java.sql.Timestamp;
++import java.time.LocalDateTime;
++import java.time.OffsetDateTime;
++import org.junit.jupiter.api.Test;
++
++class ComparisonNormalizerTest {
++    @Test
++    void keepsNullDistinctFromTextAndZero() {
++        assertThat(Normalizer.cell(null)).isNull();
++        assertThat(Normalizer.cell(" NULL ")).isEqualTo("null");
++        assertThat(Normalizer.cell(0)).isEqualTo("0");
++    }
++
++    @Test
++    void stripsDecimalPaddingWithoutRounding() {
++        assertThat(Normalizer.cell(new BigDecimal("2.5000"))).isEqualTo("2.5");
++        assertThat(Normalizer.cell(1e-8)).isEqualTo("0.00000001");
++    }
++
++    @Test
++    void preservesAdjacentLongsAtZeroTolerance() {
++        assertThat(Normalizer.cell(Long.MAX_VALUE)).isEqualTo("9223372036854775807");
++        assertThat(ValueEquality.equal(Long.MAX_VALUE, Long.MAX_VALUE - 1, 0)).isFalse();
++    }
++
++    @Test
++    void normalizesSignedZero() {
++        assertThat(Normalizer.cell(-0.0)).isEqualTo(Normalizer.cell(0.0));
++    }
++
++    @Test
++    void preservesSpecialFloatingPointValues() {
++        assertThat(Normalizer.cell(Float.NaN)).isEqualTo("NaN");
++        assertThat(Normalizer.cell(Double.NEGATIVE_INFINITY)).isEqualTo("-Infinity");
++        assertThat(ValueEquality.equal(Float.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, 0)).isTrue();
++        assertThat(ValueEquality.equal(Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, 0)).isFalse();
++        assertThat(ValueEquality.equal(Double.POSITIVE_INFINITY, new BigDecimal("1E400"), 0)).isFalse();
++    }
++
++    @Test
++    void handlesTextAndBooleans() {
++        assertThat(Normalizer.cell("  MOVIE  ")).isEqualTo("movie");
++        assertThat(Normalizer.cell(true)).isEqualTo("true");
++    }
++
++    @Test
++    void comparesOffsetTimesByInstant() {
++        var time = OffsetDateTime.parse("2026-12-17T08:00:00+08:00");
++        assertThat(Normalizer.cell(time.toZonedDateTime())).isEqualTo(Normalizer.cell(time.toInstant()));
++        assertThat(ValueEquality.equal(time, time.toInstant(), 0)).isTrue();
++    }
++
++    @Test
++    void preservesCaseInDisplayKeys() {
++        assertThat(ValueEquality.cell(" A12 ")).isEqualTo("A12");
++        assertThat(Normalizer.cell(" A12 ")).isEqualTo("a12");
++    }
++
++    @Test
++    void alignsJdbcDateAndTimeWithJavaTime() {
++        var date = java.sql.Date.valueOf("2026-12-17");
++        var time = java.sql.Time.valueOf("08:15:00");
++        assertThat(ValueEquality.equal(date, date.toLocalDate(), 0)).isTrue();
++        assertThat(ValueEquality.equal(time, time.toLocalTime(), 0)).isTrue();
++    }
++
++    @Test
++    void preservesLocalTimestampAndFraction() {
++        var local = LocalDateTime.parse("2026-12-17T08:00:00.123456789");
++        assertThat(Normalizer.cell(Timestamp.valueOf(local))).isEqualTo(Normalizer.cell(local));
++        assertThat(Normalizer.cell(local)).doesNotEndWith("z");
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/compare/ComparisonRowHasherTest.java b/backend/src/test/java/com/example/datatrust/compare/ComparisonRowHasherTest.java
+new file mode 100644
+index 0000000..9c3292a
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/compare/ComparisonRowHasherTest.java
+@@ -0,0 +1,58 @@
++package com.example.datatrust.compare;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import java.util.Arrays;
++import java.util.List;
++import org.junit.jupiter.api.Test;
++
++class ComparisonRowHasherTest {
++    private static final List<String> COLUMNS = List.of("year", "title");
++
++    @Test
++    void normalizesNumbersAndTextBeforeHashing() {
++        String hash = RowHasher.hash(COLUMNS, List.of(2002, "  电影 A  "));
++        assertThat(hash).matches("[0-9a-f]{64}")
++                .isEqualTo(RowHasher.hash(COLUMNS, List.of(2002.0, "电影 a")));
++    }
++
++    @Test
++    void includesColumnOrderEvenWhenCellsAreIdentical() {
++        var row = List.of(1, 1);
++        assertThat(RowHasher.hash(COLUMNS, row)).isNotEqualTo(RowHasher.hash(COLUMNS.reversed(), row));
++    }
++
++    @Test
++    void separatesNullEmptyAndLiteralNull() {
++        assertThat(List.of(RowHasher.hash(COLUMNS, Arrays.asList(1, null)),
++                RowHasher.hash(COLUMNS, List.of(1, "")),
++                RowHasher.hash(COLUMNS, List.of(1, "null")))).doesNotHaveDuplicates();
++    }
++
++    @Test
++    void preservesBoundariesWithEmbeddedDelimiters() {
++        assertThat(RowHasher.hash(COLUMNS, List.of("a|b", "c")))
++                .isNotEqualTo(RowHasher.hash(COLUMNS, List.of("a", "b|c")));
++    }
++
++    @Test
++    void distinguishesTextFromCanonicalNumericValues() {
++        var column = List.of("id");
++        assertThat(RowHasher.hash(column, List.of(1.0))).isNotEqualTo(RowHasher.hash(column, List.of("1")));
++    }
++
++    @Test
++    void rejectsWrongWidth() {
++        assertThatThrownBy(() -> RowHasher.hash(COLUMNS, List.of(1)))
++                .isInstanceOf(IllegalArgumentException.class);
++    }
++
++    @Test
++    void differentHashesCanStillMatchWithinTolerance() {
++        double sum = 0.1 + 0.2;
++        var column = List.of("amount");
++        assertThat(RowHasher.hash(column, List.of(sum))).isNotEqualTo(RowHasher.hash(column, List.of(0.3)));
++        assertThat(ValueEquality.equal(sum, 0.3, 1e-6)).isTrue();
++    }
++}

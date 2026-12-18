@@ -1,0 +1,1698 @@
+commit 65fcf72256c91d01e87ef3a989caed7ad4d9cbf9
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Mon Dec 14 18:22:01 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Mon Dec 14 18:22:01 2026 +0800
+
+    feat(diff): show golden and engine rows side by side per case
+    
+    test_result.actual stores the aligned rows; CaseDiffComposer groups a run by case, aligns rows on the suite key columns, and returns the {summary, rows} view the diff page already renders. ValueEquality is the single equality rule shared with the comparison engine so the page and the gate cannot disagree. Also fixes imports that stored packs/null when packId was omitted, which left the diff view unable to locate the pack.
+---
+ .../java/com/example/datatrust/compare/README.md   |   7 +
+ .../example/datatrust/compare/ValueEquality.java   | 132 ++++++++++
+ .../example/datatrust/suite/CaseDiffComposer.java  | 276 +++++++++++++++++++++
+ .../com/example/datatrust/suite/CasePlanner.java   |  12 +-
+ .../com/example/datatrust/suite/CaseRunner.java    |   2 +-
+ .../java/com/example/datatrust/suite/README.md     |   3 +
+ .../example/datatrust/suite/ResultRecorder.java    |   7 +-
+ .../com/example/datatrust/suite/RunService.java    |  19 +-
+ .../example/datatrust/suite/SuiteDefinition.java   |   2 +
+ .../datatrust/suite/SuiteImportService.java        |   8 +-
+ .../example/datatrust/suite/SuiteYamlParser.java   |  18 +-
+ .../com/example/datatrust/suite/TestResult.java    |  14 +-
+ .../com/example/datatrust/web/RunController.java   |   6 +-
+ .../com/example/datatrust/web/dto/CaseDiff.java    |  16 ++
+ .../com/example/datatrust/web/dto/ResultDiff.java  |  14 --
+ .../db/migration/V5__result_actual_rows.sql        |   7 +
+ .../datatrust/compare/ValueEqualityTest.java       |  72 ++++++
+ .../datatrust/suite/CaseDiffComposerTest.java      | 189 ++++++++++++++
+ .../example/datatrust/suite/CaseRunnerTest.java    |   1 +
+ .../datatrust/suite/SuiteYamlParserTest.java       |  14 ++
+ .../example/datatrust/web/SuiteAndRunApiTest.java  |  72 ++++++
+ docs/contracts.md                                  |  73 ++++--
+ docs/share.md                                      |  28 ++-
+ frontend/src/data/adapters.js                      |   4 +-
+ frontend/src/pages/Diff.jsx                        |   4 +-
+ packs/movie-dw/suite.yaml                          |  17 ++
+ scripts/validate_pack.py                           |  17 ++
+ 27 files changed, 966 insertions(+), 68 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/compare/README.md b/backend/src/main/java/com/example/datatrust/compare/README.md
+index 13cb220..731dd3d 100644
+--- a/backend/src/main/java/com/example/datatrust/compare/README.md
++++ b/backend/src/main/java/com/example/datatrust/compare/README.md
+@@ -11,6 +11,13 @@
+ - 差异输出：缺失行、多余行、字段级不一致、行数不一致。
+ - 与 golden 比较，产出 `PASS` / `FAIL` 与可读 diff。
+ 
++## 已交付的地基（M1，可以直接用）
++
++- [`ValueEquality`](ValueEquality.java)：取值相等与行 key 的唯一规则（`null`、数值容差、`trim + lowercase`）。
++  比较引擎和差异视图都调用它，**不要另写一套**，否则会出现「Gate 说 PASS、差异页说 MISMATCH」。
++- `ComparisonEngine` / `ComparisonInput` / `ComparisonOutcome` / `Diff` 四个类型已冻结，见契约 §9.1。
++  目前没有 Spring Bean，`CaseRunner` 找不到实现时把结果记成 `ERROR`（不伪造 PASS）。
++
+ ## 算法要点
+ 
+ ```text
+diff --git a/backend/src/main/java/com/example/datatrust/compare/ValueEquality.java b/backend/src/main/java/com/example/datatrust/compare/ValueEquality.java
+new file mode 100644
+index 0000000..cb70840
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/compare/ValueEquality.java
+@@ -0,0 +1,132 @@
++package com.example.datatrust.compare;
++
++import java.math.BigDecimal;
++import java.math.MathContext;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * 跨引擎取值比较的唯一规则。
++ *
++ * <p>为什么单独抽出来：差异页要把 golden 与各引擎的行并排展示，并标出哪一格不同；
++ * 如果页面自己写一套相等判断，就会出现「Gate 说 PASS、差异页说 MISMATCH」的自相矛盾。
++ * 比较引擎（M2）与差异视图都调用这里，规则只有一份。
++ *
++ * <p>规则：
++ * <ul>
++ *   <li>{@code null} 只与 {@code null} 相等；</li>
++ *   <li>数值按 {@code |a-b| <= tolerance * max(1, |a|, |b|)} 比较，{@code -0.0} 与 {@code 0.0} 相等；</li>
++ *   <li>其余类型按 {@code String.valueOf} 去首尾空白后比较（Hive 的 {@code char} 补空格、
++ *       Neo4j 的 {@code Long} 与 {@code Integer} 都靠这条收敛）。</li>
++ * </ul>
++ *
++ * <p>纯函数，无数据库依赖。
++ */
++public final class ValueEquality {
++
++    private static final MathContext MATH = MathContext.DECIMAL64;
++
++    private ValueEquality() {
++    }
++
++    public static boolean equal(Object left, Object right, double tolerance) {
++        if (left == null || right == null) {
++            return left == null && right == null;
++        }
++        if (left instanceof Number a && right instanceof Number b) {
++            return numbersEqual(a, b, tolerance);
++        }
++        if (left instanceof Boolean a && right instanceof Boolean b) {
++            return a.equals(b);
++        }
++        return text(left).equals(text(right));
++    }
++
++    private static boolean numbersEqual(Number left, Number right, double tolerance) {
++        if (isNaN(left) || isNaN(right)) {
++            return isNaN(left) && isNaN(right);
++        }
++        BigDecimal a = decimal(left);
++        BigDecimal b = decimal(right);
++        if (a.compareTo(b) == 0) {
++            return true;
++        }
++        BigDecimal gap = a.subtract(b).abs();
++        BigDecimal scale = a.abs().max(b.abs()).max(BigDecimal.ONE);
++        BigDecimal allowed = BigDecimal.valueOf(Math.max(tolerance, 0)).multiply(scale);
++        return gap.compareTo(allowed) <= 0;
++    }
++
++    private static boolean isNaN(Number number) {
++        if (number instanceof Double value) {
++            return value.isNaN();
++        }
++        if (number instanceof Float value) {
++            return value.isNaN();
++        }
++        return false;
++    }
++
++    /**
++     * 行标识：按 {@code key} 列取值拼成字符串。
++     *
++     * <p>用于把不同引擎的同一行对齐。数值去掉多余的小数零（{@code 2002.0} 与 {@code 2002} 是同一行），
++     * 字符串去首尾空白，{@code null} 写成 {@code "null"}。
++     *
++     * @param keyColumns {@code suite.yaml} 里声明的 key，顺序有意义
++     * @param columns    该行的列名
++     * @param row        该行的值
++     */
++    public static String keyOf(List<String> keyColumns, List<String> columns, List<Object> row) {
++        if (keyColumns.isEmpty()) {
++            return "";
++        }
++        List<String> parts = new ArrayList<>(keyColumns.size());
++        for (String keyColumn : keyColumns) {
++            int index = indexOf(columns, keyColumn);
++            parts.add(index < 0 || index >= row.size() ? "null" : cell(row.get(index)));
++        }
++        return String.join("|", parts);
++    }
++
++    /** 单元格的规范文本：用于拼 key，也用于日志。 */
++    public static String cell(Object value) {
++        if (value == null) {
++            return "null";
++        }
++        if (value instanceof Number number) {
++            if (isNaN(number)) {
++                return "NaN";
++            }
++            return decimal(number).stripTrailingZeros().toPlainString();
++        }
++        return String.valueOf(value).trim();
++    }
++
++    private static int indexOf(List<String> columns, String column) {
++        for (int i = 0; i < columns.size(); i++) {
++            if (columns.get(i).equalsIgnoreCase(column)) {
++                return i;
++            }
++        }
++        return -1;
++    }
++
++    private static BigDecimal decimal(Number number) {
++        if (number instanceof BigDecimal value) {
++            return value;
++        }
++        if (number instanceof Double || number instanceof Float) {
++            double value = number.doubleValue();
++            if (Double.isNaN(value) || Double.isInfinite(value)) {
++                return BigDecimal.valueOf(value);
++            }
++            return new BigDecimal(number.toString(), MATH);
++        }
++        return new BigDecimal(number.toString(), MATH);
++    }
++
++    private static String text(Object value) {
++        return String.valueOf(value).trim().toLowerCase(Locale.ROOT);
++    }}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CaseDiffComposer.java b/backend/src/main/java/com/example/datatrust/suite/CaseDiffComposer.java
+new file mode 100644
+index 0000000..325397a
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/suite/CaseDiffComposer.java
+@@ -0,0 +1,276 @@
++package com.example.datatrust.suite;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.compare.ValueEquality;
++import com.example.datatrust.web.dto.CaseDiff;
++import com.fasterxml.jackson.core.type.TypeReference;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.io.IOException;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Optional;
++import java.util.Set;
++import java.util.stream.Collectors;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.stereotype.Service;
++
++/**
++ * 把一次运行里同一用例的 golden 与各引擎结果拼成并排视图。
++ *
++ * <p>为什么需要它：{@code test_result} 是一行一个「用例 × 引擎」，而人要看的是同一行数据在
++ * 三个引擎里是否相同。这个类按 {@code suite.yaml} 的 {@code key} 列把行对齐，输出
++ * {@code {summary, rows[]}}，形状见 {@code docs/contracts.md} §9.1。
++ *
++ * <p>相等判断统一走 {@link ValueEquality}，与比较引擎同一份规则，不会出现
++ * 「Gate 说 PASS、差异页说 MISMATCH」。
++ *
++ * <p>只做只读组装，不写库：{@code actual} 行在结果写入时就已落盘。
++ */
++@Service
++public class CaseDiffComposer {
++
++    private static final Logger log = LoggerFactory.getLogger(CaseDiffComposer.class);
++    private static final int MAX_ROWS = 10;
++    private static final Set<String> COMPARABLE = Set.of("PASS", "FAIL");
++
++    private final TestSuiteRepository suites;
++    private final QueryCaseRepository cases;
++    private final TestResultRepository results;
++    private final EngineProfileRepository engines;
++    private final CasePlanner planner;
++    private final ObjectMapper json;
++
++    public CaseDiffComposer(
++            TestSuiteRepository suites,
++            QueryCaseRepository cases,
++            TestResultRepository results,
++            EngineProfileRepository engines,
++            CasePlanner planner,
++            ObjectMapper json) {
++        this.suites = suites;
++        this.cases = cases;
++        this.results = results;
++        this.engines = engines;
++        this.planner = planner;
++        this.json = json;
++    }
++
++    /** 一次运行里所有值得展示的差异；全部通过的用例不返回。 */
++    public List<CaseDiff> composeAll(TestRun run) {
++        TestSuite suite = suites.findById(run.getSuiteId()).orElse(null);
++        if (suite == null) {
++            return List.of();
++        }
++        Map<Long, String> engineNames = engines.findAll().stream()
++                .collect(Collectors.toMap(EngineProfile::getId, EngineProfile::getName, (a, b) -> a));
++        Map<Long, List<TestResult>> byCase = results.findByRunIdOrderByIdAsc(run.getId()).stream()
++                .collect(Collectors.groupingBy(TestResult::getQueryCaseId, LinkedHashMap::new, Collectors.toList()));
++
++        List<CaseDiff> diffs = new ArrayList<>();
++        for (QueryCase queryCase : cases.findBySuiteIdOrderByQueryIdAsc(suite.getId())) {
++            List<TestResult> rows = byCase.getOrDefault(queryCase.getId(), List.of());
++            if (rows.isEmpty()) {
++                continue;
++            }
++            try {
++                compose(suite, queryCase, rows, engineNames).ifPresent(diffs::add);
++            } catch (RuntimeException ex) {
++                log.warn("组装用例 {} 的差异失败，跳过", queryCase.getQueryId(), ex);
++            }
++        }
++        return List.copyOf(diffs);
++    }
++
++    private Optional<CaseDiff> compose(
++            TestSuite suite, QueryCase queryCase, List<TestResult> rows, Map<Long, String> engineNames) {
++        JsonNode definition = readJson(queryCase.getDefinition());
++        double tolerance = readJson(suite.getDefinition()).path("defaults").path("tolerance").asDouble(1e-6);
++        GoldenCase golden = planner.golden(suite, queryCase);
++        List<String> columns = golden.columns();
++        List<String> keyColumns = toList(definition.path("key"));
++
++        Map<String, List<Object>> goldenRows = index(golden.rows(), columns, keyColumns);
++        Map<String, Map<String, List<Object>>> engineRows = new LinkedHashMap<>();
++        Map<String, String> unavailable = new LinkedHashMap<>();
++        for (TestResult row : rows) {
++            String engine = engineNames.getOrDefault(row.getEngineProfileId(), "?");
++            if (!COMPARABLE.contains(row.getStatus()) || row.getActual() == null) {
++                unavailable.put(engine, row.getErrorMessage() == null ? row.getStatus() : row.getErrorMessage());
++                continue;
++            }
++            engineRows.put(engine, index(readRows(row.getActual()), columns, keyColumns));
++        }
++
++        Set<String> keys = new LinkedHashSet<>(goldenRows.keySet());
++        engineRows.values().forEach(rowsByKey -> keys.addAll(rowsByKey.keySet()));
++
++        List<Map<String, Object>> diffRows = new ArrayList<>();
++        Map<String, Integer> counts = new LinkedHashMap<>();
++        counts.put("matched", 0);
++        counts.put("missing", 0);
++        counts.put("extra", 0);
++        counts.put("mismatch", 0);
++        int total = 0;
++
++        for (String key : keys) {
++            List<Object> expected = goldenRows.get(key);
++            boolean goldenHasRow = expected != null;
++            boolean someEngineLacksRow = false;
++            boolean someCellDiffers = false;
++
++            Map<String, Object> row = new LinkedHashMap<>();
++            row.put("key", key);
++            if (expected != null) {
++                hoist(row, columns, expected, "title");
++                hoist(row, columns, expected, "year");
++            }
++
++            Map<String, Object> goldenCells = cells(columns, expected);
++            if (goldenCells != null) {
++                row.put("golden", goldenCells);
++            }
++
++            for (Map.Entry<String, Map<String, List<Object>>> entry : engineRows.entrySet()) {
++                List<Object> actual = entry.getValue().get(key);
++                if (actual == null) {
++                    someEngineLacksRow = true;
++                    row.put(entry.getKey(), null);
++                    continue;
++                }
++                row.put(entry.getKey(), cells(columns, actual));
++                if (expected != null && differs(columns, expected, actual, tolerance)) {
++                    someCellDiffers = true;
++                }
++            }
++
++            String status;
++            if (!goldenHasRow) {
++                status = "EXTRA";
++            } else if (someEngineLacksRow) {
++                status = "MISSING";
++            } else if (someCellDiffers) {
++                status = "MISMATCH";
++            } else {
++                status = "MATCH";
++            }
++            row.put("status", status);
++            counts.merge(status.toLowerCase(Locale.ROOT), 1, Integer::sum);
++            total++;
++            if (!"MATCH".equals(status) && diffRows.size() < MAX_ROWS) {
++                diffRows.add(row);
++            }
++        }
++
++        if (diffRows.isEmpty()) {
++            return Optional.empty();
++        }
++
++        Map<String, Object> summary = new LinkedHashMap<>();
++        summary.put("matched", counts.get("matched"));
++        summary.put("missing", counts.get("missing"));
++        summary.put("extra", counts.get("extra"));
++        summary.put("mismatch", counts.get("mismatch"));
++        summary.put("total", total);
++
++        Map<String, Object> payload = new LinkedHashMap<>();
++        payload.put("caseId", queryCase.getQueryId());
++        payload.put("goldenVersion", golden.goldenVersion());
++        payload.put("columns", columns);
++        payload.put("key", keyColumns);
++        payload.put("summary", summary);
++        payload.put("rows", diffRows);
++        if (!unavailable.isEmpty()) {
++            payload.put("unavailable", unavailable);
++        }
++        return Optional.of(new CaseDiff(queryCase.getQueryId(), queryCase.getTitle(), json.valueToTree(payload)));
++    }
++
++    // ------------------------------------------------------------------
++
++    /** key → 行。没有 key 列时整份结果视为一行，多行则按位置编号。 */
++    private static Map<String, List<Object>> index(List<List<Object>> rows, List<String> columns, List<String> keyColumns) {
++        Map<String, List<Object>> indexed = new LinkedHashMap<>();
++        for (int i = 0; i < rows.size(); i++) {
++            List<Object> row = rows.get(i);
++            String key = keyColumns.isEmpty() ? (rows.size() == 1 ? "" : "#" + i)
++                    : ValueEquality.keyOf(keyColumns, columns, row);
++            indexed.putIfAbsent(key, row);
++        }
++        return indexed;
++    }
++
++    private static Map<String, Object> cells(List<String> columns, List<Object> row) {
++        if (row == null) {
++            return null;
++        }
++        Map<String, Object> cells = new LinkedHashMap<>();
++        for (int i = 0; i < columns.size(); i++) {
++            cells.put(columns.get(i), i < row.size() ? row.get(i) : null);
++        }
++        return cells;
++    }
++
++    private static boolean differs(List<String> columns, List<Object> expected, List<Object> actual, double tolerance) {
++        for (int i = 0; i < columns.size(); i++) {
++            Object left = i < expected.size() ? expected.get(i) : null;
++            Object right = i < actual.size() ? actual.get(i) : null;
++            if (!ValueEquality.equal(left, right, tolerance)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /** 把 {@code title} / {@code year} 提到行首，供差异页左侧列表显示。 */
++    private static void hoist(Map<String, Object> row, List<String> columns, List<Object> values, String column) {
++        int index = indexOf(columns, column);
++        if (index >= 0 && index < values.size() && values.get(index) != null) {
++            row.put(column, values.get(index));
++        }
++    }
++
++    private static int indexOf(List<String> columns, String column) {
++        for (int i = 0; i < columns.size(); i++) {
++            if (columns.get(i).equalsIgnoreCase(column)) {
++                return i;
++            }
++        }
++        return -1;
++    }
++
++    private List<List<Object>> readRows(String raw) {
++        try {
++            return json.readValue(raw, new TypeReference<List<List<Object>>>() { });
++        } catch (IOException ex) {
++            throw new IllegalStateException("actual 不是合法的行数组", ex);
++        }
++    }
++
++    private List<String> toList(JsonNode node) {
++        if (node == null || !node.isArray()) {
++            return List.of();
++        }
++        List<String> values = new ArrayList<>();
++        node.forEach(item -> {
++            if (!item.asText("").isBlank()) {
++                values.add(item.asText());
++            }
++        });
++        return List.copyOf(values);
++    }
++
++    private JsonNode readJson(String raw) {
++        try {
++            return raw == null || raw.isBlank() ? json.nullNode() : json.readTree(raw);
++        } catch (IOException ex) {
++            return json.nullNode();
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java b/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java
+index bea130d..378a5aa 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java
++++ b/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java
+@@ -87,6 +87,12 @@ public class CasePlanner {
+                 request, golden, options);
+     }
+ 
++    /** 读取用例的 golden。差异视图复用，避免它自己再解析一遍路径。 */
++    public GoldenCase golden(TestSuite suite, QueryCase queryCase) {
++        JsonNode definition = readJson(queryCase.getDefinition(), "用例 " + queryCase.getQueryId());
++        return readGolden(packDir(suite), queryCase, definition);
++    }
++
+     /** 该用例声明了哪些引擎实现。 */
+     public List<String> implementations(QueryCase queryCase) {
+         JsonNode definition = readJson(queryCase.getDefinition(), "用例 " + queryCase.getQueryId());
+@@ -110,7 +116,11 @@ public class CasePlanner {
+         String source = definition.path("source").asText("");
+         String packId = DEFAULT_PACK_ID;
+         if (source.startsWith("packs/")) {
+-            packId = source.substring("packs/".length());
++            String candidate = source.substring("packs/".length()).trim();
++            // 早期导入没带 packId，快照里是 "packs/null"；回落到默认 pack，别拿它去拼路径。
++            if (!candidate.isEmpty() && !"null".equals(candidate)) {
++                packId = candidate;
++            }
+         }
+         return packs.packDir(packId);
+     }
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java b/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java
+index cd6acf3..0dfda8b 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java
++++ b/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java
+@@ -128,7 +128,7 @@ public class CaseRunner {
+                     "比较失败：" + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+         }
+ 
+-        TestResult saved = recorder.recordOutcome(run.getId(), plan, result, outcome);
++        TestResult saved = recorder.recordOutcome(run.getId(), plan, result, actual, outcome);
+         return new CaseOutcome(
+                 plan.caseId(),
+                 normalizedEngine,
+diff --git a/backend/src/main/java/com/example/datatrust/suite/README.md b/backend/src/main/java/com/example/datatrust/suite/README.md
+index 10c679a..957fb71 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/README.md
++++ b/backend/src/main/java/com/example/datatrust/suite/README.md
+@@ -8,6 +8,7 @@
+ - `TestRun`：一次运行的聚合根，状态 `PENDING → RUNNING → SUCCESS/FAILED/CANCELLED`。
+ - `TestResult`：`QueryCase × EngineProfile` 的执行结果，append-only。
+ - 单条执行（M1 组装层）：`CasePlanner` 组装计划、`CaseRunner` 执行并比较、`ResultRecorder` 唯一写入口。
++- 差异视图（M1）：`CaseDiffComposer` 按 `suite.yaml` 的 `key` 把各引擎的 `actual` 行与 golden 并排。
+ - 运行编排（M3）：创建 Run、事务提交后投递 JMS、消费、重试、死信。
+ - 幂等：`runId` 唯一，重复消息不重复执行；同一 `(run, case, engine)` 结果行 upsert。
+ 
+@@ -23,7 +24,9 @@ PENDING ──▶ CANCELLED
+ 
+ - `suite.yaml` schema 见 [`docs/contracts.md`](../../../../../../../../docs/contracts.md)。
+ - 查询正文按引擎放在 `packs/movie-dw/queries/{engine}/`，suite 只引用文件。
++- 每条用例必须有 `key`（行标识列，必须是 `output` 的子集；单行结果写 `key: []`）。
+ - 结果写入 `test_result`，同一 `(run, case, engine)` 覆盖同一行，不产生重复证据。
++- `test_result.actual` 存对齐后的实际行，差异视图只读它，不重跑查询。
+ - 编排层只调用 `CaseRunner.run(...)`，不直接执行查询、不直接写结果表。
+ 
+ ## 第一周
+diff --git a/backend/src/main/java/com/example/datatrust/suite/ResultRecorder.java b/backend/src/main/java/com/example/datatrust/suite/ResultRecorder.java
+index 8113638..96ad8a8 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/ResultRecorder.java
++++ b/backend/src/main/java/com/example/datatrust/suite/ResultRecorder.java
+@@ -7,6 +7,7 @@ import com.example.datatrust.executor.spi.EvidenceSource;
+ import com.example.datatrust.executor.spi.QueryResult;
+ import com.fasterxml.jackson.core.JsonProcessingException;
+ import com.fasterxml.jackson.databind.ObjectMapper;
++import java.util.List;
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
+ 
+@@ -39,7 +40,8 @@ public class ResultRecorder {
+ 
+     /** 记录一次可比较的执行结果：{@code PASS} 或 {@code FAIL}。 */
+     @Transactional
+-    public TestResult recordOutcome(long runId, CasePlan plan, QueryResult result, ComparisonOutcome outcome) {
++    public TestResult recordOutcome(
++            long runId, CasePlan plan, QueryResult result, List<List<Object>> aligned, ComparisonOutcome outcome) {
+         TestResult row = row(runId, plan.queryCaseId(), plan.engine());
+         row.setStatus(outcome.pass() ? "PASS" : "FAIL");
+         row.setLayer(CONFORMANCE);
+@@ -47,6 +49,7 @@ public class ResultRecorder {
+         row.setElapsedMs(result.elapsedMs());
+         row.setResultHash(outcome.resultHash());
+         row.setDiff(outcome.pass() ? null : writeJson(outcome.diff()));
++        row.setActual(writeJson(aligned));
+         row.setErrorMessage(null);
+         row.setTruncated(result.truncated());
+         row.setEvidenceSource(EvidenceSource.normalize(result.evidenceSource()));
+@@ -62,6 +65,7 @@ public class ResultRecorder {
+         row.setLayer(CONFORMANCE);
+         row.setErrorMessage(message);
+         row.setDiff(null);
++        row.setActual(null);
+         row.setEvidenceSource(EvidenceSource.LIVE);
+         return results.save(row);
+     }
+@@ -74,6 +78,7 @@ public class ResultRecorder {
+         row.setLayer(CONFORMANCE);
+         row.setErrorMessage(reason);
+         row.setDiff(null);
++        row.setActual(null);
+         row.setEvidenceSource(EvidenceSource.LIVE);
+         return results.save(row);
+     }
+diff --git a/backend/src/main/java/com/example/datatrust/suite/RunService.java b/backend/src/main/java/com/example/datatrust/suite/RunService.java
+index 5855b19..b230fdb 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/RunService.java
++++ b/backend/src/main/java/com/example/datatrust/suite/RunService.java
+@@ -9,9 +9,9 @@ import com.example.datatrust.gate.GateResultRepository;
+ import com.example.datatrust.web.ApiException;
+ import com.example.datatrust.web.ErrorCode;
+ import com.example.datatrust.web.dto.AssertionResultView;
++import com.example.datatrust.web.dto.CaseDiff;
+ import com.example.datatrust.web.dto.CreateRunRequest;
+ import com.example.datatrust.web.dto.ProgressView;
+-import com.example.datatrust.web.dto.ResultDiff;
+ import com.example.datatrust.web.dto.RunDetail;
+ import com.example.datatrust.web.dto.RunResultView;
+ import com.example.datatrust.web.dto.RunSummary;
+@@ -52,6 +52,7 @@ public class RunService {
+     private final AssertionResultRepository assertionResults;
+     private final GateResultRepository gates;
+     private final RunOrchestrator orchestrator;
++    private final CaseDiffComposer composer;
+     private final ObjectMapper json;
+ 
+     public RunService(
+@@ -63,6 +64,7 @@ public class RunService {
+             AssertionResultRepository assertionResults,
+             GateResultRepository gates,
+             RunOrchestrator orchestrator,
++            CaseDiffComposer composer,
+             ObjectMapper json) {
+         this.runs = runs;
+         this.suites = suites;
+@@ -72,6 +74,7 @@ public class RunService {
+         this.assertionResults = assertionResults;
+         this.gates = gates;
+         this.orchestrator = orchestrator;
++        this.composer = composer;
+         this.json = json;
+     }
+ 
+@@ -164,18 +167,8 @@ public class RunService {
+     }
+ 
+     @Transactional(readOnly = true)
+-    public List<ResultDiff> diffs(long runId) {
+-        TestRun run = requireRun(runId);
+-        Map<Long, String> caseIds = caseIds(run.getSuiteId());
+-        Map<Long, String> engineNames = engineNames();
+-        return results.findByRunIdOrderByIdAsc(runId).stream()
+-                .filter(row -> row.getDiff() != null && !row.getDiff().isBlank())
+-                .map(row -> new ResultDiff(
+-                        row.getId(),
+-                        caseIds.getOrDefault(row.getQueryCaseId(), "?"),
+-                        engineNames.getOrDefault(row.getEngineProfileId(), "?"),
+-                        readJson(row.getDiff())))
+-                .toList();
++    public List<CaseDiff> diffs(long runId) {
++        return composer.composeAll(requireRun(runId));
+     }
+ 
+     @Transactional(readOnly = true)
+diff --git a/backend/src/main/java/com/example/datatrust/suite/SuiteDefinition.java b/backend/src/main/java/com/example/datatrust/suite/SuiteDefinition.java
+index 7b6322d..68fc3df 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/SuiteDefinition.java
++++ b/backend/src/main/java/com/example/datatrust/suite/SuiteDefinition.java
+@@ -36,6 +36,7 @@ public record SuiteDefinition(
+      *
+      * @param params         查询参数，原样保存，比较层不解释
+      * @param output         输出列名，顺序有意义
++     * @param key            行标识列，用于跨引擎并排定位；空表示整个结果只有一行
+      * @param golden         相对 pack 目录的 golden 路径
+      * @param goldenVariants 同一用例的其它 golden，例如 {@code {quarter: golden/B03.quarter.json}}
+      */
+@@ -47,6 +48,7 @@ public record SuiteDefinition(
+             List<String> owners,
+             Map<String, Object> params,
+             List<String> output,
++            List<String> key,
+             String golden,
+             Map<String, String> goldenVariants,
+             List<Implementation> implementations
+diff --git a/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java b/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
+index afc0cf7..4099fe4 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
++++ b/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
+@@ -55,6 +55,9 @@ public class SuiteImportService {
+     @Transactional
+     public SuiteImportResult importPack(String packId) {
+         Path dir = packs.packDir(packId);
++        // 用解析后的目录名回填 packId：请求里没带 packId 时入参是 null，
++        // 直接拼 "packs/" + null 会把 "packs/null" 写进快照，读侧就再也找不到 pack 了。
++        String resolvedPackId = dir.getFileName().toString();
+         SuiteDefinition definition = parser.parse(dir.resolve("suite.yaml"));
+         requireGolden(dir, definition);
+ 
+@@ -62,7 +65,7 @@ public class SuiteImportService {
+             Dataset created = new Dataset();
+             created.setName(definition.dataset());
+             created.setVersion(definition.version());
+-            created.setManifest(writeJson(Map.of("source", "packs/" + packId)));
++            created.setManifest(writeJson(Map.of("source", "packs/" + resolvedPackId)));
+             return datasets.save(created);
+         });
+ 
+@@ -76,7 +79,7 @@ public class SuiteImportService {
+             suite.setName(definition.id());
+             suite.setVersion(definition.version());
+         }
+-        suite.setDefinition(writeJson(suiteDefinition(packId, definition)));
++        suite.setDefinition(writeJson(suiteDefinition(resolvedPackId, definition)));
+         suite = suites.save(suite);
+ 
+         for (SuiteDefinition.CaseDef caseDef : definition.cases()) {
+@@ -196,6 +199,7 @@ public class SuiteImportService {
+         snapshot.put("owners", caseDef.owners());
+         snapshot.put("params", caseDef.params());
+         snapshot.put("output", caseDef.output());
++        snapshot.put("key", caseDef.key());
+         snapshot.put("golden", caseDef.golden());
+         snapshot.put("goldenVariants", caseDef.goldenVariants());
+         snapshot.put("implementations", caseDef.implementations());
+diff --git a/backend/src/main/java/com/example/datatrust/suite/SuiteYamlParser.java b/backend/src/main/java/com/example/datatrust/suite/SuiteYamlParser.java
+index d4238f1..98b62db 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/SuiteYamlParser.java
++++ b/backend/src/main/java/com/example/datatrust/suite/SuiteYamlParser.java
+@@ -110,7 +110,7 @@ public class SuiteYamlParser {
+         if (raw == null) {
+             problems.add(where + " 为空");
+             return new SuiteDefinition.CaseDef("?", null, "core", defaults.severity(),
+-                    List.of(), Map.of(), List.of(), null, Map.of(), List.of());
++                    List.of(), Map.of(), List.of(), List.of(), null, Map.of(), List.of());
+         }
+ 
+         String queryId = raw.queryId() == null ? null : raw.queryId().trim();
+@@ -136,6 +136,20 @@ public class SuiteYamlParser {
+         if (raw.output() == null || raw.output().isEmpty()) {
+             problems.add(where + " 缺少 output 列定义");
+         }
++        if (raw.key() == null) {
++            problems.add(where + " 缺少 key（行标识列；单行结果写 key: []）");
++        }
++        List<String> key = raw.key() == null ? List.of() : List.copyOf(raw.key());
++        if (!key.isEmpty() && raw.output() != null) {
++            for (String column : key) {
++                if (!raw.output().contains(column)) {
++                    problems.add(where + " 的 key 列 " + column + " 不在 output 中");
++                }
++            }
++        }
++        if (key.size() != new LinkedHashSet<>(key).size()) {
++            problems.add(where + " 的 key 有重复列：" + key);
++        }
+         if (raw.golden() == null || raw.golden().isBlank()) {
+             problems.add(where + " 缺少 golden");
+         }
+@@ -181,6 +195,7 @@ public class SuiteYamlParser {
+                 raw.owners() == null ? List.of() : List.copyOf(raw.owners()),
+                 params,
+                 raw.output() == null ? List.of() : List.copyOf(raw.output()),
++                key,
+                 raw.golden(),
+                 variants,
+                 List.copyOf(implementations));
+@@ -257,6 +272,7 @@ public class SuiteYamlParser {
+             List<String> owners,
+             Map<String, Object> params,
+             List<String> output,
++            List<String> key,
+             String golden,
+             Map<String, String> goldenVariants,
+             List<RawImplementation> implementations
+diff --git a/backend/src/main/java/com/example/datatrust/suite/TestResult.java b/backend/src/main/java/com/example/datatrust/suite/TestResult.java
+index 76483d5..19c5ce3 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/TestResult.java
++++ b/backend/src/main/java/com/example/datatrust/suite/TestResult.java
+@@ -12,7 +12,7 @@ import org.hibernate.annotations.JdbcTypeCode;
+ import org.hibernate.type.SqlTypes;
+ 
+ /**
+- * 一条用例在一个引擎上的结果。{@code diff} 保存可定位的行列差异。
++ * 一条用例在一个引擎上的结果。{@code diff} 保存可定位的行列差异，{@code actual} 保存对齐后的实际行。
+  */
+ @Entity
+ @Table(name = "test_result")
+@@ -47,6 +47,16 @@ public class TestResult {
+     @Column(columnDefinition = "jsonb")
+     private String diff;
+ 
++    /**
++     * 按契约列顺序对齐后的实际行，供差异页并排展示。
++     *
++     * <p>{@code diff} 只留差异行，无法还原未差异行；跨引擎视图需要完整行。为 {@code null}
++     * 表示没有可比较的结果（{@code ERROR} / {@code SKIPPED}）。见 V5 迁移。
++     */
++    @JdbcTypeCode(SqlTypes.JSON)
++    @Column(columnDefinition = "jsonb")
++    private String actual;
++
+     @Column(name = "error_message")
+     private String errorMessage;
+ 
+@@ -91,6 +101,8 @@ public class TestResult {
+     public void setResultHash(String resultHash) { this.resultHash = resultHash; }
+     public String getDiff() { return diff; }
+     public void setDiff(String diff) { this.diff = diff; }
++    public String getActual() { return actual; }
++    public void setActual(String actual) { this.actual = actual; }
+     public String getErrorMessage() { return errorMessage; }
+     public void setErrorMessage(String errorMessage) { this.errorMessage = errorMessage; }
+     public Instant getCreatedAt() { return createdAt; }
+diff --git a/backend/src/main/java/com/example/datatrust/web/RunController.java b/backend/src/main/java/com/example/datatrust/web/RunController.java
+index fefdb54..f4faa0f 100644
+--- a/backend/src/main/java/com/example/datatrust/web/RunController.java
++++ b/backend/src/main/java/com/example/datatrust/web/RunController.java
+@@ -3,8 +3,8 @@ package com.example.datatrust.web;
+ import com.example.datatrust.suite.RunService;
+ import com.example.datatrust.suite.TestRun;
+ import com.example.datatrust.web.dto.AssertionResultView;
++import com.example.datatrust.web.dto.CaseDiff;
+ import com.example.datatrust.web.dto.CreateRunRequest;
+-import com.example.datatrust.web.dto.ResultDiff;
+ import com.example.datatrust.web.dto.RunDetail;
+ import com.example.datatrust.web.dto.RunResultView;
+ import com.example.datatrust.web.dto.RunSummary;
+@@ -63,9 +63,9 @@ public class RunController {
+         return runs.results(id);
+     }
+ 
+-    @Operation(summary = "运行中失败结果的差异")
++    @Operation(summary = "运行的跨引擎差异视图（按用例聚合）")
+     @GetMapping("/{id}/diff")
+-    public List<ResultDiff> diff(@PathVariable long id) {
++    public List<CaseDiff> diff(@PathVariable long id) {
+         return runs.diffs(id);
+     }
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/CaseDiff.java b/backend/src/main/java/com/example/datatrust/web/dto/CaseDiff.java
+new file mode 100644
+index 0000000..c8835c4
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/CaseDiff.java
+@@ -0,0 +1,16 @@
++package com.example.datatrust.web.dto;
++
++import com.fasterxml.jackson.databind.JsonNode;
++
++/**
++ * 一条用例的跨引擎差异视图：同一行数据在 golden 与各引擎里并排展示。
++ *
++ * <p>{@code diff} 的形状见 {@code docs/contracts.md} §9.1（{@code {summary, rows[]}}）。
++ * 前端 {@code toDiffs} 只依赖 {@code caseId} 与 {@code diff} 两个字段。
++ */
++public record CaseDiff(
++        String caseId,
++        String title,
++        JsonNode diff
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/ResultDiff.java b/backend/src/main/java/com/example/datatrust/web/dto/ResultDiff.java
+deleted file mode 100644
+index 7b8db92..0000000
+--- a/backend/src/main/java/com/example/datatrust/web/dto/ResultDiff.java
++++ /dev/null
+@@ -1,14 +0,0 @@
+-package com.example.datatrust.web.dto;
+-
+-import com.fasterxml.jackson.databind.JsonNode;
+-
+-/**
+- * 一条失败结果的差异，用于差异页定位。{@code diff} 原样返回比较层写入的 JSON。
+- */
+-public record ResultDiff(
+-        Long resultId,
+-        String caseId,
+-        String engine,
+-        JsonNode diff
+-) {
+-}
+diff --git a/backend/src/main/resources/db/migration/V5__result_actual_rows.sql b/backend/src/main/resources/db/migration/V5__result_actual_rows.sql
+new file mode 100644
+index 0000000..f94d5a7
+--- /dev/null
++++ b/backend/src/main/resources/db/migration/V5__result_actual_rows.sql
+@@ -0,0 +1,7 @@
++-- 结果行本身也是证据。
++-- 跨引擎差异视图需要把 golden 与各引擎的实际行并排展示，而 diff 只记录差异，
++-- 无法还原未差异行；因此把对齐后的实际行单独存一列。
++ALTER TABLE test_result ADD COLUMN actual JSONB;
++
++COMMENT ON COLUMN test_result.actual IS
++    '按契约 output 列顺序对齐后的实际行；NULL 表示没有可比较的结果（ERROR / SKIPPED）';
+diff --git a/backend/src/test/java/com/example/datatrust/compare/ValueEqualityTest.java b/backend/src/test/java/com/example/datatrust/compare/ValueEqualityTest.java
+new file mode 100644
+index 0000000..8c61fa3
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/compare/ValueEqualityTest.java
+@@ -0,0 +1,72 @@
++package com.example.datatrust.compare;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import java.math.BigDecimal;
++import java.util.List;
++import org.junit.jupiter.api.Test;
++
++/**
++ * 跨引擎取值相等规则。比较引擎与差异视图共用，规则只有这一份。
++ */
++class ValueEqualityTest {
++
++    @Test
++    void treatsNullAsEqualOnlyToNull() {
++        assertThat(ValueEquality.equal(null, null, 1e-6)).isTrue();
++        assertThat(ValueEquality.equal(null, 0, 1e-6)).isFalse();
++        assertThat(ValueEquality.equal("", null, 1e-6)).isFalse();
++    }
++
++    @Test
++    void comparesNumbersWithRelativeTolerance() {
++        assertThat(ValueEquality.equal(1, 1.0000001, 1e-6)).isTrue();
++        assertThat(ValueEquality.equal(1000, 1000.0001, 1e-6)).isTrue();
++        assertThat(ValueEquality.equal(1, 1.01, 1e-6)).isFalse();
++        assertThat(ValueEquality.equal(new BigDecimal("2.50"), 2.5, 1e-6)).isTrue();
++        assertThat(ValueEquality.equal(0, 1e-9, 1e-6)).isTrue();
++    }
++
++    @Test
++    void treatsNegativeZeroAsZero() {
++        assertThat(ValueEquality.equal(-0.0, 0.0, 1e-6)).isTrue();
++    }
++
++    @Test
++    void keepsNaNApartFromRealNumbers() {
++        assertThat(ValueEquality.equal(Double.NaN, Double.NaN, 1e-6)).isTrue();
++        assertThat(ValueEquality.equal(Double.NaN, 1.0, 1e-6)).isFalse();
++    }
++
++    @Test
++    void comparesTextAfterTrimmingAndLowercasing() {
++        assertThat(ValueEquality.equal(" Harry ", "harry", 1e-6)).isTrue();
++        assertThat(ValueEquality.equal("Harry", "Harry Potter", 1e-6)).isFalse();
++        assertThat(ValueEquality.equal(2002L, 2002, 1e-6)).isTrue();
++    }
++
++    @Test
++    void buildsAKeyFromTheDeclaredColumns() {
++        List<String> columns = List.of("year", "entity_count");
++
++        assertThat(ValueEquality.keyOf(List.of("year"), columns, List.of(1900, 3))).isEqualTo("1900");
++        assertThat(ValueEquality.keyOf(List.of("year"), columns, List.of(1900.0, 3))).isEqualTo("1900");
++        assertThat(ValueEquality.keyOf(List.of("year"), columns, java.util.Arrays.asList(null, 3)))
++                .isEqualTo("null");
++        assertThat(ValueEquality.keyOf(List.of(), columns, List.of(1900, 3))).isEmpty();
++    }
++
++    @Test
++    void joinsCompositeKeysInTheDeclaredOrder() {
++        List<String> columns = List.of("person1_id", "person2_id", "collaboration_count");
++
++        assertThat(ValueEquality.keyOf(List.of("person2_id", "person1_id"), columns,
++                List.of("nm1", "nm2", 4))).isEqualTo("nm2|nm1");
++    }
++
++    @Test
++    void fallsBackToNullWhenAKeyColumnIsMissingFromTheRow() {
++        assertThat(ValueEquality.keyOf(List.of("year"), List.of("year"), List.of())).isEqualTo("null");
++        assertThat(ValueEquality.keyOf(List.of("year"), List.of("other"), List.of(1))).isEqualTo("null");
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/suite/CaseDiffComposerTest.java b/backend/src/test/java/com/example/datatrust/suite/CaseDiffComposerTest.java
+new file mode 100644
+index 0000000..f5918b7
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/suite/CaseDiffComposerTest.java
+@@ -0,0 +1,189 @@
++package com.example.datatrust.suite;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.config.PackProperties;
++import com.example.datatrust.web.dto.CaseDiff;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.List;
++import java.util.Optional;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.io.TempDir;
++
++/**
++ * 跨引擎差异视图：按 key 对齐、按同一套相等规则判定状态。
++ */
++class CaseDiffComposerTest {
++
++    @TempDir
++    Path root;
++
++    private final ObjectMapper json = new ObjectMapper();
++    private TestRun run;
++    private TestSuite suite;
++    private QueryCase queryCase;
++    private EngineProfile postgres;
++    private EngineProfile hive;
++    private TestResultRepository results;
++
++    @BeforeEach
++    void setUp() throws IOException {
++        Path pack = root.resolve("movie-dw");
++        Files.createDirectories(pack.resolve("golden"));
++        Files.writeString(pack.resolve("suite.yaml"), "suite:\n  id: movie-dw\n");
++        Files.writeString(pack.resolve("golden/B01.json"), """
++                {"caseId":"B01","goldenVersion":"20261202-sample",
++                 "columns":["year","entity_count"],
++                 "rows":[[1900,1],[1901,2]]}
++                """);
++
++        run = new TestRun();
++        run.setId(1L);
++        run.setSuiteId(2L);
++
++        suite = new TestSuite();
++        suite.setId(2L);
++        suite.setName("movie-dw");
++        suite.setDefinition("{\"source\":\"packs/movie-dw\",\"defaults\":{\"tolerance\":1e-6}}");
++
++        queryCase = new QueryCase();
++        queryCase.setId(7L);
++        queryCase.setSuiteId(2L);
++        queryCase.setQueryId("B01");
++        queryCase.setTitle("年度电影数");
++        queryCase.setDefinition("""
++                {"output":["year","entity_count"],"key":["year"],"golden":"golden/B01.json",
++                 "implementations":[{"engine":"postgres"},{"engine":"hive"}]}
++                """);
++
++        postgres = profile(5L, "postgres");
++        hive = profile(6L, "hive");
++        results = mock(TestResultRepository.class);
++    }
++
++    private static EngineProfile profile(long id, String name) {
++        EngineProfile profile = new EngineProfile();
++        profile.setId(id);
++        profile.setName(name);
++        return profile;
++    }
++
++    private CaseDiffComposer composer() {
++        TestSuiteRepository suites = mock(TestSuiteRepository.class);
++        when(suites.findById(2L)).thenReturn(Optional.of(suite));
++        QueryCaseRepository cases = mock(QueryCaseRepository.class);
++        when(cases.findBySuiteIdOrderByQueryIdAsc(2L)).thenReturn(List.of(queryCase));
++        EngineProfileRepository engines = mock(EngineProfileRepository.class);
++        when(engines.findAll()).thenReturn(List.of(postgres, hive));
++        return new CaseDiffComposer(suites, cases, results, engines,
++                new CasePlanner(new PackLocator(new PackProperties(root.toString())), engines, json), json);
++    }
++
++    /** 默认场景：hive 缺 1900，postgres 的 1901 与 golden 不同。 */
++    private void stubResults() {
++        stubResults(
++                result(11L, 7L, 5L, "PASS", "[[1900,1],[1901,3]]"),
++                result(12L, 7L, 6L, "PASS", "[[1901,2]]"));
++    }
++
++    private void stubResults(TestResult... rows) {
++        when(results.findByRunIdOrderByIdAsc(1L)).thenReturn(List.of(rows));
++    }
++
++    private TestResult result(long id, long caseId, long engineId, String status, String actual) {
++        TestResult row = new TestResult();
++        row.setId(id);
++        row.setRunId(1L);
++        row.setQueryCaseId(caseId);
++        row.setEngineProfileId(engineId);
++        row.setStatus(status);
++        row.setActual(actual);
++        return row;
++    }
++
++    @Test
++    void reportsMismatchAndMissingRowInOneView() {
++        stubResults();
++
++        List<CaseDiff> diffs = composer().composeAll(run);
++
++        assertThat(diffs).hasSize(1);
++        JsonNode payload = diffs.get(0).diff();
++        assertThat(diffs.get(0).caseId()).isEqualTo("B01");
++        assertThat(payload.path("summary").path("total").asInt()).isEqualTo(2);
++        assertThat(payload.path("summary").path("mismatch").asInt()).isEqualTo(1);
++        assertThat(payload.path("summary").path("missing").asInt()).isEqualTo(1);
++        assertThat(payload.path("summary").path("matched").asInt()).isZero();
++
++        JsonNode rows = payload.path("rows");
++        assertThat(rows).hasSize(2);
++        JsonNode first = rows.get(0);
++        assertThat(first.path("key").asText()).isEqualTo("1900");
++        assertThat(first.path("status").asText()).isEqualTo("MISSING");
++        assertThat(first.path("postgres").path("entity_count").asInt()).isEqualTo(1);
++        assertThat(first.path("hive").isNull()).isTrue();
++        assertThat(rows.get(1).path("status").asText()).isEqualTo("MISMATCH");
++        assertThat(rows.get(1).path("postgres").path("entity_count").asInt()).isEqualTo(3);
++    }
++
++    @Test
++    void dropsCasesWhereEveryEngineMatchesTheGolden() {
++        stubResults(
++                result(11L, 7L, 5L, "PASS", "[[1900,1],[1901,2]]"),
++                result(12L, 7L, 6L, "PASS", "[[1900,1],[1901,2]]"));
++
++        assertThat(composer().composeAll(run)).isEmpty();
++    }
++
++    @Test
++    void reportsRowsThatOnlyTheEnginesReturn() {
++        stubResults(
++                result(11L, 7L, 5L, "FAIL", "[[1900,1],[1901,2],[1902,7]]"),
++                result(12L, 7L, 6L, "PASS", "[[1900,1],[1901,2]]"));
++
++        JsonNode payload = composer().composeAll(run).get(0).diff();
++
++        assertThat(payload.path("summary").path("extra").asInt()).isEqualTo(1);
++        assertThat(payload.path("rows")).hasSize(1);
++        assertThat(payload.path("rows").get(0).path("key").asText()).isEqualTo("1902");
++        assertThat(payload.path("rows").get(0).path("status").asText()).isEqualTo("EXTRA");
++        assertThat(payload.path("rows").get(0).path("golden").isMissingNode()
++                || payload.path("rows").get(0).path("golden").isNull()).isTrue();
++    }
++
++    @Test
++    void excludesAnEngineThatFailedToExecuteAndSaysWhy() {
++        stubResults(
++                result(11L, 7L, 5L, "FAIL", "[[1900,1],[1901,3]]"),
++                result(12L, 7L, 6L, "ERROR", null));
++
++        JsonNode payload = composer().composeAll(run).get(0).diff();
++
++        assertThat(payload.path("unavailable").has("hive")).isTrue();
++        assertThat(payload.path("rows")).hasSize(1);
++        assertThat(payload.path("rows").get(0).path("status").asText()).isEqualTo("MISMATCH");
++    }
++
++    @Test
++    void toleratesFloatingPointNoiseBelowTheSuiteTolerance() {
++        stubResults(
++                result(11L, 7L, 5L, "PASS", "[[1900,1.0000001],[1901,3]]"),
++                result(12L, 7L, 6L, "PASS", "[[1900,1],[1901,2]]"));
++
++        JsonNode payload = composer().composeAll(run).get(0).diff();
++
++        assertThat(payload.path("summary").path("mismatch").asInt()).isEqualTo(1);
++        assertThat(payload.path("rows")).hasSize(1);
++        assertThat(payload.path("rows").get(0).path("key").asText()).isEqualTo("1901");
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java b/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java
+index 2759ed2..a23ac3f 100644
+--- a/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java
++++ b/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java
+@@ -156,6 +156,7 @@ class CaseRunnerTest {
+         assertThat(saved.getResultHash()).isEqualTo("hash-ok");
+         assertThat(saved.getEvidenceSource()).isEqualTo("LIVE");
+         assertThat(saved.getDiff()).isNull();
++        assertThat(saved.getActual()).isEqualTo("[[1900,1]]");
+     }
+ 
+     @Test
+diff --git a/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java b/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java
+index e2cf752..fe395db 100644
+--- a/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java
++++ b/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java
+@@ -44,6 +44,17 @@ class SuiteYamlParserTest {
+         assertThat(b05.params()).containsEntry("keyword", "Harry");
+         assertThat(b05.output()).containsExactly(
+                 "entity_id", "display_title", "year", "version_count", "product_count", "review_count");
++        assertThat(b05.key()).containsExactly("entity_id");
++    }
++
++    @Test
++    void keepsCompositeKeysAndAllowsAnEmptyKeyForSingleRowCases() {
++        SuiteDefinition definition = parser.parse(Path.of("../packs/movie-dw/suite.yaml"));
++
++        assertThat(caseOf(definition, "B10").key()).containsExactly("director_id", "actor_id");
++        assertThat(caseOf(definition, "B14").key()).isEmpty();
++        assertThat(definition.cases()).allSatisfy(c ->
++                assertThat(c.key()).allSatisfy(column -> assertThat(c.output()).contains(column)));
+     }
+ 
+     @Test
+@@ -56,11 +67,13 @@ class SuiteYamlParserTest {
+                   cases:
+                     - queryId: B01
+                       output: [a]
++                      key: [a]
+                       golden: golden/B01.json
+                       implementations:
+                         - { engine: postgres, language: SQL, file: queries/postgres/B01.sql }
+                     - queryId: B01
+                       output: [a]
++                      key: [a]
+                       golden: golden/B01.json
+                       implementations:
+                         - { engine: postgres, language: SQL, file: queries/postgres/B01.sql }
+@@ -91,6 +104,7 @@ class SuiteYamlParserTest {
+                     assertThat(ex.getProblems())
+                             .anyMatch(p -> p.contains("tier"))
+                             .anyMatch(p -> p.contains("output"))
++                            .anyMatch(p -> p.contains("key"))
+                             .anyMatch(p -> p.contains("golden"))
+                             .anyMatch(p -> p.contains("engine"));
+                 });
+diff --git a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+index efc27c2..a354a5f 100644
+--- a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
++++ b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+@@ -7,8 +7,19 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+ 
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.suite.QueryCase;
++import com.example.datatrust.suite.QueryCaseRepository;
++import com.example.datatrust.suite.TestResult;
++import com.example.datatrust.suite.TestResultRepository;
++import com.example.datatrust.suite.TestSuiteRepository;
++import com.fasterxml.jackson.core.type.TypeReference;
+ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.ObjectMapper;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.List;
+ import org.junit.jupiter.api.Test;
+ import org.springframework.beans.factory.annotation.Autowired;
+ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+@@ -49,6 +60,18 @@ class SuiteAndRunApiTest {
+     @Autowired
+     ObjectMapper json;
+ 
++    @Autowired
++    TestSuiteRepository suites;
++
++    @Autowired
++    QueryCaseRepository cases;
++
++    @Autowired
++    EngineProfileRepository engines;
++
++    @Autowired
++    TestResultRepository results;
++
+     @Test
+     void importsPackThenCreatesAndReadsARun() throws Exception {
+         mvc.perform(post("/api/suites/import"))
+@@ -197,6 +220,55 @@ class SuiteAndRunApiTest {
+                 .andExpect(jsonPath("$.decision").value("BLOCK"));
+     }
+ 
++    @Test
++    void diffViewPutsGoldenAndEngineRowsSideBySide() throws Exception {
++        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
++        assertThat(suites.findTopByOrderByCreatedAtDesc().orElseThrow().getDefinition())
++                .contains("packs/movie-dw");
++        long suiteId = suites.findTopByOrderByCreatedAtDesc().orElseThrow().getId();
++        QueryCase b01 = cases.findBySuiteIdAndQueryId(suiteId, "B01").orElseThrow();
++        EngineProfile postgres = engines.findByName("postgres").orElseThrow();
++        EngineProfile hive = engines.findByName("hive").orElseThrow();
++
++        MvcResult created = mvc.perform(post("/api/runs")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"suiteId\":" + suiteId + "}"))
++                .andExpect(status().isAccepted())
++                .andReturn();
++        long runId = json.readTree(created.getResponse().getContentAsString()).path("id").asLong();
++
++        JsonNode golden = json.readTree(Path.of("../packs/movie-dw/golden/B01.json").toFile());
++        List<List<Object>> rows = json.convertValue(golden.path("rows"), new TypeReference<>() { });
++        List<List<Object>> drifted = new ArrayList<>(rows);
++        List<Object> first = new ArrayList<>(drifted.get(0));
++        first.set(1, ((Number) first.get(1)).longValue() + 1);
++        drifted.set(0, first);
++
++        results.save(result(runId, b01.getId(), postgres.getId(), "FAIL", drifted));
++        results.save(result(runId, b01.getId(), hive.getId(), "PASS", rows));
++
++        mvc.perform(get("/api/runs/" + runId + "/diff"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(1))
++                .andExpect(jsonPath("$[0].caseId").value("B01"))
++                .andExpect(jsonPath("$[0].diff.summary.total").value(rows.size()))
++                .andExpect(jsonPath("$[0].diff.summary.mismatch").value(1))
++                .andExpect(jsonPath("$[0].diff.rows.length()").value(1))
++                .andExpect(jsonPath("$[0].diff.rows[0].status").value("MISMATCH"))
++                .andExpect(jsonPath("$[0].diff.rows[0].postgres.year").value(((Number) first.get(0)).longValue()))
++                .andExpect(jsonPath("$[0].diff.rows[0].hive.year").value(((Number) first.get(0)).longValue()));
++    }
++
++    private TestResult result(long runId, long caseId, long engineId, String status, List<List<Object>> rows) {
++        TestResult row = new TestResult();
++        row.setRunId(runId);
++        row.setQueryCaseId(caseId);
++        row.setEngineProfileId(engineId);
++        row.setStatus(status);
++        row.setActual(json.valueToTree(rows).toString());
++        return row;
++    }
++
+     @Test
+     void gateOnAnUnknownRunReturns404() throws Exception {
+         mvc.perform(post("/api/gates/evaluate")
+diff --git a/docs/contracts.md b/docs/contracts.md
+index 24df353..592f293 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -94,6 +94,7 @@ suite:
+       owners: [M2, M3, M4]
+       params: { year_from: 1900, year_to: 2030 }
+       output: [year, entity_count]
++      key: [year]
+       golden: golden/B01.json
+       implementations:
+         - { engine: postgres, language: SQL, file: queries/postgres/B01.sql }
+@@ -108,6 +109,7 @@ suite:
+ | `tolerance` | 浮点相对/绝对容差，默认 `1e-6` |
+ | `params` | 查询参数；必须与 golden 的 `params` 一致 |
+ | `output` | 输出列顺序；必须与 golden 的 `columns` 一致 |
++| `key` | 行标识列，必须在 `output` 内；差异视图按它把不同引擎的同一行对齐。单行结果写 `key: []` |
+ | `file` | 相对 pack 根目录的路径 |
+ | `golden` | 相对 pack 根目录的 golden 文件；缺失时运行标记 `SKIPPED` |
+ | `goldenVariants` | 同一用例的备选 golden，例如 `B03` 的 `quarter` |
+@@ -302,30 +304,63 @@ public record Diff(
+ - 差异保留原始值，便于前端定位。
+ - 纯函数，无数据库依赖，可单测。
+ 
+-持久化到 `test_result.diff` 的 JSON 形状（前端读侧）：
++持久化到 `test_result.diff` 的 JSON 形状（M2 写入，比较层原样给出 `Diff`）：
+ 
+ ```json
+ {
+-  "summary": { "matched": 118, "missing": 4, "extra": 2, "mismatch": 7, "total": 131 },
+-  "rows": [
+-    {
+-      "key": "EB000L213HD",
+-      "title": "Harry Potter and the Chamber of Secrets",
+-      "year": 2002,
+-      "status": "MISMATCH",
+-      "golden": { "versions": 10, "products": 41, "reviews": 15208 },
+-      "postgres": { "versions": 10, "products": 41, "reviews": 15208 },
+-      "hive": { "versions": 9, "products": 41, "reviews": 15208 },
+-      "neo4j": { "versions": 10, "products": 41, "reviews": 15208 },
+-      "note": "Hive 的 version_count 少 1。",
+-      "owner": "M3",
+-      "issue": "ISS-013"
+-    }
+-  ]
++  "missing": [{ "row": [1900, 5], "count": 1 }],
++  "extra": [{ "row": [1900, 7], "count": 1 }],
++  "mismatched": [{ "rowIndex": 12, "column": "entity_count", "expected": 5, "actual": 7 }],
++  "expectedRows": 126,
++  "actualRows": 126
+ }
+ ```
+ 
+-`status` 取值 `MATCH / MISSING / EXTRA / MISMATCH`；某个引擎没有该行时对应字段为 `null`。`summary.total` 是归一化后的总行数，`rows` 只保留差异行（最多 10 行，其余由 `total` 表达）。前端 `frontend/src/data/adapters.js` 按这个形状渲染；字段缺失时降级为空态，不伪造差异。
++`test_result.actual` 保存按契约列顺序对齐后的实际行（`[[1900, 5], ...]`），`ERROR` / `SKIPPED` 时为 `null`。
++两列都不参与 Gate 判定，只用于差异页定位；证据本身仍是 `test_result` 的状态与哈希。
++
++### 9.1.1 差异视图（`GET /api/runs/{id}/diff`）
++
++差异视图是**按用例聚合**的只读组装，不落库：`CaseDiffComposer` 读同一用例的各引擎
++`test_result.actual`，按 `suite.yaml` 的 `key` 列对齐，与 golden 并排输出。
++
++```json
++[
++  {
++    "caseId": "B01",
++    "title": "年度电影数",
++    "diff": {
++      "caseId": "B01",
++      "goldenVersion": "20261202-sample",
++      "columns": ["year", "entity_count"],
++      "key": ["year"],
++      "summary": { "matched": 118, "missing": 4, "extra": 2, "mismatch": 7, "total": 131 },
++      "rows": [
++        {
++          "key": "2002",
++          "year": 2002,
++          "status": "MISMATCH",
++          "golden":   { "year": 2002, "entity_count": 1327 },
++          "postgres": { "year": 2002, "entity_count": 1327 },
++          "hive":     { "year": 2002, "entity_count": 1326 }
++        }
++      ],
++      "unavailable": { "neo4j": "neo4j 执行器尚未交付" }
++    }
++  }
++]
++```
++
++- `status` 取值 `MATCH / MISSING / EXTRA / MISMATCH`：golden 没有该行 → `EXTRA`；某引擎缺该行 → `MISSING`；
++  单元格不同 → `MISMATCH`。优先级 `EXTRA > MISSING > MISMATCH > MATCH`。
++- 缺行时对应引擎字段为 `null`。
++- `rows` 只放前 10 条非 `MATCH` 行；全 `MATCH` 的用例整条不返回（没有差异就不占页面）。
++- `unavailable` 列出 `ERROR` / `SKIPPED` 的引擎及原因；这些引擎不参与该用例的判定，
++  避免「一个引擎挂了 → 整页显示全部缺失」的误读。
++- 相等判断统一走 `compare/ValueEquality`，与比较引擎同一份规则：`null` 只等于 `null`、
++  数值按容差、其余按 `trim + lowercase`。两边规则必须一致，否则会出现
++  「Gate 说 PASS、差异页说 MISMATCH」。
++- 前端 `frontend/src/data/adapters.js` 的 `toDiffs` 按这个形状渲染；字段缺失时降级为空态，不伪造差异。
+ 
+ ### 9.2 RunOrchestrator（M3）
+ 
+@@ -463,7 +498,7 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
+ | 发现 | `GET /api/issues`、`POST /api/issues`、`GET /api/issues/{id}/events`、`PATCH /api/issues/{id}` |
+ | 覆盖 | `GET /api/suites/{id}/cases`、`/runs`、`/results`、`/issues`、`/gates/{runId}` |
+ 
+-`RunSummary` 在基础字段外补充 `suiteName`、`gate`、`passed`、`failed`、`error`、`engines`，运行列表不需要再逐条查详情。`GET /api/runs/{id}/diff` 返回 `{resultId, caseId, engine, diff}`，其中 `diff` 的比较结果契约见 §9.1；比较层尚未写入时返回空数组，前端显示空态。
++`RunSummary` 在基础字段外补充 `suiteName`、`gate`、`passed`、`failed`、`error`、`engines`，运行列表不需要再逐条查详情。`GET /api/runs/{id}/diff` 返回 `{caseId, title, diff}`，按用例聚合，`diff` 形状见 §9.1.1；没有差异时返回空数组，前端显示空态。
+ 
+ 后端尚未提供的字段一律降级显示（`—` 或空态），不在前端伪造数据。
+ 
+diff --git a/docs/share.md b/docs/share.md
+index 7010bba..e4d18a8 100644
+--- a/docs/share.md
++++ b/docs/share.md
+@@ -23,7 +23,7 @@
+ | GET | `/api/runs` | 最近运行（含 `gate / passed / failed / error / engines` 汇总） |
+ | GET | `/api/runs/{id}` | 摘要 + 进度 + 各状态计数 |
+ | GET | `/api/runs/{id}/results` | 逐条结果 |
+-| GET | `/api/runs/{id}/diff` | 有 `test_result.diff` 的结果，比较层未写入时为空数组 |
++| GET | `/api/runs/{id}/diff` | 按用例聚合的跨引擎差异视图（golden 与各引擎并排）；无差异时为空数组 |
+ | GET | `/api/runs/{id}/assertions` | 可靠性断言结果 |
+ | POST | `/api/runs/{id}/cancel` | 取消运行 |
+ | GET | `/api/issues` | 问题列表，可按 status / caseId / engine 过滤 |
+@@ -59,14 +59,19 @@ Gate 据此判定，`SYNTHETIC` 不得进入验收运行。旧的四参数构造
+ ComparisonOutcome compare(ComparisonInput input);
+ ```
+ 
+-纯函数，不碰数据库。`ComparisonOutcome.diff` 由编排层序列化进 `test_result.diff`，
+-前端差异页直接读，不认别的来源。JSON 形状见 `docs/contracts.md` §9.1：
++纯函数，不碰数据库。`ComparisonOutcome.diff` 由 `ResultRecorder` 序列化进 `test_result.diff`，
++形状见 `docs/contracts.md` §9.1（`missing / extra / mismatched / expectedRows / actualRows`）。
+ 
+-```json
+-{ "summary": {}, "rows": [], "rules": [], "impls": {}, "keyword": "", "goldenVersion": "" }
+-```
++相等判断请用 `compare/ValueEquality`，不要自己写一套：差异页也用同一份规则判定哪一格不同，
++两边不一致会出现「Gate 说 PASS、差异页说 MISMATCH」。规则是 `null` 只等于 `null`、
++数值按 `|a-b| <= tolerance * max(1,|a|,|b|)`、其余按 `trim + lowercase`。
++
++### 3.2.1 差异视图（`suite/CaseDiffComposer`）
+ 
+-缺字段时前端降级显示（`—` 或空态），不会崩，也不会补假数据。
++`GET /api/runs/{id}/diff` 不读 `test_result.diff`，而是读每个引擎的 `test_result.actual`
++（按契约列顺序对齐后的实际行），按 `suite.yaml` 的 `key` 列把行对齐，与 golden 并排输出。
++`ERROR` / `SKIPPED` 的引擎会列进 `unavailable`，不参与判定。
++形状见 `docs/contracts.md` §9.1.1；`key` 字段见 §3。
+ 
+ ### 3.3 编排（`suite/RunOrchestrator`）
+ 
+@@ -131,7 +136,7 @@ String toMermaid(long suiteId);
+ 
+ | 命令 | 结果 |
+ |---|---|
+-| `mvn -o -B -f backend/pom.xml test` | 65 tests, 0 failures |
++| `mvn -o -B -f backend/pom.xml test` | 80 tests, 0 failures |
+ | `cd frontend && npm run build` | 43 modules，built |
+ | `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12） |
+ 
+@@ -142,6 +147,10 @@ String toMermaid(long suiteId);
+ 
+ **未验证**：真实三引擎执行、比较层输出、24 项断言、血缘图、报告 / 证据包导出。
+ 
++`GET /api/runs/{id}/diff` 的组装有端到端测试（`SuiteAndRunApiTest.diffViewPutsGoldenAndEngineRowsSideBySide`）：
++用真实 `golden/B01.json` 造两条结果，改一行的 `entity_count`，断言差异页只报这一行 `MISMATCH`、
++另一引擎仍显示原值。真实三引擎跑起来后这条路径不需要改。
++
+ ## 6. 已知坑
+ 
+ - PowerShell 控制台中文乱码，文件本身是 UTF-8，正常。
+@@ -151,6 +160,9 @@ String toMermaid(long suiteId);
+ - 重复导入 `suite.yaml` 不会删除已移除的用例（有历史结果时外键会挡住）。
+ - `mvn test` 需要 Docker（Testcontainers），首次拉镜像较慢。
+ - 没有 Gate 结论时前端不请求 `/api/gates/{runId}`，避免控制台 404。
++- 差异视图依赖 `query_case.definition.key`；老快照没有这个字段时要重新导入 `suite.yaml`。
++- `POST /api/suites/import` 不带 `packId` 时，早期版本会把 `packs/null` 写进套件快照，
++  导致差异视图找不到 pack；现已按解析后的目录名回填，旧数据重新导入即可。
+ 
+ ## 7. 约定
+ 
+diff --git a/frontend/src/data/adapters.js b/frontend/src/data/adapters.js
+index 0ffb2dc..7423f39 100644
+--- a/frontend/src/data/adapters.js
++++ b/frontend/src/data/adapters.js
+@@ -273,8 +273,8 @@ export function toGate(view, run) {
+   };
+ }
+ 
+-// 差异契约：比较层把 {summary, rows[]} 写入 test_result.diff。
+-// 这里对缺失字段做降级，保证比较层尚未交付时页面能显示空态而不是崩溃。
++// 差异契约：后端按用例聚合 golden 与各引擎的 actual 行，返回 {caseId, title, diff}。
++// 这里对缺失字段做降级，保证没有差异或引擎不可用时页面能显示空态而不是崩溃。
+ export function toDiffs(apiDiffs, run, cases) {
+   if (!apiDiffs?.length) return [];
+   const byCase = new Map();
+diff --git a/frontend/src/pages/Diff.jsx b/frontend/src/pages/Diff.jsx
+index 1495b1a..8b297cd 100644
+--- a/frontend/src/pages/Diff.jsx
++++ b/frontend/src/pages/Diff.jsx
+@@ -97,7 +97,7 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
+           <Empty
+             icon="columns"
+             title="还没有可比较的运行"
+-            sub="运行结束后，比较层会把差异写入 test_result.diff。"
++            sub="运行结束后，差异页会按 key 把 golden 与各引擎的实际行并排展示。"
+           />
+         </Card>
+       </div>
+@@ -129,7 +129,7 @@ export default function Diff({ run, runs, diffs, engines, onSelectRun, notify, o
+           <Empty
+             icon="columns"
+             title="这次运行没有差异证据"
+-            sub="比较层（M2）尚未写入差异，或本轮所有用例都通过。差异页会按 test_result.diff 的契约自动展示。"
++            sub="本轮所有用例都与 golden 一致，或各引擎都还没有结果。差异页按 GET /api/runs/{id}/diff 的契约自动展示。"
+           />
+         </Card>
+       </div>
+diff --git a/packs/movie-dw/suite.yaml b/packs/movie-dw/suite.yaml
+index 83edc30..da930f2 100644
+--- a/packs/movie-dw/suite.yaml
++++ b/packs/movie-dw/suite.yaml
+@@ -22,6 +22,7 @@ suite:
+       owners: [M2, M3, M4]
+       params: { year_from: 1900, year_to: 2030 }
+       output: [year, entity_count]
++      key: [year]
+       golden: golden/B01.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B01.sql }
+@@ -35,6 +36,7 @@ suite:
+       owners: [M2, M3, M4]
+       params: { year_from: 1900, year_to: 2030 }
+       output: [year, review_count, avg_rating]
++      key: [year]
+       golden: golden/B02.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B02.sql }
+@@ -48,6 +50,7 @@ suite:
+       owners: [M3]
+       params: { year: 2010, granularity: month }
+       output: [period, review_count]
++      key: [period]
+       golden: golden/B03.json
+       goldenVariants:
+         quarter: golden/B03.quarter.json
+@@ -61,6 +64,7 @@ suite:
+       owners: [M3]
+       params: { year_from: 1900, year_to: 2030 }
+       output: [weekday, review_count]
++      key: [weekday]
+       golden: golden/B04.json
+       implementations:
+         - { engine: hive,     language: SQL, file: queries/hive/B04.sql }
+@@ -72,6 +76,7 @@ suite:
+       owners: [M2, M3, M4]
+       params: { keyword: Harry, limit: 20 }
+       output: [entity_id, display_title, year, version_count, product_count, review_count]
++      key: [entity_id]
+       golden: golden/B05.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B05.sql }
+@@ -85,6 +90,7 @@ suite:
+       owners: [M2, M3, M4]
+       params: { person_name: Alfred Hitchcock, strict: true }
+       output: [person_id, name, directed_count]
++      key: [person_id]
+       golden: golden/B06.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B06.sql }
+@@ -98,6 +104,7 @@ suite:
+       owners: [M2, M3, M4]
+       params: { person_name: Charles King, strict: true }
+       output: [person_id, name, acted_count, lead_count]
++      key: [person_id]
+       golden: golden/B07.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B07.sql }
+@@ -111,6 +118,7 @@ suite:
+       owners: [M2, M3, M4]
+       params: { strict: true }
+       output: [genre_id, name_zh, entity_count]
++      key: [genre_id]
+       golden: golden/B08.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B08.sql }
+@@ -124,6 +132,7 @@ suite:
+       owners: [M2, M3, M4]
+       params: { min_collaborations: 2, top_n: 20, strict: true }
+       output: [person1_id, person1_name, person2_id, person2_name, collaboration_count]
++      key: [person1_id, person2_id]
+       golden: golden/B09.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B09.sql }
+@@ -137,6 +146,7 @@ suite:
+       owners: [M4]
+       params: { min_collaborations: 2, top_n: 20, strict: true }
+       output: [director_id, director_name, actor_id, actor_name, collaboration_count]
++      key: [director_id, actor_id]
+       golden: golden/B10.json
+       implementations:
+         - { engine: neo4j, language: CYPHER, file: queries/neo4j/B10.cypher }
+@@ -148,6 +158,7 @@ suite:
+       owners: [M2, M3, M4]
+       params: { min_reviews: 5, min_rating: 4.0, top_n: 20 }
+       output: [entity_id, display_title, year, review_count, avg_rating]
++      key: [entity_id]
+       golden: golden/B11.json
+       implementations:
+         - { engine: postgres, language: SQL,    file: queries/postgres/B11.sql }
+@@ -161,6 +172,7 @@ suite:
+       owners: [M2]
+       params: { genre_id: G_DRAMA, year_from: 1900, year_to: 2030 }
+       output: [year, entity_count, review_count, avg_rating]
++      key: [year]
+       golden: golden/B12.json
+       implementations:
+         - { engine: postgres, language: SQL, file: queries/postgres/B12.sql }
+@@ -172,6 +184,7 @@ suite:
+       owners: [M2]
+       params: {}
+       output: [v8_class, product_count, share]
++      key: [v8_class]
+       golden: golden/B13.json
+       implementations:
+         - { engine: postgres, language: SQL, file: queries/postgres/B13.sql }
+@@ -183,6 +196,7 @@ suite:
+       owners: [M2]
+       params: { keyword: Harry Potter }
+       output: [entity_count, product_count, review_count, first_entity_id, first_title, first_year, first_version_count, first_product_count, first_review_count]
++      key: []
+       golden: golden/B14.json
+       goldenVariants:
+         series: golden/B14.series.json
+@@ -196,6 +210,7 @@ suite:
+       owners: [M4]
+       params: { entity_id: EB000L212HC }
+       output: [entity_id, display_title, year, runtime_minutes, imdb_title_type, genres, directors, cast, review_count, avg_rating]
++      key: [entity_id]
+       golden: golden/S01.json
+       implementations:
+         - { engine: neo4j, language: CYPHER, file: queries/neo4j/S01.cypher }
+@@ -207,6 +222,7 @@ suite:
+       owners: [M4]
+       params: { genre_id: G_DRAMA, top_n: 20, strict: true }
+       output: [person1_id, person1_name, person2_id, person2_name, entity_count, review_count]
++      key: [person1_id, person2_id]
+       golden: golden/S02.json
+       implementations:
+         - { engine: neo4j, language: CYPHER, file: queries/neo4j/S02.cypher }
+@@ -218,6 +234,7 @@ suite:
+       owners: [M4]
+       params: { year_from: 1900, year_to: 2030, top_n: 20 }
+       output: [entity_id, display_title, review_count, positive_count, positive_ratio]
++      key: [entity_id]
+       golden: golden/S03.json
+       implementations:
+         - { engine: neo4j, language: CYPHER, file: queries/neo4j/S03.cypher }
+diff --git a/scripts/validate_pack.py b/scripts/validate_pack.py
+index acbd711..4d100a2 100644
+--- a/scripts/validate_pack.py
++++ b/scripts/validate_pack.py
+@@ -10,6 +10,7 @@
+   3. suite.yaml 用例数 = 17，实现数 = 33。
+   4. suite.yaml 引用的 golden / fixture / 查询文件都存在。
+   5. 每条用例的 implementations 与 docs/roles.md 的 33 条分配一致（数量层面）。
++  6. 每条用例都有 key，且 key 列都在 output 内、无重复（差异视图靠它对齐行）。
+ 
+ 不依赖 PyYAML：只做行级解析，够用即可。
+ """
+@@ -112,6 +113,22 @@ else:
+         if count != expected:
+             fail(f"suite.yaml: {engine} 实现 {count} 条，应为 {expected}")
+ 
++    # key 是差异视图的行标识，必须存在且是 output 的子集
++    for block in re.split(r"\n\s*- queryId:\s*", text)[1:]:
++        query_id = block.split("\n", 1)[0].strip()
++        output_match = re.search(r"output:\s*\[(.*?)\]", block)
++        key_match = re.search(r"key:\s*\[(.*?)\]", block)
++        if not key_match:
++            fail(f"suite.yaml: {query_id} 缺少 key")
++            continue
++        output = [c.strip() for c in output_match.group(1).split(",") if c.strip()] if output_match else []
++        keys = [c.strip() for c in key_match.group(1).split(",") if c.strip()]
++        if len(keys) != len(set(keys)):
++            fail(f"suite.yaml: {query_id} 的 key 有重复列: {keys}")
++        for column in keys:
++            if column not in output:
++                fail(f"suite.yaml: {query_id} 的 key 列 {column} 不在 output 中")
++
+ if errors:
+     print("FAILED")
+     for error in errors:
