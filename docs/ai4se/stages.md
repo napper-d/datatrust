@@ -71,16 +71,16 @@
   - M4：实现 Neo4j 执行器与图结果归一化、12 条 Cypher、血缘与影响分析、真实套件抽样验证（`m4.md` 两组记录）。
   - 约束：不改冻结接口；不伪造证据（`FallbackRunOrchestrator` 失败而非假装成功）；不跨 owner 越界（M2 对 `ValueEquality` / `CasePlanner` / `CaseRunner` / `GoldenCase` 的必要修改已在评审中记录）。
 - **团队产出**（按提交记录）：
-  - **M1 组装层**：`8eefe69`（套件导入 / 运行接口 / 统一错误）、`ce1f148`（Gate + 问题同步）、`599792a`（前端接真实 API）、`466482f`（人工登记发现）、`93f791f`（证据来源 + 引擎注册）、`21e3630`（`CasePlanner → CaseRunner → ResultRecorder` 单用例执行链）、`65fcf72`（差异视图 `CaseDiffComposer`）、`30bf253`（运行状态不冒充 Gate）、`9f5a710`（契约包状态面板）、`b98d3da`（`movie_dw_sample` 装载脚本）。
+  - **M1 组装层**：`8eefe69`（套件导入 / 运行接口 / 统一错误）、`ce1f148`（Gate + 问题同步）、`599792a`（前端接真实 API）、`466482f`（人工登记发现）、`93f791f`（证据来源 + 引擎注册）、`21e3630`（`CasePlanner → CaseRunner → ResultRecorder` 单用例执行链）、`65fcf72`（差异视图 `CaseDiffComposer`）、`30bf253`（运行状态不冒充 Gate）、`9f5a710`（契约包状态面板）、`b98d3da`（`movie_dw_sample` 装载脚本）、`b440752`（关闭 JSP Servlet 注册，修复 hive-jdbc 导致的嵌入式 Tomcat 启动失败）、`f50a708`（A1：24 条断言通用执行器 `RulePackLoader → AssertionExecutor → AssertionService`，收尾顺序改为「断言 → 问题台账 → Gate」，前端证据页标注 smoke）、`7555bd3`（A3：覆盖与影响页接入真实 `/api/lineage/coverage`、`/impact`、`/mermaid`，`/api/suites/{id}/cases` 增加 `tables`）。
   - **M2 PostgreSQL + 比较引擎 + 24 条规则**（PR #2）：`a2ae025`、`19262bc`、`c5ef506`、`5f04ede`、`be001d1`、`0bbd99e`、`7cb4345`、`b2443b0`。
   - **M3 JMS 异步编排 + Hive + fixture 回放**（PR #3）：`2a11fd6`（JMS 异步编排、Hive 执行器与 10 条 SQL、10 个 recorded fixture、fixture 回放、observation、`docker/hive/*`）、`d7c6bc4`（合并 `origin/main`）。
   - **M4 Neo4j + 血缘**（`feat/m4-lineage`）：`feb8e5b`、`0b4d09c`、`22cc724`、`1271a8d`、`27b21fb`、`e5c2b47`。
   - **合并**：`e44f638`（GitHub PR #2，合入 M2）、`bb83af6`（本地合并 M4，解 2 处冲突）、`87ed5d0`（GitHub PR #3，合入 M3）。
-- **如何检查**：见 §4；每个提交都有对应的单元/集成测试，`mvn test` 在合并后的 `main`（`87ed5d0`）上 207 项全绿。
+- **如何检查**：见 §4；每个提交都有对应的单元/集成测试，`mvn test` 在 `7555bd3` 上 220 项全绿。
 - **证据路径**：`backend/src/main/java/com/example/datatrust/`、`backend/src/test/java/`、`packs/movie-dw/`、`frontend/src/`、`docs/compare.md`、`docs/lineage.md`、`docs/orchestration.md`、`docs/engine-postgres.md`、`docs/engine-hive.md`、`docs/engine-neo4j.md`、`docs/ai4se/m1.md`、`m2.md`、`m3.md`、`m4.md`。
 - **Git commit**：见上；完整清单与 diff 见 [`commits/INDEX.md`](commits/INDEX.md)。
 - **尚未交付（截至 2026-12-21，如实记录）**：
-  - **M1 剩余**：`assertion/` 目前只有 `AssertionResult` 实体与仓储，24 条规则的通用执行器与加载尚未实现（M2 的 `PostgresRulePackTest` 里有测试侧求值逻辑可参考）；`report/` 只有 `Report` 实体与 README，JSON + Markdown 渲染未实现；`GateService` 仍用 `GatePolicy.defaults()`，未读 `packs/movie-dw/gate.yaml`（已拍板延后）。
+  - **M1 剩余**：`report/` 只有 `Report` 实体与 README，JSON + Markdown 渲染未实现（A2，动手前先给用户看样例）；`GateService` 仍用 `GatePolicy.defaults()`，未读 `packs/movie-dw/gate.yaml`（已拍板延后）。24 条断言执行器（A1）与覆盖页接真实接口（A3）已完成。
 
 ---
 
@@ -95,16 +95,18 @@
 - **团队产出与检查结果**：
   - 合并后的 `main`（`bb83af6`）：`mvn -B -f backend/pom.xml test` → **170 tests，0 failures / 0 errors / 0 skipped，BUILD SUCCESS**（2026-12-18，Docker 可用）。
   - 合并后的 `main`（`87ed5d0`，含 PR #3）：`mvn -B -f backend/pom.xml test` → **207 tests，0 failures / 0 errors / 0 skipped，BUILD SUCCESS**（2026-12-21，Docker Desktop 29.9.2 + Testcontainers PostgreSQL 16 + 真实内嵌 ActiveMQ）。新增测试类：`RunOrchestratorTest`（10）、`OrchestratorAutoConfigurationTest`（2）、`JmsRunOrchestratorMessagingTest`（1）、`FixtureQueryExecutorTest`（6）、`RecordedHiveFixturesTest`（1）、`HiveQueryExecutorTest`（7）、`HiveSqlTest`（5）、`ObservationServiceTest`（4）、`CaseRunnerTest`（11）、`SuiteAndRunApiTest`（17）。
+  - 合并后的 `main`（`7555bd3`，含 A1 断言执行器与 A3 覆盖页）：`mvn -B -f backend/pom.xml test` → **220 tests，0 failures / 0 errors / 0 skipped，BUILD SUCCESS**（2026-12-21）。新增测试类：`RulePackLoaderTest`（4）、`AssertionExecutorTest`（5，Testcontainers 真实 PostgreSQL）、`AssertionServiceTest`（3）、`AcceptanceServiceTest`（1，`InOrder` 断言→问题→Gate）；`LineageServiceTest` 补 coverage/mermaid 断言；`SuiteAndRunApiTest` 改为轮询等待运行终态与收尾写入的 24 条断言（Hive 不可达时 JDBC 重试约 60 秒，等待上限 120 秒）。
   - 分支复核：`feat/M2` 156 tests 全绿；`feat/m4-lineage` 101 tests 全绿；合并演练 `473b24a` 与 `main` 合并结果树逐字节一致；`feat/m3-orchestration` 的 PR #3 在 GitHub 上 4 个检查全部 success（backend / frontend / compose / pack）。
-  - 集成测试（显式运行）：`PostgresSampleIT` **36** 项（24 条规则 + 11 条查询 + 1 个 golden 变体，跑在真实 `movie_dw_sample` 上）；`ComparisonBenchmarkIT` **1** 项；`Neo4jSampleIT` **12** 项（抽样 CSV 导入临时 Neo4j，271 行 / 943 单元格一致）。
+  - 集成测试（显式运行）：`PostgresSampleIT` **36** 项（24 条规则 + 11 条查询 + 1 个 golden 变体，跑在真实 `movie_dw_sample` 上）；`ComparisonBenchmarkIT` **1** 项；`Neo4jSampleIT` **12** 项（抽样 CSV 导入临时 Neo4j，271 行 / 943 单元格一致）；`AssertionSampleIT` **1** 项（A1 断言执行器对真实 `movie_dw_sample` 跑 24 条规则全部 PASS，`scope=sample`）。
+  - 真实运行验证（A1/A3）：本机元数据库跑一次运行（17 用例 / 33 实现）→ 收尾写入 24 条断言全部 PASS（`movie_dw_sample`）；33 条结果中 PG 11 PASS、Neo4j 1 PASS + 11 FAIL（现场容器仍是全量图，与抽样 golden 不匹配）、Hive 10 ERROR（HiveServer2 未启动），Gate `BLOCK`；浏览器实测覆盖页矩阵、节点详情、表影响链与 Mermaid 导出（`GET /api/lineage/mermaid/1` 返回 `text/plain`）。
   - 契约包校验：`python scripts/validate_pack.py` → `17 cases, 33 implementations (postgres 11 / hive 10 / neo4j 12), 19 golden, 10 recorded fixtures, 0 dev fixtures`；10 个 recorded fixture 的 `source=recorded`、`engineVersion=Spark 3.5.10`、`queryHash` 与当前 SQL 一致、行数与 golden 相同。
   - M2 交叉验证与性能证据：`docs/evidence/m2-stage6/`（12 组交叉验证 336 行哈希与逐行比对 100% 一致；万行无键比较中位数约 89 ms，低于 1000 ms 阈值；B09 中位数 193 → 142 ms）。
   - 评审记录：M1 审阅两条 PR，确认无硬编码路径/明文密码、未触碰 `pom.xml`/前端/`contracts.md`；记录 3 条不阻塞发现——M2 修改了 M1 组装层 4 个文件（合理但跨 owner）、Neo4j 连接走 `spring.neo4j.*` 不读 `engine_profile`、`docs/compare.md` 一句与 `CaseRunner` 的 `mapByColumnName` 分支不符。
   - 评审记录（PR #3）：M1 接受 M3 对 M1 目录的 4 处改动（`CaseRunner` 一处 catch、`SuiteAndRunApiTest` 异步适配、`pom.xml` 加 `hive-jdbc:3.1.3:standalone`、测试 `application.properties` 默认关闭 listener）；记录不阻塞小发现——`ObservationService.importSummaryCsv` 传不存在的 `runId` 触发外键异常（500）、`docker/hive/load_sample.ps1` 与 compose `datatrust-spark` 未实测（M3 已如实标注）、取消时正在执行的阻塞查询无法保证立刻停止（已写入 `docs/orchestration.md` §4.4）。合并后由 M1 顺手修正 `m3.md` commit 回填、`docs/README.md` 索引、`orchestration.md` 测试数。
   - 合并冲突处理：`GoldenCase.java`（同一 null 参数修复，合并注释）、`SuiteAndRunApiTest.java`（M4 动态状态计算 + M2 postgres 11 断言 + `distinct()`），合并后测试通过；PR #3 合并演练无冲突。
 - **证据路径**：`docs/testing.md`、`docs/evidence/m2-stage6/`、`backend/src/test/java/`、`.github/workflows/ci.yml`、`docs/compare.md`、`docs/orchestration.md`、`docs/engine-postgres.md`、`docs/engine-hive.md`、`docs/engine-neo4j.md`。
-- **Git commit**：`0bbd99e`（基准 + 交叉验证 + 证据归档）、`1271a8d`（抽样数据 IT）、`22cc724`（包状态测试）、`65fcf72`（差异端到端测试）、`e44f638`、`bb83af6`（M2/M4 评审与合并）、`2a11fd6`、`d7c6bc4`、`87ed5d0`（M3 实现、合并 main、PR #3 合并）。
-- **待补**：M1 断言执行器与报告渲染的测试；最终演示彩排；GitHub Actions 最近一次运行结果已确认（PR #3 head `d7c6bc4` 4 项 success）。
+- **Git commit**：`0bbd99e`（基准 + 交叉验证 + 证据归档）、`1271a8d`（抽样数据 IT）、`22cc724`（包状态测试）、`65fcf72`（差异端到端测试）、`e44f638`、`bb83af6`（M2/M4 评审与合并）、`2a11fd6`、`d7c6bc4`、`87ed5d0`（M3 实现、合并 main、PR #3 合并）、`f50a708`（A1 断言执行器测试 + `SuiteAndRunApiTest` 异步等待）、`7555bd3`（A3 覆盖页与 `LineageServiceTest` coverage/mermaid 断言）。
+- **待补**：报告渲染（A2）的测试；最终演示彩排；GitHub Actions 最近一次运行结果已确认（PR #3 head `d7c6bc4` 4 项 success）。
 
 ---
 
@@ -116,10 +118,13 @@
   - 本机环境验证：前端（5174）、后端（8080）、PostgreSQL / Neo4j / ActiveMQ 容器启动，`/actuator/health` 为 `UP`，`/api-docs` 与 Swagger UI 返回 200。
   - `main` 文档与代码状态核对：README「当前状态」刷新；合并 M2、M4 并推送 `origin/main`。
   - M3 合入：审阅并合并 PR #3（`87ed5d0`），合并后全量测试 207 项全绿，`docs/ai4se/m3.md` 回填 commit hash 并追加审阅/合并记录，`docs/README.md`、`docs/orchestration.md`、`README.md` 同步。
+  - A1 断言执行器（`f50a708`）与 A3 覆盖页接入（`7555bd3`）：全量测试 220 项全绿；修复 hive-jdbc 导致的启动失败（`b440752`）；真实运行验证 24 条断言全部 PASS、覆盖页与 Mermaid 导出在浏览器实测通过。
 - **待办清单**：
   - [x] M3 合入（JMS 编排 + Hive 10 条查询 + 10 个 recorded fixture），全量测试 207 项通过
   - [ ] 跑一次真实端到端运行（PG + Neo4j 抽样图；Hive 走 live 还是 fixture 待定）
-  - [ ] M1 剩余实现：24 条断言的通用执行器；报告渲染（JSON + Markdown）；`GateService` 读 `gate.yaml`（或明确列为范围外）
+  - [x] M1 剩余实现之一：24 条断言的通用执行器（`f50a708`，`movie_dw_sample` 上 24 条 PASS）
+  - [x] 覆盖与影响页接入真实 `/api/lineage/*`（`7555bd3`）
+  - [ ] M1 剩余实现：报告渲染（JSON + Markdown，A2，先给用户看样例）；`GateService` 读 `gate.yaml`（已拍板延后）
   - [ ] 修正 Neo4j 现场数据源：`datatrust-neo4j` 当前是全量 `movie_dw` 图（Product 253,059），golden 是抽样（Product 10,228），需指向抽样图
   - [ ] 英文报告 PDF（7 部分按顺序）：成员信息、功能清单、用户手册 + 截图 + 部署配置、架构、亮点、AI4SE 记录、其他技术细节
   - [ ] 英文 slides PDF（首页含项目名 + 成员全名 + 学号；20 分钟覆盖 a–g）

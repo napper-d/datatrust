@@ -123,7 +123,7 @@ datatrust/
 
 ## 当前状态
 
-> 更新：2026-12-21（M2、M3、M4 均已合入 `main`）
+> 更新：2026-12-21（M2、M3、M4 均已合入 `main`；A1 断言执行器、A3 覆盖页接入真实接口、启动修复已完成）
 
 - [x] 目录骨架、Maven、Spring Boot、Flyway（V1–V5，14 张表）
 - [x] `QueryExecutor` SPI + 三个深度块端口（`ComparisonEngine` / `RunOrchestrator` / `LineageService`）

@@ -1,6 +1,6 @@
 # 共享说明 · 仓库现状与接入点
 
-> Owner：M1 ｜ 最后更新：2026-12-21 ｜ 对应 `main` @ `87ed5d0`
+> Owner：M1 ｜ 最后更新：2026-12-21 ｜ 对应 `main` @ `7555bd3`（A1 断言执行器 + A3 覆盖页接入之后）
 > 这篇只回答一件事：**现在仓库里什么已经能用、怎么接、什么还是空的**。
 > 任务分配看 [tasks/](tasks/)，接口定义看 [contracts.md](contracts.md)，跑起来看 [runbook.md](runbook.md)。
 
@@ -9,7 +9,8 @@
 套件导入、异步运行（JMS 编排）、三引擎执行器（PostgreSQL / Hive / Neo4j）、比较层、血缘分析、问题台账、Gate 判定、前端 6 页已经打通并接真实 API。
 契约包（`packs/<id>/`）有就绪检查接口和界面：左侧数据集按钮会告诉你文件该放哪、现在差什么。
 M2（比较引擎 + PostgreSQL + 24 条规则）、M3（JMS 编排 + Hive 执行器 + fixture 回放 + observation）、M4（Neo4j + 血缘）均已合入 `main`（PR #2 / PR #3 / `bb83af6`）。
-仍为空的是：24 条断言的通用执行器（`assertion/` 只有实体与仓储）与报告渲染（`report/` 只有实体与 README）；`GateService` 仍用默认策略、未读 `gate.yaml`（已拍板延后）。
+24 条断言的通用执行器已接入运行收尾（A1，`f50a708`：`scope: sample`，`movie_dw_sample` 上 24 条全部 PASS）；覆盖页已接真实 `/api/lineage/*`（A3，`7555bd3`）。
+仍为空的是：报告渲染（`report/` 只有实体与 README）；`GateService` 仍用默认策略、未读 `gate.yaml`（均已拍板延后）。
 Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `fixture` 可离线回放 recorded fixture，但按 Gate 策略 RECORDED 证据最多 `WARN`。
 
 ## 2. 已经能用的 API
@@ -18,7 +19,7 @@ Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `f
 |---|---|---|
 | POST | `/api/suites/import?packId=movie-dw` | 解析 `packs/movie-dw/suite.yaml`，幂等导入；当前 17 用例 / 33 实现 |
 | GET | `/api/suites` | 套件列表 |
-| GET | `/api/suites/{id}/cases` | 契约目录（engines / owners / golden / 实现数） |
+| GET | `/api/suites/{id}/cases` | 契约目录（engines / owners / golden / params / tables / 实现数） |
 | GET | `/api/engines` | 已注册引擎（启动时从 `packs/*/engines/*.yaml` 自动导入） |
 | GET | `/api/packs` | `packs/` 下每个契约包的就绪检查（用例数、golden、查询文件、rules、engines、是否已导入） |
 | POST | `/api/runs` | 创建运行，返回 202；缺省用最近导入的套件 |
@@ -26,7 +27,7 @@ Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `f
 | GET | `/api/runs/{id}` | 摘要 + 进度 + 各状态计数 |
 | GET | `/api/runs/{id}/results` | 逐条结果 |
 | GET | `/api/runs/{id}/diff` | 按用例聚合的跨引擎差异视图（golden 与各引擎并排）；无差异时为空数组 |
-| GET | `/api/runs/{id}/assertions` | 可靠性断言结果 |
+| GET | `/api/runs/{id}/assertions` | 可靠性断言结果（运行收尾按 `rules.yaml` 写入 24 条，`scope: sample`） |
 | POST | `/api/runs/{id}/cancel` | 取消运行 |
 | GET | `/api/issues` | 问题列表，可按 status / caseId / engine 过滤 |
 | POST | `/api/issues` | 人工登记问题（201）；不写 `dedup_key`，不会被自动关闭 |
@@ -37,7 +38,9 @@ Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `f
 | GET | `/api/gates/{runId}` | 最近一次 Gate 结论；没有时 404 |
 | POST | `/api/observations/import` | 导入 bench `summary.csv`（`text/csv` 或 `text/plain`），每条写一条 `observation` |
 | GET | `/api/compare` | 按 `runId` / `engine` / `caseId` 过滤已导入的性能观测 |
-| GET | `/api/lineage/{nodeId}/impact` | 下游影响分析（`maxDepth` 默认 6，如 `contract:B05`、`finding:9`）；覆盖矩阵与 Mermaid 导出目前仅 Java 接口（`LineageService`） |
+| GET | `/api/lineage/{nodeId}/impact` | 下游影响分析（`maxDepth` 默认 6，如 `contract:B05`、`finding:9`；非数字或负数 400） |
+| GET | `/api/lineage/coverage/{suiteId}` | 契约 × 引擎覆盖矩阵（区分未声明 / 未执行 / 已跳过 / 最近结果状态） |
+| GET | `/api/lineage/mermaid/{suiteId}` | 套件血缘的 Mermaid `flowchart LR` 文本（`text/plain`） |
 
 错误体统一为 `{code, message, details, traceId}`，映射见 `docs/contracts.md` §7。
 
@@ -109,7 +112,7 @@ CaseOutcome outcome = caseRunner.run(run, suite, queryCase, "postgres");
 acceptanceService.onRunFinished(runId);
 ```
 
-顺序固定为「先同步问题台账，再判 Gate」，这样 Gate 能看到本次失败刚建的 `OPEN` 问题。
+顺序固定为「跑断言（`AssertionService`）→ 同步问题台账 → 判 Gate」，这样 Gate 能看到本次失败刚建的 `OPEN` 问题。
 `POST /api/gates/evaluate` 走的是同一个入口。
 
 ### 3.4 血缘（`lineage/LineageService`）
@@ -122,13 +125,15 @@ String toMermaid(long suiteId);
 
 `nodeKey` 形如 `contract:B05`、`table:product`；影响分析只向下游走，默认深度 6。
 M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据构建临时图，不要求 Neo4j 在线），
-见 [`lineage.md`](lineage.md)；前端覆盖页目前仍由「套件 + 运行 + 问题」推导，尚未接入 `/api/lineage/*`。
+见 [`lineage.md`](lineage.md)；前端覆盖页已接入 `/api/lineage/coverage` 与 `/api/lineage/.../impact`（A3，`7555bd3`），不再按 `caseId` 汇总问题推导证据链。
 
 ### 3.5 断言（M2 的 24 项规则）
 
-`assertion_result` 表、`GET /api/runs/{id}/assertions`、证据页都已就绪，只差写入方。
-断言层与问题台账、Gate 的联动尚未实现；`AssertionResult` 目前没有 `layer` 字段，
-前端把断言一律当 `RELIABILITY` 显示。
+`assertion/RulePackLoader → AssertionExecutor → AssertionService` 已实现（A1，`f50a708`）：
+运行收尾时按 `packs/<id>/rules.yaml` 对规范库 `movie_dw_sample` 执行 24 条规则，
+按 `(run_id, rule_id)` 覆盖写入 `assertion_result`，`evidence` 带 `scope: "sample"` 与规则来源；
+`GET /api/runs/{id}/assertions` 返回结果，证据页标注「smoke · 抽样库」。
+断言层目前只做记录、不自动建单；`AssertionResult` 没有 `layer` 字段，前端把断言一律当 `RELIABILITY` 显示。
 
 ## 4. 数据库现状
 
@@ -148,8 +153,8 @@ M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据�
 
 | 命令 | 结果 |
 |---|---|
-| `mvn -B -f backend/pom.xml test` | 207 tests, 0 failures, 0 errors, 0 skipped（`main@87ed5d0`，Docker + Testcontainers + 内嵌 ActiveMQ，2026-12-21） |
-| `cd frontend && npm run build` | 43 modules，built |
+| `mvn -B -f backend/pom.xml test` | 220 tests, 0 failures, 0 errors, 0 skipped（`main@7555bd3`，Docker + Testcontainers + 内嵌 ActiveMQ，2026-12-21；不设 `POSTGRES_PASSWORD`/`DATATRUST_DB_PASSWORD`，避免 `SuiteAndRunApiTest` 真实运行拖慢） |
+| `cd frontend && npm run build` | 44 modules，built |
 | `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12）/ 19 golden / 10 recorded fixtures / 0 dev |
 
 浏览器冒烟（临时种子数据，验证后已从库里删除）：运行列表与抽屉、差异页、证据页、
@@ -157,9 +162,13 @@ M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据�
 并写 `issue_event`；`POST /api/gates/evaluate` 返回 `BLOCK`，自动建单，理由包含
 「B02 on postgres 结果与 golden 不一致」「还有 30 项实现没有执行结果」。
 
-**未验证**：真实三引擎端到端运行（PG 抽样库已反验 golden；Neo4j 现场容器仍是全量图、与抽样 golden 不匹配；
+**未验证**：真实三引擎端到端全绿运行（PG 抽样库已反验 golden；Neo4j 现场容器仍是全量图、与抽样 golden 不匹配；
 Hive live 仅用本机 PySpark HiveServer2 验了 B01 + 元数据，Docker `datatrust-spark` + `load_sample.ps1` 未实测）、
-24 项断言、报告 / 证据包导出。比较层、JMS 编排、fixture 回放、血缘分析已有测试覆盖（见 `docs/testing.md` 与 `docs/ai4se/`）。
+报告 / 证据包导出（未实现）。
+已用真实运行验证：本机元数据库跑了一次运行（17 用例 / 33 实现），收尾写入 24 条断言全部 PASS（`movie_dw_sample`），
+PG 11 条查询 11 PASS，Neo4j 全量图对抽样 golden 记 FAIL，Hive 未启动记 ERROR，Gate 为 `BLOCK`；
+`AssertionSampleIT` 单独跑通 24 条规则；覆盖页的矩阵、节点详情、表影响链与 Mermaid 导出在浏览器中实测通过。
+比较层、JMS 编排、fixture 回放、血缘分析已有测试覆盖（见 `docs/testing.md` 与 `docs/ai4se/`）。
 
 `GET /api/runs/{id}/diff` 的组装有端到端测试（`SuiteAndRunApiTest.diffViewPutsGoldenAndEngineRowsSideBySide`）：
 用真实 `golden/B01.json` 造两条结果，改一行的 `entity_count`，断言差异页只报这一行 `MISMATCH`、
