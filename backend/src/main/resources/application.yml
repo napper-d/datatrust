@@ -53,6 +53,12 @@ spring:
 server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
+  servlet:
+    jsp:
+      # hive-jdbc standalone 包里自带了 Tomcat 8 的 org.apache.jasper.servlet.JspServlet（javax.servlet），
+      # Spring Boot 默认检测到该类存在就会注册 JSP Servlet，但嵌入式 Tomcat 10 只认 jakarta.servlet，启动即失败。
+      # 本项目是纯 REST 服务，没有 JSP，直接关闭注册。
+      registered: false
 
 management:
   endpoints:
