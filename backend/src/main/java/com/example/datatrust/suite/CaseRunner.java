@@ -3,6 +3,7 @@ package com.example.datatrust.suite;
 import com.example.datatrust.compare.ComparisonEngine;
 import com.example.datatrust.compare.ComparisonInput;
 import com.example.datatrust.compare.ComparisonOutcome;
+import com.example.datatrust.executor.fixture.FixtureMissingException;
 import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.EvidenceSource;
 import com.example.datatrust.executor.spi.QueryExecutionException;
@@ -97,6 +98,8 @@ public class CaseRunner {
         QueryResult result;
         try {
             result = executor.execute(plan.request());
+        } catch (FixtureMissingException ex) {
+            return skipped(run, queryCase, normalizedEngine, ex.getMessage());
         } catch (QueryExecutionException ex) {
             return error(run, queryCase, normalizedEngine, ex.getMessage());
         } catch (RuntimeException ex) {
@@ -148,6 +151,19 @@ public class CaseRunner {
                 saved.getRowCount(),
                 saved.getElapsedMs(),
                 EvidenceSource.LIVE,
+                message);
+    }
+
+    /** 缺 recorded fixture：不是失败，也不能冒充有证据。 */
+    private CaseOutcome skipped(TestRun run, QueryCase queryCase, String engine, String message) {
+        TestResult saved = recorder.recordSkipped(run.getId(), queryCase.getId(), engine, message);
+        return new CaseOutcome(
+                queryCase.getQueryId(),
+                engine,
+                saved.getStatus(),
+                saved.getRowCount(),
+                saved.getElapsedMs(),
+                saved.getEvidenceSource(),
                 message);
     }
 }

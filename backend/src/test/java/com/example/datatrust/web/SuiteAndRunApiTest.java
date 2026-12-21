@@ -13,6 +13,8 @@ import com.example.datatrust.suite.QueryCase;
 import com.example.datatrust.suite.QueryCaseRepository;
 import com.example.datatrust.suite.TestResult;
 import com.example.datatrust.suite.TestResultRepository;
+import com.example.datatrust.suite.TestRun;
+import com.example.datatrust.suite.TestRunRepository;
 import com.example.datatrust.suite.TestSuiteRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -36,10 +38,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 /**
  * 组装层端到端：导入套件 → 触发运行 → 查询状态。
  *
- * <p>当前没有 {@code RunOrchestrator} 实现，兜底编排器会把运行标记为 {@code FAILED}。
- * 这个测试同时锁定了该行为，M3 接入真实编排后应改为断言 {@code SUCCESS}。
+ * <p>M3 已接入真实 JMS 编排：创建运行后异步执行，本测试等待运行到终态并断言
+ * {@code SUCCESS}。需要“没有编排器参与”的场景改为直接通过 Repository 造运行。
  */
-@SpringBootTest
+// 测试默认关闭 @JmsListener（见 src/test/resources/application.properties）；这个类要真实跑编排，所以显式打开。
+@SpringBootTest(properties = "spring.jms.listener.auto-startup=true")
 @AutoConfigureMockMvc
 @Testcontainers(disabledWithoutDocker = true)
 class SuiteAndRunApiTest {
@@ -72,6 +75,9 @@ class SuiteAndRunApiTest {
     @Autowired
     TestResultRepository results;
 
+    @Autowired
+    TestRunRepository runs;
+
     @Test
     void importsPackThenCreatesAndReadsARun() throws Exception {
         mvc.perform(post("/api/suites/import"))
@@ -89,7 +95,6 @@ class SuiteAndRunApiTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.status").value("FAILED"))
                 .andExpect(jsonPath("$.totalCases").value(17))
                 .andReturn();
 
@@ -97,19 +102,21 @@ class SuiteAndRunApiTest {
         long runId = body.path("id").asLong();
         assertThat(runId).isPositive();
 
-        mvc.perform(get("/api/runs/" + runId))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.run.status").value("FAILED"))
-                .andExpect(jsonPath("$.progress.state").value("FAILED"))
-                .andExpect(jsonPath("$.counts.PASS").value(0));
+        JsonNode detail = awaitTerminal(runId);
+        assertThat(detail.path("run").path("status").asText()).isEqualTo("SUCCESS");
+        assertThat(detail.path("run").path("totalCases").asInt()).isEqualTo(17);
+        assertThat(detail.path("run").path("completedCases").asInt()).isEqualTo(17);
+        assertThat(detail.path("progress").path("state").asText()).isEqualTo("SUCCESS");
+        assertThat(detail.path("progress").path("completed").asInt()).isEqualTo(17);
 
         mvc.perform(get("/api/runs/" + runId + "/results"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$").isEmpty());
+                // 17 个用例共 33 个实现项，CaseRunner 每项都落一条（当前分支可能是 ERROR，后续引擎交付后可变）
+                .andExpect(jsonPath("$.length()").value(33));
 
         mvc.perform(get("/api/runs/" + runId + "/diff"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$").isEmpty());
+                .andExpect(jsonPath("$").isArray());
 
         mvc.perform(get("/api/runs/" + runId + "/assertions"))
                 .andExpect(status().isOk())
@@ -197,10 +204,12 @@ class SuiteAndRunApiTest {
                 .andExpect(jsonPath("$[0].cases").value(17))
                 .andExpect(jsonPath("$[0].implementations").value(33))
                 .andExpect(jsonPath("$[0].checks[?(@.label == 'golden')].status", hasItem("OK")))
-                // 查询正文还没写，界面必须直接说清楚，而不是等运行时报 33 个 ERROR。
-                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem("MISSING")))
+                // M3 已交付 10/10 Hive SQL；postgres 0/11、neo4j 0/12 仍缺：状态必须是 PARTIAL 而不是 OK/MISSING。
+                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem("PARTIAL")))
+                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].detail",
+                        hasItem(org.hamcrest.Matchers.containsString("hive 10/10"))))
                 .andExpect(jsonPath("$[0].missing").isNotEmpty())
-                .andExpect(jsonPath("$[0].missingTotal").value(33));
+                .andExpect(jsonPath("$[0].missingTotal").value(23));
     }
 
     @Test
@@ -220,13 +229,10 @@ class SuiteAndRunApiTest {
     @Test
     void gateBlocksARunThatProducedNoResults() throws Exception {
         mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
+        long suiteId = suites.findTopByOrderByCreatedAtDesc().orElseThrow().getId();
 
-        MvcResult created = mvc.perform(post("/api/runs")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{}"))
-                .andExpect(status().isAccepted())
-                .andReturn();
-        long runId = json.readTree(created.getResponse().getContentAsString()).path("id").asLong();
+        // 直接造一个没有任何结果的运行：不经过编排器，避免 M3 的真实 JMS 编排异步写结果造成竞态。
+        long runId = saveRunWithoutOrchestrator(suiteId);
 
         mvc.perform(post("/api/gates/evaluate")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -252,12 +258,8 @@ class SuiteAndRunApiTest {
         EngineProfile postgres = engines.findByName("postgres").orElseThrow();
         EngineProfile hive = engines.findByName("hive").orElseThrow();
 
-        MvcResult created = mvc.perform(post("/api/runs")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"suiteId\":" + suiteId + "}"))
-                .andExpect(status().isAccepted())
-                .andReturn();
-        long runId = json.readTree(created.getResponse().getContentAsString()).path("id").asLong();
+        // 不经过编排器：本测试自己写 B01 的三条结果，避免异步编排同时 upsert 同一批行。
+        long runId = saveRunWithoutOrchestrator(suiteId);
 
         JsonNode golden = json.readTree(Path.of("../packs/movie-dw/golden/B01.json").toFile());
         List<List<Object>> rows = json.convertValue(golden.path("rows"), new TypeReference<>() { });
@@ -303,13 +305,10 @@ class SuiteAndRunApiTest {
     @Test
     void latestGateIs404BeforeAnyEvaluation() throws Exception {
         mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
+        long suiteId = suites.findTopByOrderByCreatedAtDesc().orElseThrow().getId();
 
-        MvcResult created = mvc.perform(post("/api/runs")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{}"))
-                .andExpect(status().isAccepted())
-                .andReturn();
-        long runId = json.readTree(created.getResponse().getContentAsString()).path("id").asLong();
+        // 不经过编排器：真实编排成功收尾会自动判 Gate，这里要验证的是“还没判过”的 404。
+        long runId = saveRunWithoutOrchestrator(suiteId);
 
         mvc.perform(get("/api/gates/" + runId))
                 .andExpect(status().isNotFound())
@@ -388,5 +387,36 @@ class SuiteAndRunApiTest {
                         .content("{\"title\":\"x\",\"runId\":999999}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    /** 轮询 GET /api/runs/{id}，直到异步运行进入终态（最多 30 秒）。 */
+    private JsonNode awaitTerminal(long runId) throws Exception {
+        long deadline = System.currentTimeMillis() + 30_000L;
+        JsonNode detail = null;
+        while (System.currentTimeMillis() < deadline) {
+            MvcResult response = mvc.perform(get("/api/runs/" + runId))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            detail = json.readTree(response.getResponse().getContentAsString());
+            String state = detail.path("run").path("status").asText();
+            if (state.equals("SUCCESS") || state.equals("FAILED") || state.equals("CANCELLED")) {
+                return detail;
+            }
+            Thread.sleep(50L);
+        }
+        throw new AssertionError("运行 " + runId + " 在 30 秒内没有到终态，最后状态：" + detail);
+    }
+
+    /** 直接落一条 PENDING 运行，不调用 RunOrchestrator：给只关心读侧/Gate 的测试用。 */
+    private long saveRunWithoutOrchestrator(long suiteId) {
+        TestRun run = new TestRun();
+        run.setSuiteId(suiteId);
+        run.setStatus("PENDING");
+        run.setTriggeredBy("MANUAL");
+        run.setContractVersion("20261202");
+        run.setTotalCases(17);
+        run.setCompletedCases(0);
+        run.setSummary("{}");
+        return runs.save(run).getId();
     }
 }

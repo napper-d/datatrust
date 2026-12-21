@@ -2,6 +2,11 @@
 
 > Owner：**M3**
 
+> 状态（2026-12-17）：已实现 `FixtureQueryExecutor` + `FixtureMissingException`：
+> 只读 `packs/movie-dw/fixtures/recorded/{caseId}-hive.json`，校验 `source=recorded`、录制元数据与
+> `queryHash=sha256(CRLF→LF 的 SQL)`，回放证据来源为 `RECORDED`。缺文件由 `CaseRunner` 记 `SKIPPED`；
+> 损坏/来源不符/queryHash 过期记 `ERROR`。仓库含 10 个真实 Spark 3.5.10 录制的 hive fixture。
+
 ## 职责
 
 - 读取已记录的查询结果（来自 bench 或上一次运行），按 `caseId × engine` 回放。

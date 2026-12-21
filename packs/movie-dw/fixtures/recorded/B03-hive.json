@@ -1,0 +1,66 @@
+{
+  "caseId": "B03",
+  "engine": "hive",
+  "recordedAt": "2026-12-17T07:48:44Z",
+  "engineVersion": "Spark 3.5.10",
+  "queryHash": "sha256:62eece6fb9048aeff56f42982562277cc190d39ffc82f8ce70b96cb06eb6d1e1",
+  "recordedBy": "M3",
+  "columns": [
+    "period",
+    "review_count"
+  ],
+  "rows": [
+    [
+      "2010-01",
+      449
+    ],
+    [
+      "2010-02",
+      443
+    ],
+    [
+      "2010-03",
+      422
+    ],
+    [
+      "2010-04",
+      396
+    ],
+    [
+      "2010-05",
+      405
+    ],
+    [
+      "2010-06",
+      389
+    ],
+    [
+      "2010-07",
+      429
+    ],
+    [
+      "2010-08",
+      397
+    ],
+    [
+      "2010-09",
+      470
+    ],
+    [
+      "2010-10",
+      451
+    ],
+    [
+      "2010-11",
+      474
+    ],
+    [
+      "2010-12",
+      444
+    ]
+  ],
+  "elapsedMs": 1370,
+  "truncated": false,
+  "source": "recorded",
+  "recordedVia": "pyspark local + Hive catalog on ETL sample_dw (20261202-sample)"
+}
