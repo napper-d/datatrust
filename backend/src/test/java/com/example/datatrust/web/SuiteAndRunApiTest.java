@@ -1,6 +1,7 @@
 package com.example.datatrust.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -11,6 +12,7 @@ import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
 import com.example.datatrust.suite.QueryCase;
 import com.example.datatrust.suite.QueryCaseRepository;
+import com.example.datatrust.suite.SuiteYamlParser;
 import com.example.datatrust.suite.TestResult;
 import com.example.datatrust.suite.TestResultRepository;
 import com.example.datatrust.suite.TestRun;
@@ -19,6 +21,7 @@ import com.example.datatrust.suite.TestSuiteRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -197,6 +200,17 @@ class SuiteAndRunApiTest {
 
     @Test
     void packStatusReportsWhichFilesAreStillMissing() throws Exception {
+        // 各引擎分批交付，按本次检出的契约文件核对接口，不固定缺失数；
+        // 同时核对已交付的 postgres 查询文件确实存在。
+        Path pack = Path.of("../packs/movie-dw");
+        var suite = new SuiteYamlParser().parse(pack.resolve("suite.yaml"));
+        var queries = suite.cases().stream().flatMap(query -> query.implementations().stream()).toList();
+        assertThat(queries).filteredOn(impl -> impl.engine().equals("postgres")).hasSize(11)
+                .allMatch(impl -> Files.isRegularFile(pack.resolve(impl.file())));
+        var missing = queries.stream().map(impl -> impl.file())
+                .filter(file -> !Files.isRegularFile(pack.resolve(file))).toList();
+        String expected = missing.isEmpty() ? "OK"
+                : missing.size() == suite.implementationCount() ? "MISSING" : "PARTIAL";
         mvc.perform(get("/api/packs"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
@@ -204,12 +218,9 @@ class SuiteAndRunApiTest {
                 .andExpect(jsonPath("$[0].cases").value(17))
                 .andExpect(jsonPath("$[0].implementations").value(33))
                 .andExpect(jsonPath("$[0].checks[?(@.label == 'golden')].status", hasItem("OK")))
-                // M3 已交付 10/10 Hive SQL；postgres 0/11、neo4j 0/12 仍缺：状态必须是 PARTIAL 而不是 OK/MISSING。
-                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem("PARTIAL")))
-                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].detail",
-                        hasItem(org.hamcrest.Matchers.containsString("hive 10/10"))))
-                .andExpect(jsonPath("$[0].missing").isNotEmpty())
-                .andExpect(jsonPath("$[0].missingTotal").value(23));
+                .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem(expected)))
+                .andExpect(jsonPath("$[0].missing", equalTo(missing.stream().distinct().limit(12).toList())))
+                .andExpect(jsonPath("$[0].missingTotal").value(missing.size()));
     }
 
     @Test

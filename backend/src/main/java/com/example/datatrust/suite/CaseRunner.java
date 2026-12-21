@@ -3,6 +3,7 @@ package com.example.datatrust.suite;
 import com.example.datatrust.compare.ComparisonEngine;
 import com.example.datatrust.compare.ComparisonInput;
 import com.example.datatrust.compare.ComparisonOutcome;
+import com.example.datatrust.compare.KeyedComparisonEngine;
 import com.example.datatrust.executor.fixture.FixtureMissingException;
 import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.EvidenceSource;
@@ -110,6 +111,9 @@ public class CaseRunner {
 
         List<List<Object>> actual;
         try {
+            if (!plan.options().mapByColumnName() && !plan.golden().columns().equals(result.columns())) {
+                throw new ColumnMismatchException(plan.golden().columns(), result.columns());
+            }
             actual = ResultAlignment.align(plan.golden().columns(), result);
         } catch (ColumnMismatchException ex) {
             return error(run, queryCase, normalizedEngine, ex.getMessage());
@@ -123,8 +127,11 @@ public class CaseRunner {
 
         ComparisonOutcome outcome;
         try {
-            outcome = comparator.compare(new ComparisonInput(
-                    plan.caseId(), plan.golden().columns(), plan.golden().rows(), actual, plan.options()));
+            ComparisonInput input = new ComparisonInput(
+                    plan.caseId(), plan.golden().columns(), plan.golden().rows(), actual, plan.options());
+            outcome = comparator instanceof KeyedComparisonEngine keyed
+                    ? keyed.compare(input, planner.keyColumns(queryCase))
+                    : comparator.compare(input);
         } catch (RuntimeException ex) {
             log.warn("{} on {} 比较失败", plan.caseId(), normalizedEngine, ex);
             return error(run, queryCase, normalizedEngine,

@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
 import com.example.datatrust.compare.ComparisonEngine;
+import com.example.datatrust.compare.ComparisonEngineImpl;
 import com.example.datatrust.compare.ComparisonOutcome;
 import com.example.datatrust.compare.Diff;
 import com.example.datatrust.compare.FieldDiff;
@@ -140,6 +141,36 @@ class CaseRunnerTest {
         ArgumentCaptor<TestResult> captor = ArgumentCaptor.forClass(TestResult.class);
         verify(results).save(captor.capture());
         return captor.getValue();
+    }
+
+    @Test
+    void realComparatorUsesContractKeysAfterColumnAlignment() throws IOException {
+        queryCase.setDefinition(queryCase.getDefinition().replace("\"params\":{}", "\"key\":[\"year\"]"));
+        Files.writeString(root.resolve("movie-dw/golden/B01.json"), """
+                {"caseId":"B01","goldenVersion":"20261202-sample",
+                 "columns":["year","entity_count"],"rows":[[2000,120],[2001,150],[2002,71]]}
+                """);
+        var result = new QueryResult(List.of("entity_count", "year"),
+                List.of(List.of(148, 2001), List.of(120, 2000)), 2L, false);
+        var outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", result)),
+                new ComparisonEngineImpl()).run(1L, "B01", "postgres");
+        assertThat(outcome.status()).isEqualTo("FAIL");
+        var saved = captured();
+        assertThat(saved.getActual()).isEqualTo("[[2001,148],[2000,120]]");
+        var diff = json.readTree(saved.getDiff());
+        assertThat(diff.at("/mismatched/0/column").asText()).isEqualTo("entity_count");
+        assertThat(diff.at("/mismatched/0/expected").asInt()).isEqualTo(150);
+        assertThat(diff.at("/mismatched/0/actual").asInt()).isEqualTo(148);
+        assertThat(diff.at("/missing/1/row/0").asInt()).isEqualTo(2002);
+    }
+
+    @Test
+    void rejectsReorderedColumnsInStrictMode() {
+        suite.setDefinition("{\"source\":\"packs/movie-dw\",\"defaults\":{\"mapByColumnName\":false}}");
+        var result = new QueryResult(List.of("entity_count", "year"), List.of(List.of(1, 1900)), 1L, false);
+        var outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", result)),
+                new ComparisonEngineImpl()).run(1L, "B01", "postgres");
+        assertThat(outcome.status()).isEqualTo("ERROR");
     }
 
     @Test

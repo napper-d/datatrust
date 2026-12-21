@@ -80,10 +80,13 @@ public class CasePlanner {
                 limits.timeoutMs(),
                 limits.maxRows());
 
-        CompareOptions options = new CompareOptions(
-                tolerance(suite), true, true, NullPolicy.NULL_EQUALS_NULL);
+        CompareOptions options = comparisonOptions(suite);
         return new CasePlan(queryCase.getId(), queryCase.getQueryId(), normalizedEngine, engineType,
                 request, golden, options);
+    }
+
+    List<String> keyColumns(QueryCase queryCase) {
+        return toList(readJson(queryCase.getDefinition(), "用例 " + queryCase.getQueryId()).path("key"));
     }
 
     /** 读取用例的 golden。差异视图复用，避免它自己再解析一遍路径。 */
@@ -214,10 +217,12 @@ public class CasePlanner {
                 maxRows > 0 ? maxRows : DEFAULT_MAX_ROWS);
     }
 
-    private double tolerance(TestSuite suite) {
+    private CompareOptions comparisonOptions(TestSuite suite) {
         JsonNode defaults = readJson(suite.getDefinition(), "套件 " + suite.getName()).path("defaults");
         double tolerance = defaults.path("tolerance").asDouble(1e-6);
-        return tolerance >= 0 ? tolerance : 1e-6;
+        return new CompareOptions(tolerance >= 0 ? tolerance : 1e-6,
+                defaults.path("ignoreRowOrder").asBoolean(true),
+                defaults.path("mapByColumnName").asBoolean(true), NullPolicy.NULL_EQUALS_NULL);
     }
 
     private static QueryLanguage language(JsonNode implementation, String engine) {
@@ -249,8 +254,8 @@ public class CasePlanner {
         if (node == null || !node.isObject()) {
             return Map.of();
         }
-        Map<String, Object> map = json.convertValue(node, new TypeReference<LinkedHashMap<String, Object>>() { });
-        return Map.copyOf(map);
+        // QueryRequest 负责只读复制；Map.copyOf 会拒绝合法的空筛选参数。
+        return json.convertValue(node, new TypeReference<LinkedHashMap<String, Object>>() { });
     }
 
     private List<String> toList(JsonNode node) {

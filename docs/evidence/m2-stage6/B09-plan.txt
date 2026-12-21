@@ -1,0 +1,67 @@
+PLAN golden/B09.json
+Sort  (cost=203981.17..203981.22 rows=20 width=98) (actual rows=20 loops=1)
+  Sort Key: (count(*)) DESC, a.id COLLATE "C", b.id COLLATE "C"
+  Sort Method: quicksort  Memory: 26kB
+  Buffers: shared hit=1516, temp read=48 written=117
+  CTE actors
+    ->  Subquery Scan on appearances  (cost=4928.69..6117.02 rows=43212 width=44) (actual rows=21930 loops=1)
+          Buffers: shared hit=792
+          ->  WindowAgg  (cost=4928.69..5684.90 rows=43212 width=62) (actual rows=21930 loops=1)
+                Run Condition: (count(*) OVER (?) >= 2)
+                Buffers: shared hit=792
+                ->  Sort  (cost=4928.69..5036.72 rows=43212 width=22) (actual rows=42894 loops=1)
+                      Sort Key: entity_person.person_id
+                      Sort Method: quicksort  Memory: 3376kB
+                      Buffers: shared hit=792
+                      ->  Seq Scan on entity_person  (cost=0.00..1601.55 rows=43212 width=22) (actual rows=42894 loops=1)
+                            Filter: ((sources = ANY ('{imdb,"imdb,page"}'::text[])) AND (role = 'actor'::text))
+                            Rows Removed by Filter: 11076
+                            Buffers: shared hit=792
+  ->  Hash Join  (cost=197022.79..197863.72 rows=20 width=98) (actual rows=20 loops=1)
+        Hash Cond: ((q.person_id)::text = b.id)
+        Buffers: shared hit=1516, temp read=48 written=117
+        ->  Seq Scan on person q  (cost=0.00..710.17 rows=34817 width=23) (actual rows=34817 loops=1)
+              Buffers: shared hit=362
+        ->  Hash  (cost=197022.54..197022.54 rows=20 width=85) (actual rows=20 loops=1)
+              Buckets: 1024  Batches: 1  Memory Usage: 10kB
+              Buffers: shared hit=1154, temp read=48 written=117
+              ->  Hash Join  (cost=196181.60..197022.54 rows=20 width=85) (actual rows=20 loops=1)
+                    Hash Cond: ((p.person_id)::text = a.id)
+                    Buffers: shared hit=1154, temp read=48 written=117
+                    ->  Seq Scan on person p  (cost=0.00..710.17 rows=34817 width=23) (actual rows=34817 loops=1)
+                          Buffers: shared hit=362
+                    ->  Hash  (cost=196181.35..196181.35 rows=20 width=72) (actual rows=20 loops=1)
+                          Buckets: 1024  Batches: 1  Memory Usage: 10kB
+                          Buffers: shared hit=792, temp read=48 written=117
+                          ->  Limit  (cost=196181.30..196181.35 rows=20 width=72) (actual rows=20 loops=1)
+                                Buffers: shared hit=792, temp read=48 written=117
+                                ->  Sort  (cost=196181.30..196214.63 rows=13333 width=72) (actual rows=20 loops=1)
+                                      Sort Key: (count(*)) DESC, a.id COLLATE "C", b.id COLLATE "C"
+                                      Sort Method: top-N heapsort  Memory: 27kB
+                                      Buffers: shared hit=792, temp read=48 written=117
+                                      ->  HashAggregate  (cost=195326.52..195826.52 rows=13333 width=72) (actual rows=2336 loops=1)
+                                            Group Key: a.id, b.id
+                                            Filter: (count(*) >= 2)
+                                            Batches: 5  Memory Usage: 8241kB  Disk Usage: 672kB
+                                            Rows Removed by Filter: 59794
+                                            Buffers: shared hit=792, temp read=48 written=117
+                                            ->  Merge Join  (cost=8382.76..171985.56 rows=3112128 width=64) (actual rows=65024 loops=1)
+                                                  Merge Cond: (a.entity_id = b.entity_id)
+                                                  Join Filter: (a.id < b.id)
+                                                  Rows Removed by Join Filter: 86954
+                                                  Buffers: shared hit=792
+                                                  ->  Sort  (cost=4191.38..4299.41 rows=43212 width=64) (actual rows=21930 loops=1)
+                                                        Sort Key: a.entity_id
+                                                        Sort Method: quicksort  Memory: 1796kB
+                                                        Buffers: shared hit=792
+                                                        ->  CTE Scan on actors a  (cost=0.00..864.24 rows=43212 width=64) (actual rows=21930 loops=1)
+                                                              Buffers: shared hit=792
+                                                  ->  Sort  (cost=4191.38..4299.41 rows=43212 width=64) (actual rows=151971 loops=1)
+                                                        Sort Key: b.entity_id
+                                                        Sort Method: quicksort  Memory: 1796kB
+                                                        ->  CTE Scan on actors b  (cost=0.00..864.24 rows=43212 width=64) (actual rows=21930 loops=1)
+Planning Time: 0.387 ms
+JIT:
+  Functions: 50
+  Options: Inlining false, Optimization false, Expressions true, Deforming true
+Execution Time: 142.188 ms
