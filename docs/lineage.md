@@ -14,7 +14,7 @@ Invoke-RestMethod 'http://localhost:8080/api/lineage/table:product/impact?maxDep
 
 - `coverage(suiteId)` 返回 17 行 × 3 列。33 格有实现声明，尚无结果时显示 PENDING。18 格无声明，显示 MISSING。声明与文件是否就绪分开判断，文件见 `GET /api/packs`。
 - `impact(nodeKey, maxDepth)` 只沿下游遍历。表、契约、实现取创建时间最近的套件，同一时间取较大 ID。指定执行、差异或发现时按实际结果 ID 定位历史证据。空库、未知节点返回空集合。根节点由 root 单独表示。
-- `toMermaid(suiteId)` 输出 flowchart LR 文本。矩阵和导出目前通过 Java 接口调用。
+- `toMermaid(suiteId)` 输出 flowchart LR 文本；HTTP 端点为 `GET /api/lineage/mermaid/{suiteId}`（`text/plain`），覆盖页“导出 Mermaid”按钮直接复制该文本。
 
 ## 证据如何关联
 
@@ -58,8 +58,9 @@ mmdc -i backend/target/lineage-test.mmd -o backend/target/lineage-test.svg
 
 集成测试使用独立 PostgreSQL 容器和真实套件，构造同批 B01、B05 结果，调用 AcceptanceService 建单和判定。B05 应返回 3 个实现、2 个自动发现、1 个 Gate，B01 的问题不能混入。该示例图只用于测试。
 
-覆盖页评审建议（M1）：
+覆盖页已接入（M1，A3）：
 
-- App.jsx 当前仅按 caseId 汇总问题，历史运行的发现可能进入当前图。接入时按 resultId 关联，并单列手工发现。
-- Lineage.jsx 当前在没有结果时回退为 SKIPPED。建议区分未执行、已跳过和未声明。
-- Gate 是运行级结论。BLOCK 也可能来自覆盖不完整，不能用当前契约的发现数量解释所有阻断。可用 BLOCKS 边和 Gate 理由标出具体原因。
+- 覆盖矩阵直接读 `GET /api/lineage/coverage/{suiteId}`：区分未声明（`covered=false`）、未执行（`PENDING`，有实现但尚无结果）、已跳过（`SKIPPED`）与最近结果状态；`App.jsx` 不再按 `caseId` 汇总问题来推导证据链。
+- 证据链按选中契约调用 `GET /api/lineage/{nodeKey}/impact`，节点与边由后端按 `resultId` 组装；发现分为“自动登记（按 result_id 关联）”与“人工登记（无 result_id）”两组展示；选中节点后再次调用 `impact` 展示其下游影响。
+- Gate 是运行级结论：侧栏按 `BLOCKS` 边列出阻断来源，并说明 `BLOCK` 也可能来自覆盖不完整或其他契约，不再用当前契约的发现数量解释所有阻断。
+- “导出 Mermaid”复制 `GET /api/lineage/mermaid/{suiteId}` 的真实文本。

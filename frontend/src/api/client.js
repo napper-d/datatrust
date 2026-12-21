@@ -110,6 +110,22 @@ export function patchIssue(issueId, body) {
   return request(`/api/issues/${issueId}`, { method: 'PATCH', body: JSON.stringify(body) });
 }
 
+// ---- 血缘 / 覆盖 ----
+export function getLineageCoverage(suiteId) {
+  return request(`/api/lineage/coverage/${suiteId}`);
+}
+
+export function getLineageImpact(nodeKey, maxDepth = 6) {
+  return request(`/api/lineage/${encodeURIComponent(nodeKey)}/impact?maxDepth=${maxDepth}`);
+}
+
+export function getLineageMermaid(suiteId) {
+  // 端点返回 text/plain；不能带默认的 Accept: application/json，否则 Spring 报 406/500。
+  return request(`/api/lineage/mermaid/${suiteId}`, {
+    headers: { Accept: 'text/plain' }
+  });
+}
+
 // ---- Gate ----
 export function getGate(runId) {
   return request(`/api/gates/${runId}`);

@@ -208,7 +208,7 @@ gate:
 | GET | `/api/packs` | `packs/` 下所有契约包的就绪检查：用例数、golden、查询文件、rules、engines、是否已导入 |
 | GET | `/api/packs/{id}` | 单个契约包的就绪检查 |
 | GET | `/api/suites` | 套件列表 |
-| GET | `/api/suites/{id}/cases` | 套件里的查询契约目录（含 engines / owners / golden） |
+| GET | `/api/suites/{id}/cases` | 套件里的查询契约目录（含 engines / owners / golden / params / tables） |
 | POST | `/api/runs` | 触发运行（202） |
 | GET | `/api/runs` | 最近运行 |
 | GET | `/api/runs/{id}` | 运行状态（摘要 + 进度 + 结果计数） |
@@ -222,13 +222,16 @@ gate:
 | GET | `/api/issues/{id}` | 问题详情 |
 | GET | `/api/issues/{id}/events` | 问题状态流转记录（按时间正序） |
 | PATCH | `/api/issues/{id}` | 状态流转 |
-| GET | `/api/lineage/{nodeId}/impact` | 影响分析 |
+| GET | `/api/lineage/{nodeId}/impact` | 影响分析（`maxDepth` 默认 6，非负整数，否则 400） |
+| GET | `/api/lineage/coverage/{suiteId}` | 套件的契约 × 引擎覆盖矩阵（`covered` / `status` / `resultId`） |
+| GET | `/api/lineage/mermaid/{suiteId}` | 套件血缘的 Mermaid `flowchart LR` 定义（`text/plain`） |
 | POST | `/api/gates/evaluate` | Gate 评估（同时同步问题台账） |
 | GET | `/api/gates/{runId}` | 读取最近一次 Gate 结论 |
 | POST | `/api/observations/import` | 导入性能数据 |
 | GET | `/api/compare` | 质量/性能对比 |
 
 > 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组，含前端读侧需要的 `cases`、`assertions`、`events` 三个子资源。其余端点等对应模块交付。
+> 2026-12-21 已实现：`/api/lineage/coverage/{suiteId}` 与 `/api/lineage/mermaid/{suiteId}`；`/api/runs/{id}/assertions` 在运行收尾（`AcceptanceService.onRunFinished`）时由 `AssertionService` 按 `rules.yaml` 写入 24 条结果。`/api/reports/{runId}` 尚未实现（报告渲染延后）。
 
 ### 错误模型
 
@@ -440,6 +443,10 @@ public record ImpactResult(
 - 影响分析只向下游走；有环时去重，不重复访问。
 - `maxDepth` 默认 6，超过置 `truncated=true`。
 - 表（`table:*`）是背景输入，不作为证据链主方向。
+
+HTTP 映射（`web/LineageController`）：`GET /api/lineage/coverage/{suiteId}` → `coverage`；
+`GET /api/lineage/mermaid/{suiteId}`（`text/plain;charset=UTF-8`）→ `toMermaid`；
+`GET /api/lineage/{nodeId}/impact?maxDepth=6` → `impact`（`maxDepth` 非数字或负数返回 400 `INVALID_REQUEST`）。
 
 ### 9.4 golden JSON（M1 提供，M2 消费）
 

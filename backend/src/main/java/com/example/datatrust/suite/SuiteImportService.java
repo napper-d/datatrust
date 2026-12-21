@@ -2,6 +2,7 @@ package com.example.datatrust.suite;
 
 import com.example.datatrust.catalog.Dataset;
 import com.example.datatrust.catalog.DatasetRepository;
+import com.example.datatrust.lineage.MovieTables;
 import com.example.datatrust.config.PackLocator;
 import com.example.datatrust.web.ApiException;
 import com.example.datatrust.web.ErrorCode;
@@ -144,7 +145,8 @@ public class SuiteImportService {
                 output,
                 definition.path("golden").asText(null),
                 engines.size(),
-                definition.path("params"));
+                definition.path("params"),
+                MovieTables.inputs(entity.getQueryId()));
     }
 
     private SuiteSummary toSummary(TestSuite suite) {

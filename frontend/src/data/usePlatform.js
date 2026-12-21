@@ -28,6 +28,7 @@ export function usePlatform() {
   const [cases, setCases] = useState([]);
   const [runs, setRuns] = useState([]);
   const [issues, setIssues] = useState([]);
+  const [coverage, setCoverage] = useState(null);
   const [selectedRunId, setSelectedRunId] = useState(null);
   const [details, setDetails] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -62,6 +63,16 @@ export function usePlatform() {
     return suite;
   }, [loadPacks]);
 
+  const loadCoverage = useCallback(async (suiteId) => {
+    if (suiteId == null) {
+      setCoverage(null);
+      return null;
+    }
+    const data = await api.getLineageCoverage(suiteId).catch(() => null);
+    setCoverage(data);
+    return data;
+  }, []);
+
   const loadRuns = useCallback(async () => {
     const list = await api.listRuns(20);
     const mapped = list.map(toRun);
@@ -87,7 +98,11 @@ export function usePlatform() {
   const refresh = useCallback(
     async (autoSelect = false) => {
       try {
-        const [runList] = await Promise.all([loadRuns(), loadIssues()]);
+        const [runList] = await Promise.all([
+          loadRuns(),
+          loadIssues(),
+          loadCoverage(suiteIdRef.current)
+        ]);
         setSelectedRunId((current) => {
           if (autoSelect && current == null) return runList[0]?.runId ?? null;
           if (current != null && runList.some((run) => run.runId === current)) return current;
@@ -99,7 +114,7 @@ export function usePlatform() {
         setError(err.message ?? String(err));
       }
     },
-    [loadRuns, loadIssues]
+    [loadRuns, loadIssues, loadCoverage]
   );
 
   const bootstrap = useCallback(async () => {
@@ -164,6 +179,16 @@ export function usePlatform() {
     return () => window.clearInterval(timer);
   }, [runs, refresh]);
 
+  const fetchImpact = useCallback(async (nodeKey, maxDepth = 6) => {
+    if (!nodeKey) return null;
+    return api.getLineageImpact(nodeKey, maxDepth).catch(() => null);
+  }, []);
+
+  const fetchMermaid = useCallback(async () => {
+    if (suiteIdRef.current == null) return '';
+    return api.getLineageMermaid(suiteIdRef.current).catch(() => '');
+  }, []);
+
   const createRun = useCallback(
     async (payload) => {
       const created = await api.createRun({
@@ -210,19 +235,20 @@ export function usePlatform() {
 
   const evaluateGate = useCallback(async (runId) => {
     const gate = await api.evaluateGate(runId);
-    await Promise.all([loadIssues(), loadRuns()]);
+    await Promise.all([loadIssues(), loadRuns(), loadCoverage(suiteIdRef.current)]);
     setDetails((current) => (current && current.runId === runId ? { ...current, gate } : current));
     return gate;
-  }, [loadIssues, loadRuns]);
+  }, [loadIssues, loadRuns, loadCoverage]);
 
   const importPack = useCallback(
     async (packId) => {
       const result = await api.importSuite(packId);
       await Promise.all([loadPacks(), loadSuite()]);
+      await loadCoverage(suiteIdRef.current);
       await refresh();
       return result;
     },
-    [loadPacks, loadSuite, refresh]
+    [loadPacks, loadSuite, loadCoverage, refresh]
   );
 
   const selectedRun = useMemo(
@@ -284,6 +310,9 @@ export function usePlatform() {
     dataset,
     trend,
     engines,
+    coverage,
+    fetchImpact,
+    fetchMermaid,
     selectedRun,
     selectedRunId,
     setSelectedRunId,

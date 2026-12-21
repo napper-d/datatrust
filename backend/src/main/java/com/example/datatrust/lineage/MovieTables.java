@@ -3,10 +3,10 @@ package com.example.datatrust.lineage;
 import java.util.List;
 
 /** Logical inputs of the movie-dw contracts, independent of physical engine storage. */
-final class MovieTables {
+public final class MovieTables {
     private MovieTables() {}
 
-    static List<String> inputs(String id) {
+    public static List<String> inputs(String id) {
         return switch (id) {
             case "B01" -> List.of("entity");
             case "B02", "B03", "B04" -> List.of("product", "review");

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Icon from './components/Icon.jsx';
 import PackPanel from './components/PackPanel.jsx';
 import { Modal, Toast } from './components/ui.jsx';
@@ -199,6 +199,9 @@ export default function App() {
     dataset,
     trend,
     engines,
+    coverage,
+    fetchImpact,
+    fetchMermaid,
     packs,
     loadPacks,
     importPack,
@@ -300,15 +303,6 @@ export default function App() {
     return created;
   };
 
-  const lineageDetails = useMemo(() => {
-    const out = {};
-    for (const item of platform.cases) {
-      const findings = issues.filter((issue) => issue.caseId === item.id).map((issue) => issue.id);
-      if (findings.length) out[item.id] = { diff: null, findings, gate: 'BLOCK' };
-    }
-    return out;
-  }, [platform.cases, issues]);
-
   const openFindingCount = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status)).length;
 
   const content = () => {
@@ -399,9 +393,9 @@ export default function App() {
           engines={engines}
           initialRuns={runs}
           issues={issues}
-          lineageDetails={lineageDetails}
-          runCaseResults={runRows}
-          gate={gate}
+          coverage={coverage}
+          onLoadImpact={fetchImpact}
+          onFetchMermaid={fetchMermaid}
           notify={notify}
           onNavigate={navigate}
           onOpenRun={openRun}

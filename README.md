@@ -131,13 +131,14 @@ datatrust/
 - [x] 一致性比较引擎（归一化、行哈希、容差匹配、字段级差异）与 PostgreSQL 执行器 + 11 条查询 + 24 条规则（M2，PR #2 已合入）
 - [x] Neo4j 执行器 + 12 条 Cypher + 血缘/影响分析（M4，已合入）
 - [x] 问题台账（4 态 + 自动建单/关闭）、Gate 评估、差异视图、契约包状态面板
-- [x] React 前端 6 页接真实 API
+- [x] React 前端 6 页接真实 API（覆盖页由 `/api/lineage/coverage` 与 `/api/lineage/.../impact` 驱动）
 - [x] Docker Compose（PostgreSQL / Neo4j / ActiveMQ；`--profile hive` 追加单机 Spark 3.5.1）
 - [x] CI：`mvn verify`、`npm run build`、compose config、`validate_pack.py`
 - [x] 17 条契约 / 33 个实现声明（postgres 11 / hive 10 / neo4j 12）；19 个真实 golden；`movie_dw_sample` 装载脚本
 - [x] 分工、契约 v1.1、流程、任务卡、开工说明、AI4SE 五阶段索引与 commit 存档
 - [x] **JMS 异步编排**（`JmsRunOrchestrator`：幂等、部分失败、重试/DLQ、取消、进度）+ Hive 执行器（live/fixture 双轨）+ 10 条 Hive 查询 + 10 个 recorded fixture + observation 导入/查询（M3，PR #3 已合入）
-- [ ] 24 条断言的通用执行器（`assertion/` 目前只有实体与仓储）
+- [x] 24 条断言的通用执行器（`assertion/`：`RulePackLoader` → `AssertionExecutor` → `AssertionService`，运行收尾按「断言 → 同步问题台账 → 判 Gate」执行，`scope: sample`）
+- [x] 覆盖与影响页接入真实 `/api/lineage/*`（覆盖矩阵、节点影响链、Mermaid 导出）
 - [ ] 报告渲染（JSON + Markdown）与 `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）
 
 范围与“明确不做”清单见 `../DataTrust-项目设计.md`。

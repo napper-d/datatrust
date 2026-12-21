@@ -1,5 +1,6 @@
 package com.example.datatrust.web;
 
+import com.example.datatrust.lineage.CoverageMatrix;
 import com.example.datatrust.lineage.ImpactResult;
 import com.example.datatrust.lineage.LineageService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -16,6 +17,18 @@ public class LineageController {
 
     public LineageController(LineageService lineage) {
         this.lineage = lineage;
+    }
+
+    @Operation(summary = "套件的契约覆盖矩阵（契约 × 引擎，含最近结果）")
+    @GetMapping("/api/lineage/coverage/{suiteId}")
+    public CoverageMatrix coverage(@PathVariable long suiteId) {
+        return lineage.coverage(suiteId);
+    }
+
+    @Operation(summary = "套件血缘的 Mermaid flowchart 定义（text/plain）")
+    @GetMapping(value = "/api/lineage/mermaid/{suiteId}", produces = "text/plain;charset=UTF-8")
+    public String mermaid(@PathVariable long suiteId) {
+        return lineage.toMermaid(suiteId);
     }
 
     @Operation(summary = "查询节点的下游影响，例如 contract:B05 或 finding:9")

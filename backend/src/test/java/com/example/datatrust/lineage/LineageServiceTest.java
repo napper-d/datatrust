@@ -1,7 +1,9 @@
 package com.example.datatrust.lineage;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -14,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -129,6 +132,22 @@ class LineageServiceTest {
                 .andExpect(jsonPath("$.truncated").value(true));
         mvc.perform(get("/api/lineage/contract:B05/impact").param("maxDepth", "-1"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mvc.perform(get("/api/lineage/coverage/{suiteId}", suite))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.contracts.length()").value(17))
+                .andExpect(jsonPath("$.engines[0]").value("postgres"))
+                .andExpect(jsonPath("$.engines[1]").value("hive"))
+                .andExpect(jsonPath("$.engines[2]").value("neo4j"))
+                .andExpect(jsonPath("$.cells.B05.neo4j.covered").value(true))
+                .andExpect(jsonPath("$.cells.B05.neo4j.status").value("PASS"))
+                .andExpect(jsonPath("$.cells.B03.neo4j.covered").value(false))
+                .andExpect(jsonPath("$.cells.B03.neo4j.status").value("MISSING"));
+        mvc.perform(get("/api/lineage/mermaid/{suiteId}", suite))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_PLAIN))
+                .andExpect(content().string(containsString("flowchart LR")))
+                .andExpect(content().string(containsString("contract: B05")))
+                .andExpect(content().string(containsString("BLOCKS")));
         jdbc.sql("insert into issue(run_id, case_id, engine, title) values (?, 'B05', 'neo4j', 'Manual check')")
                 .param(run).update();
         var manual = lineage.impact("impl:B05:neo4j", 6);
