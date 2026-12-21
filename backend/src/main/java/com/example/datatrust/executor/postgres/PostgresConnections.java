@@ -17,15 +17,15 @@ import org.springframework.stereotype.Component;
 
 /** 首次查询时读取已注册的引擎配置，独立于平台元数据库的连接池。 */
 @Component
-final class PostgresConnections {
+public final class PostgresConnections {
     private final EngineProfileRepository profiles;
     private final ObjectMapper json;
     private final Environment environment;
     private final ExecutorProperties defaults;
     private HikariDataSource pool;
 
-    PostgresConnections(EngineProfileRepository profiles, ObjectMapper json,
-                        Environment environment, ExecutorProperties defaults) {
+    public PostgresConnections(EngineProfileRepository profiles, ObjectMapper json,
+                           Environment environment, ExecutorProperties defaults) {
         this.profiles = profiles;
         this.json = json;
         this.environment = environment;
@@ -60,11 +60,11 @@ final class PostgresConnections {
     }
 
     @FunctionalInterface
-    interface Read<T> {
+    public interface Read<T> {
         T run(Connection connection) throws SQLException;
     }
 
-    <T> T read(String caseId, int timeoutMs, Read<T> operation) {
+    public <T> T read(String caseId, int timeoutMs, Read<T> operation) {
         int limit = timeoutMs > 0 ? timeoutMs : defaults.defaultTimeoutMs();
         try (Connection connection = pool().getConnection()) {
             try {
@@ -95,7 +95,7 @@ final class PostgresConnections {
     }
 
     @PreDestroy
-    synchronized void close() {
+    public synchronized void close() {
         if (pool != null) {
             pool.close();
             pool = null;

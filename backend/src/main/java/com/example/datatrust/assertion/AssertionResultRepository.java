@@ -7,5 +7,7 @@ public interface AssertionResultRepository extends JpaRepository<AssertionResult
 
     List<AssertionResult> findByRunId(Long runId);
 
+    List<AssertionResult> findByRunIdOrderByIdAsc(Long runId);
+
     List<AssertionResult> findByRunIdAndStatus(Long runId, String status);
 }

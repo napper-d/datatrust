@@ -203,6 +203,7 @@ export default function Evidence({
                       <div className="cell-main">
                         <span className="mono">{item.id}</span>
                         <strong>{item.name}</strong>
+                        {item.scope === 'sample' && <Badge tone="amber">smoke · 抽样库</Badge>}
                       </div>
                     </td>
                     <td>
@@ -298,6 +299,11 @@ export default function Evidence({
 
             <div className="meta-grid">
               <Field label="证据 ID">{selected.id}</Field>
+              <Field label="样本范围">
+                {selected.scope === 'sample'
+                  ? `抽样库 smoke${selected.sampleSize ? ` · ${selected.sampleSize.toLocaleString()} 行` : ''}`
+                  : '—'}
+              </Field>
               <Field label="类型">{TYPE_LABEL[selected.type] ?? selected.type}</Field>
               <Field label="目标">{selected.target}</Field>
               <Field label="严重级别">

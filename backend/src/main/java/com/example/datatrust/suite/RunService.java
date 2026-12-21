@@ -174,7 +174,7 @@ public class RunService {
     @Transactional(readOnly = true)
     public List<AssertionResultView> assertions(long runId) {
         requireRun(runId);
-        return assertionResults.findByRunId(runId).stream()
+        return assertionResults.findByRunIdOrderByIdAsc(runId).stream()
                 .map(this::toAssertionView)
                 .toList();
     }

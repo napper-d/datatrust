@@ -121,9 +121,13 @@ class SuiteAndRunApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$").isArray());
 
-        mvc.perform(get("/api/runs/" + runId + "/assertions"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$").isEmpty());
+        // 运行先落终态 SUCCESS，监听线程随后执行验收收尾（断言 → 问题台账 → Gate），所以这里等断言写入。
+        JsonNode assertions = awaitAssertions(runId, 24);
+        assertThat(assertions.size()).isEqualTo(24);
+        assertThat(assertions.get(0).path("ruleId").asText()).isEqualTo("PK_product_asin");
+        assertThat(assertions.get(0).path("ruleType").asText()).isEqualTo("UNIQUENESS");
+        assertThat(assertions.get(0).path("evidence").path("scope").asText()).isEqualTo("sample");
+        assertThat(assertions.get(23).path("ruleId").asText()).isEqualTo("role_enum");
     }
 
     @Test
@@ -400,9 +404,9 @@ class SuiteAndRunApiTest {
                 .andExpect(jsonPath("$.code").value("NOT_FOUND"));
     }
 
-    /** 轮询 GET /api/runs/{id}，直到异步运行进入终态（最多 30 秒）。 */
+    /** 轮询 GET /api/runs/{id}，直到异步运行进入终态（最多 120 秒；Hive 不可达时 JDBC 重试较慢）。 */
     private JsonNode awaitTerminal(long runId) throws Exception {
-        long deadline = System.currentTimeMillis() + 30_000L;
+        long deadline = System.currentTimeMillis() + 120_000L;
         JsonNode detail = null;
         while (System.currentTimeMillis() < deadline) {
             MvcResult response = mvc.perform(get("/api/runs/" + runId))
@@ -415,7 +419,27 @@ class SuiteAndRunApiTest {
             }
             Thread.sleep(50L);
         }
-        throw new AssertionError("运行 " + runId + " 在 30 秒内没有到终态，最后状态：" + detail);
+        throw new AssertionError("运行 " + runId + " 在 120 秒内没有到终态，最后状态：" + detail);
+    }
+
+    /**
+     * 轮询 GET /api/runs/{id}/assertions，直到收尾写入的 24 条断言可见（最多 30 秒）。
+     * 规范库可达时全部 PASS，不可达时记 SKIPPED；断言在运行终态之后异步写入，不能立刻断言。
+     */
+    private JsonNode awaitAssertions(long runId, int expected) throws Exception {
+        long deadline = System.currentTimeMillis() + 30_000L;
+        JsonNode last = null;
+        while (System.currentTimeMillis() < deadline) {
+            MvcResult response = mvc.perform(get("/api/runs/" + runId + "/assertions"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            last = json.readTree(response.getResponse().getContentAsString());
+            if (last.size() >= expected) {
+                return last;
+            }
+            Thread.sleep(50L);
+        }
+        return last;
     }
 
     /** 直接落一条 PENDING 运行，不调用 RunOrchestrator：给只关心读侧/Gate 的测试用。 */

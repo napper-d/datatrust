@@ -232,6 +232,9 @@ export function toAssertions(runResults, assertionResults, cases, issues) {
       threshold: assertion.evidence?.threshold ?? '—',
       owner: 'M2',
       issue: issue?.id ?? null,
+      scope: assertion.evidence?.scope ?? null,
+      sampleSize: assertion.evidence?.sampleSize ?? null,
+      ruleType: assertion.ruleType,
       detail:
         assertion.evidence?.message ??
         `${assertion.ruleType} 规则在 ${assertion.target} 上执行，结果 ${assertion.status}。`,
