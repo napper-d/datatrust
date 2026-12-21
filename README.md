@@ -108,6 +108,7 @@ datatrust/
 | [`docs/workflow.md`](docs/workflow.md) | 分支、PR、会议、DoD、提交规范 |
 | [`docs/share.md`](docs/share.md) | 仓库现状、已就绪接口、接入点、已知坑 |
 | [`docs/testing.md`](docs/testing.md) | 测试金字塔、Testcontainers、交叉验证、CI 门禁 |
+| [`docs/orchestration.md`](docs/orchestration.md) | JMS 异步编排：时序、状态机、幂等/重试/取消/进度 |
 | [`docs/runbook.md`](docs/runbook.md) | 环境、命令、端口、常见故障 |
 | [`docs/decisions/`](docs/decisions/) | ADR：JMS 而非 JTA、按引擎分工、元数据存储 |
 | [`docs/ai4se/`](docs/ai4se/) | 阶段日志、模板、每人记录 |
@@ -122,7 +123,7 @@ datatrust/
 
 ## 当前状态
 
-> 更新：2026-12-18（M2、M4 已合入 `main`；M3 尚未交付）
+> 更新：2026-12-21（M2、M3、M4 均已合入 `main`）
 
 - [x] 目录骨架、Maven、Spring Boot、Flyway（V1–V5，14 张表）
 - [x] `QueryExecutor` SPI + 三个深度块端口（`ComparisonEngine` / `RunOrchestrator` / `LineageService`）
@@ -135,7 +136,7 @@ datatrust/
 - [x] CI：`mvn verify`、`npm run build`、compose config、`validate_pack.py`
 - [x] 17 条契约 / 33 个实现声明（postgres 11 / hive 10 / neo4j 12）；19 个真实 golden；`movie_dw_sample` 装载脚本
 - [x] 分工、契约 v1.1、流程、任务卡、开工说明、AI4SE 五阶段索引与 commit 存档
-- [ ] **JMS 异步编排**（`RunOrchestrator` 实现）+ Hive 执行器 + 10 条 Hive 查询（M3）——当前由 `FallbackRunOrchestrator` 兜底，运行会被标为 `FAILED`
+- [x] **JMS 异步编排**（`JmsRunOrchestrator`：幂等、部分失败、重试/DLQ、取消、进度）+ Hive 执行器（live/fixture 双轨）+ 10 条 Hive 查询 + 10 个 recorded fixture + observation 导入/查询（M3，PR #3 已合入）
 - [ ] 24 条断言的通用执行器（`assertion/` 目前只有实体与仓储）
 - [ ] 报告渲染（JSON + Markdown）与 `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）
 

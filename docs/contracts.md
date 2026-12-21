@@ -395,7 +395,7 @@ public enum RunState { PENDING, RUNNING, SUCCESS, FAILED, CANCELLED }
 - 重试 2 次后进 DLQ，`state=FAILED`。
 - `cancel` 后 5 秒内 `state=CANCELLED`。
 - 进度 `completed/total` 单调递增。
-- M3 交付前，组装层注册一个兜底实现（`OrchestratorAutoConfiguration`）：不执行查询，直接把运行置为 `FAILED` 并写 `summary.reason=ORCHESTRATOR_NOT_IMPLEMENTED`。不伪造成功，避免产生虚假证据。
+- M3 交付前，组装层注册一个兜底实现（`OrchestratorAutoConfiguration`）：不执行查询，直接把运行置为 `FAILED` 并写 `summary.reason=ORCHESTRATOR_NOT_IMPLEMENTED`。不伪造成功，避免产生虚假证据。（M3 已交付 `JmsRunOrchestrator`，兜底自动失效，见 [`orchestration.md`](orchestration.md)。）
 
 **单条执行不要自己写。** 编排层遍历用例时调用组装层已交付的原子步骤：
 

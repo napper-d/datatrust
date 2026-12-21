@@ -24,7 +24,7 @@
   > 却保留了指向旧类名 `com.ctc.wstx.stax.WstxEventFactory` 的 `META-INF/services/javax.xml.stream.*`；
   > Hibernate 建 EntityManagerFactory 时 ServiceLoader 报 provider not found，整个 Spring 上下文起不来。
   > 3.1.3 standalone 的 service 条目与未 relocate 的 `com/ctc/wstx/stax/WstxEventFactory.class` 一致，
-  > 切换后上下文加载与全量 124 tests 通过。live 连接兼容性仍未实测（见 §9）。
+  > 切换后上下文加载与全量测试通过（合并 `main` 后为 207 tests）。live 连接兼容性仍未实测（见 §9）。
 - 2026-12-11 M1 的环境冒烟（HiveServer2 可连、CREATE/INSERT/SELECT/DROP 返回 3/6）见 git 历史与
   `docs/ai4se/m1.md`。
 - 2026-12-18 M3 live 验证：本机 PySpark 3.5.10 启动 `HiveThriftServer2`（`localhost:10000`，catalog 指向
@@ -165,7 +165,7 @@ recorded fixture 回放（RECORDED / 缺失 → FixtureMissingException / dev �
 - [ ] 起 Docker `datatrust-spark` 容器，跑 `docker/hive/load_sample.ps1`（当前网络镜像源拉 `apache/spark:3.5.1` 返回 403，
   未在真实 Docker 上执行；DDL 本身沿用 ETL 已验证版本）。
 - [x] ~~Hive JDBC standalone 4.0.1~~：4.0.1 的 StAX service 条目指向不存在的 provider，已换
-  **3.1.3 standalone**（service 条目与类名一致）；切换后 Spring 上下文正常、全量 124 tests 通过。
+  **3.1.3 standalone**（service 条目与类名一致）；切换后 Spring 上下文正常、全量测试通过（合并 `main` 后为 207 tests）。
   **3.1.3 与 Spark 3.5.1 Thrift Server 的 live 兼容性仍未实测**。
 - [ ] `docker/hive/load_sample.ps1` 的 `docker cp .` 与 beeline 参数在真 Docker 上复核（同因未跑）。
 

@@ -1,16 +1,16 @@
 # 共享说明 · 仓库现状与接入点
 
-> Owner：M1 ｜ 最后更新：2026-12-14 ｜ 对应 `main` @ `9f5a710`
+> Owner：M1 ｜ 最后更新：2026-12-21 ｜ 对应 `main` @ `87ed5d0`
 > 这篇只回答一件事：**现在仓库里什么已经能用、怎么接、什么还是空的**。
 > 任务分配看 [tasks/](tasks/)，接口定义看 [contracts.md](contracts.md)，跑起来看 [runbook.md](runbook.md)。
 
 ## 1. 一句话现状
 
-套件导入、运行创建、问题台账、Gate 判定、前端 6 页已经打通并接真实 API。
+套件导入、异步运行（JMS 编排）、三引擎执行器（PostgreSQL / Hive / Neo4j）、比较层、血缘分析、问题台账、Gate 判定、前端 6 页已经打通并接真实 API。
 契约包（`packs/<id>/`）有就绪检查接口和界面：左侧数据集按钮会告诉你文件该放哪、现在差什么。
-三个执行器、比较层、编排、血缘仍是空实现，所以现在创建运行会立刻变成 `FAILED`
-（兜底编排器，`summary.reason=ORCHESTRATOR_NOT_IMPLEMENTED`）。这是故意的：
-没有结果的成功运行会变成虚假验收证据，宁可失败。
+M2（比较引擎 + PostgreSQL + 24 条规则）、M3（JMS 编排 + Hive 执行器 + fixture 回放 + observation）、M4（Neo4j + 血缘）均已合入 `main`（PR #2 / PR #3 / `bb83af6`）。
+仍为空的是：24 条断言的通用执行器（`assertion/` 只有实体与仓储）与报告渲染（`report/` 只有实体与 README）；`GateService` 仍用默认策略、未读 `gate.yaml`（已拍板延后）。
+Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `fixture` 可离线回放 recorded fixture，但按 Gate 策略 RECORDED 证据最多 `WARN`。
 
 ## 2. 已经能用的 API
 
@@ -35,6 +35,9 @@
 | PATCH | `/api/issues/{id}` | 状态流转；非法流转 409 |
 | POST | `/api/gates/evaluate` | 同步问题台账 + 判定 Gate，返回 `PASS / WARN / BLOCK` |
 | GET | `/api/gates/{runId}` | 最近一次 Gate 结论；没有时 404 |
+| POST | `/api/observations/import` | 导入 bench `summary.csv`（`text/csv` 或 `text/plain`），每条写一条 `observation` |
+| GET | `/api/compare` | 按 `runId` / `engine` / `caseId` 过滤已导入的性能观测 |
+| GET | `/api/lineage/{nodeId}/impact` | 下游影响分析（`maxDepth` 默认 6，如 `contract:B05`、`finding:9`）；覆盖矩阵与 Mermaid 导出目前仅 Java 接口（`LineageService`） |
 
 错误体统一为 `{code, message, details, traceId}`，映射见 `docs/contracts.md` §7。
 
@@ -87,6 +90,9 @@ RunProgress progress(long runId);
 不需要改任何调用方。约束：`submit` 幂等；单条用例 `ERROR` 不改变整体 `SUCCESS`；
 `cancel` 后 5 秒内变 `CANCELLED`。
 
+> 现状（M3 已交付，PR #3 `87ed5d0`）：`suite/JmsRunOrchestrator` 已注册为 `@Service`，兜底自动失效；
+> 时序、状态机、重试/DLQ、取消与已知限制见 [`orchestration.md`](orchestration.md)。
+
 **遍历用例时不要自己执行查询**，调用组装层已经交付的原子步骤：
 
 ```java
@@ -115,7 +121,8 @@ String toMermaid(long suiteId);
 ```
 
 `nodeKey` 形如 `contract:B05`、`table:product`；影响分析只向下游走，默认深度 6。
-覆盖页目前由「套件 + 运行 + 问题」推导，不依赖该接口；接口就绪后可直接替换数据源。
+M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据构建临时图，不要求 Neo4j 在线），
+见 [`lineage.md`](lineage.md)；前端覆盖页目前仍由「套件 + 运行 + 问题」推导，尚未接入 `/api/lineage/*`。
 
 ### 3.5 断言（M2 的 24 项规则）
 
@@ -141,16 +148,18 @@ String toMermaid(long suiteId);
 
 | 命令 | 结果 |
 |---|---|
-| `mvn -o -B -f backend/pom.xml test` | 87 tests, 0 failures |
+| `mvn -B -f backend/pom.xml test` | 207 tests, 0 failures, 0 errors, 0 skipped（`main@87ed5d0`，Docker + Testcontainers + 内嵌 ActiveMQ，2026-12-21） |
 | `cd frontend && npm run build` | 43 modules，built |
-| `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12） |
+| `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12）/ 19 golden / 10 recorded fixtures / 0 dev |
 
 浏览器冒烟（临时种子数据，验证后已从库里删除）：运行列表与抽屉、差异页、证据页、
 发现页、覆盖页都能渲染真实数据；`PATCH /api/issues/{id}` 把 `OPEN` 推到 `FIXING`
 并写 `issue_event`；`POST /api/gates/evaluate` 返回 `BLOCK`，自动建单，理由包含
 「B02 on postgres 结果与 golden 不一致」「还有 30 项实现没有执行结果」。
 
-**未验证**：真实三引擎执行、比较层输出、24 项断言、血缘图、报告 / 证据包导出。
+**未验证**：真实三引擎端到端运行（PG 抽样库已反验 golden；Neo4j 现场容器仍是全量图、与抽样 golden 不匹配；
+Hive live 仅用本机 PySpark HiveServer2 验了 B01 + 元数据，Docker `datatrust-spark` + `load_sample.ps1` 未实测）、
+24 项断言、报告 / 证据包导出。比较层、JMS 编排、fixture 回放、血缘分析已有测试覆盖（见 `docs/testing.md` 与 `docs/ai4se/`）。
 
 `GET /api/runs/{id}/diff` 的组装有端到端测试（`SuiteAndRunApiTest.diffViewPutsGoldenAndEngineRowsSideBySide`）：
 用真实 `golden/B01.json` 造两条结果，改一行的 `entity_count`，断言差异页只报这一行 `MISMATCH`、

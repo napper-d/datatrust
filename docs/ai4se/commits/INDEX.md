@@ -1,7 +1,7 @@
 # 被引用 commit 的 `git show` 存档
 
 > 由 `scripts/export_ai4se_commits.py` 生成，请勿手改；交付前重新运行即可刷新。
-> 覆盖范围：`HEAD` 可达的全部 45 个 commit（截至生成时）。
+> 覆盖范围：`HEAD` 可达的全部 49 个 commit（截至生成时）。
 > 每个文件是对应 commit 的完整 `git show --format=fuller --stat --patch` 输出；
 > 合并提交使用 `-m --first-parent`，展示相对第一父提交带进来的改动。
 
@@ -35,7 +35,7 @@
 | [`61bb255`](61bb255.txt) | 2026-12-14 | docs: align the task cards with the code before the team starts | stages.md |
 | [`b98d3da`](b98d3da.txt) | 2026-12-14 | feat(data): build the acceptance database the golden files were made from | stages.md |
 | [`395becf`](395becf.txt) | 2026-12-14 | docs(runbook): say plainly that the delivery package is the full dataset, not the sample | — |
-| [`73b616b`](73b616b.txt) | 2026-12-14 | docs(runbook): note that sample.sqlite is a generated file, absent after a fresh clone | m4.md |
+| [`73b616b`](73b616b.txt) | 2026-12-14 | docs(runbook): note that sample.sqlite is a generated file, absent after a fresh clone | m3.md、m4.md |
 | [`a2ae025`](a2ae025.txt) | 2026-12-17 | 完成归一化和行哈希 | m2.md、stages.md |
 | [`feb8e5b`](feb8e5b.txt) | 2026-12-17 | fix(suite): retain null filters in movie golden parameters | m4.md、stages.md |
 | [`0b4d09c`](0b4d09c.txt) | 2026-12-17 | feat(neo4j): run read-only Cypher and normalize graph cells | m4.md、stages.md |
@@ -51,4 +51,8 @@
 | [`7cb4345`](7cb4345.txt) | 2026-12-17 | 完善一致性比较引擎文档，补充差异定位说明、PostgreSQL索引优化建议 | m2.md、stages.md |
 | [`b2443b0`](b2443b0.txt) | 2026-12-17 | AI4SE | stages.md |
 | [`e44f638`](e44f638.txt) | 2026-12-18 | Merge pull request #2 from napper-d/feat/M2 | stages.md |
-| [`bb83af6`](bb83af6.txt) | 2026-12-18 | Merge remote-tracking branch 'origin/feat/m4-lineage' | stages.md |
+| [`bb83af6`](bb83af6.txt) | 2026-12-18 | Merge remote-tracking branch 'origin/feat/m4-lineage' | m3.md、stages.md |
+| [`1196435`](1196435.txt) | 2026-12-18 | docs(ai4se): add five-stage index, inputs archive, and git show exports | m3.md |
+| [`2a11fd6`](2a11fd6.txt) | 2026-12-21 | feat(m3): 完成 JMS 异步编排、Hive 执行器与 fixture 回放 | m3.md、stages.md |
+| [`d7c6bc4`](d7c6bc4.txt) | 2026-12-21 | Merge remote-tracking branch 'origin/main' into feat/m3-orchestration | m3.md、stages.md |
+| [`87ed5d0`](87ed5d0.txt) | 2026-12-21 | Merge pull request #3 from napper-d/feat/m3-orchestration | m3.md、stages.md |

@@ -1,6 +1,6 @@
 # 路线图（以“目录发布”为目标节点）
 
-> Owner：M1 ｜ 更新：2026-12-11 ｜ 状态：待组员认领
+> Owner：M1 ｜ 更新：2026-12-21 ｜ 状态：三个深度块已交付并合入 `main`（PR #2 / PR #3 / `bb83af6`）
 > 目标节点：**M1 发布目录 + 任务卡，M2/M3/M4 可以独立开工，不再等 M1。**
 >
 > 本文只列**跨人协作**与**三个深度块**。M1 自己能在 1–2 天内完成、且只是“给别人铺路”的工作，统一放在第 6 节，**不进入路线图**。
@@ -86,8 +86,8 @@ mvn -Dtest='Comparison*Test' test        # 全绿
 | `suite/*Test.java` | 幂等、重试、部分失败、取消 |
 | `docs/orchestration.md` | 时序图 + 失败处理 |
 
-> 原计划的 `RunStateMachine` / `ExecutorRegistry` 不再单独建类：状态校验用
-> `IllegalRunTransitionException`，执行器查找已在 `CaseRunner` 里。见 [tasks/m3.md](tasks/m3.md) §3。
+> 原计划的 `ExecutorRegistry` 不单独建类：执行器查找已在 `CaseRunner` 里。
+> 状态机由 M3 在 `suite/RunStateMachine.java` 落地，非法流转抛 `IllegalRunTransitionException`；见 [tasks/m3.md](tasks/m3.md) §3。
 
 **接口**（见 `contracts.md` §9.2）
 
@@ -238,7 +238,7 @@ M1 前置（第 6 节）
 | 3 | Gate 的 WARN 语义 | 100% 口径下是否允许 | 只允许“已接受豁免”用 WARN | 已落 `gate.yaml` |
 | 4 | golden 来源 | 是否重新录制 | 从 ETL bench 导入 | ✅ 19 个已导入 |
 | 5 | Hive 现场还是 fixture | 演示承诺 | 单机 Spark 3.5.1 已在本机验证；默认 live，离线回放 recorded | ✅ 已定 |
-| 6 | 组员认领与每周投入 | 能否按期 | 待认领 | 待确认 |
+| 6 | 组员认领与每周投入 | 能否按期 | M1–M4 均已认领并交付（M3=董泽福、M4=Scilana） | ✅ 已确认 |
 
 ## 8. 相关
 
