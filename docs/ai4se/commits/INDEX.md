@@ -1,7 +1,7 @@
 # 被引用 commit 的 `git show` 存档
 
 > 由 `scripts/export_ai4se_commits.py` 生成，请勿手改；交付前重新运行即可刷新。
-> 覆盖范围：`HEAD` 可达的全部 49 个 commit（截至生成时）。
+> 覆盖范围：`HEAD` 可达的全部 54 个 commit（截至生成时）。
 > 每个文件是对应 commit 的完整 `git show --format=fuller --stat --patch` 输出；
 > 合并提交使用 `-m --first-parent`，展示相对第一父提交带进来的改动。
 
@@ -56,3 +56,8 @@
 | [`2a11fd6`](2a11fd6.txt) | 2026-12-21 | feat(m3): 完成 JMS 异步编排、Hive 执行器与 fixture 回放 | m3.md、stages.md |
 | [`d7c6bc4`](d7c6bc4.txt) | 2026-12-21 | Merge remote-tracking branch 'origin/main' into feat/m3-orchestration | m3.md、stages.md |
 | [`87ed5d0`](87ed5d0.txt) | 2026-12-21 | Merge pull request #3 from napper-d/feat/m3-orchestration | m3.md、stages.md |
+| [`e707b60`](e707b60.txt) | 2026-12-21 | docs: sync status and AI4SE records after merging M3 (PR #3) | — |
+| [`b440752`](b440752.txt) | 2026-12-21 | fix(backend): 关闭 JSP Servlet 自动注册，修复 hive-jdbc 导致的嵌入式 Tomcat 启动失败 | stages.md |
+| [`f50a708`](f50a708.txt) | 2026-12-21 | feat(assertion): 实现 24 条可靠性断言的通用执行器并接入运行收尾 | stages.md |
+| [`7555bd3`](7555bd3.txt) | 2026-12-21 | feat(lineage): 覆盖与影响页接入真实 /api/lineage 接口 | stages.md |
+| [`b450f42`](b450f42.txt) | 2026-12-21 | docs: 同步 A1 断言执行器与 A3 覆盖页接入后的仓库状态 | — |

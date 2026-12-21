@@ -1,0 +1,1551 @@
+commit f50a70800cca69097bf761af5abe80c4bbabaa6c
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Mon Dec 21 22:05:32 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Mon Dec 21 22:05:32 2026 +0800
+
+    feat(assertion): 实现 24 条可靠性断言的通用执行器并接入运行收尾
+    
+    - RulePackLoader 读取 packs/<id>/rules.yaml 并校验（唯一性/外键/空值率/值域）
+    - AssertionExecutor 复用 PostgresConnections，对规范库按规则聚合查询，每条规则一个 savepoint
+    - AssertionService 按 (run_id, rule_id) 覆盖写入 assertion_result，evidence 标注 scope=sample 与规则来源
+    - AcceptanceService 收尾顺序改为「断言 → 同步问题台账 → 判 Gate」
+    - 前端证据页标注 smoke · 抽样库
+    - 新增 RulePackLoaderTest / AssertionExecutorTest / AssertionServiceTest / AcceptanceServiceTest / AssertionSampleIT；SuiteAndRunApiTest 等待收尾写入的 24 条断言
+---
+ .../datatrust/assertion/AssertionExecutor.java     | 279 +++++++++++++++++++++
+ .../assertion/AssertionResultRepository.java       |   2 +
+ .../datatrust/assertion/AssertionService.java      | 139 ++++++++++
+ .../java/com/example/datatrust/assertion/Rule.java |  23 ++
+ .../datatrust/assertion/RulePackLoader.java        | 164 ++++++++++++
+ .../com/example/datatrust/assertion/RuleType.java  |   9 +
+ .../executor/postgres/PostgresConnections.java     |  12 +-
+ .../example/datatrust/gate/AcceptanceService.java  |  12 +-
+ .../com/example/datatrust/suite/RunService.java    |   2 +-
+ .../datatrust/assertion/AssertionExecutorTest.java | 205 +++++++++++++++
+ .../datatrust/assertion/AssertionSampleIT.java     |  80 ++++++
+ .../datatrust/assertion/AssertionServiceTest.java  | 150 +++++++++++
+ .../datatrust/assertion/RulePackLoaderTest.java    | 164 ++++++++++++
+ .../datatrust/gate/AcceptanceServiceTest.java      |  31 +++
+ .../example/datatrust/web/SuiteAndRunApiTest.java  |  36 ++-
+ frontend/src/data/adapters.js                      |   3 +
+ frontend/src/pages/Evidence.jsx                    |   6 +
+ 17 files changed, 1300 insertions(+), 17 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/assertion/AssertionExecutor.java b/backend/src/main/java/com/example/datatrust/assertion/AssertionExecutor.java
+new file mode 100644
+index 0000000..2a2ec9d
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/assertion/AssertionExecutor.java
+@@ -0,0 +1,279 @@
++package com.example.datatrust.assertion;
++
++import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.postgres.PostgresConnections;
++import java.math.BigDecimal;
++import java.math.RoundingMode;
++import java.sql.Connection;
++import java.sql.SQLException;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.stream.Collectors;
++import java.util.stream.IntStream;
++import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
++import org.springframework.jdbc.datasource.SingleConnectionDataSource;
++import org.springframework.stereotype.Component;
++
++/**
++ * 24 项数据断言的通用执行器：把 {@code rules.yaml} 的规则编译成只读聚合 SQL，
++ * 在规范库（PostgreSQL 上的 {@code movie_dw_sample}）上逐条执行并给出 PASS / FAIL / ERROR / SKIPPED。
++ *
++ * <p>口径与 {@code docs/contracts.md} §5、§9.7 一致：
++ * <ul>
++ *   <li>UNIQUENESS：列组合唯一，NULL 不参与；违规数 = 非空行数 − 去重元组数。</li>
++ *   <li>FOREIGN_KEY：只检查非空子键，统计在父表找不到匹配的孤儿行。</li>
++ *   <li>NULL_RATE：空值率 ≤ maxRate；目标表为空时没有样本，判 FAIL。</li>
++ *   <li>VALUE_RANGE：非空值必须落在 min..max 或 allowed 枚举内，NULL 不参与。</li>
++ * </ul>
++ */
++@Component
++public class AssertionExecutor {
++
++    private final PostgresConnections connections;
++    private final ExecutorProperties defaults;
++
++    public AssertionExecutor(PostgresConnections connections, ExecutorProperties defaults) {
++        this.connections = connections;
++        this.defaults = defaults;
++    }
++
++    /** 单条规则的执行结果，尚未落库。 */
++    public record RuleOutcome(
++            Rule rule,
++            String status,
++            long sampleSize,
++            long observed,
++            String metric,
++            String threshold,
++            Map<String, Object> actualValue,
++            Map<String, Object> evidence) {
++    }
++
++    record StatementSpec(String sql, Map<String, Object> bindings) {
++    }
++
++    /**
++     * 一次取一条只读连接顺序执行全部规则。
++     *
++     * <p>连接不可用时整批记 SKIPPED（不重试 24 次，避免把连接超时放大 24 倍）；
++     * 单条 SQL 出错只把该条记 ERROR，其余规则继续执行。
++     */
++    public List<RuleOutcome> execute(List<Rule> rules) {
++        if (rules.isEmpty()) {
++            return List.of();
++        }
++        try {
++            return connections.read("assertions", defaults.defaultTimeoutMs(),
++                    connection -> runAll(connection, rules));
++        } catch (RuntimeException unavailable) {
++            String reason = message(unavailable);
++            return rules.stream().map(rule -> skipped(rule, reason)).toList();
++        }
++    }
++
++    private List<RuleOutcome> runAll(Connection connection, List<Rule> rules) throws SQLException {
++        var jdbc = new NamedParameterJdbcTemplate(new SingleConnectionDataSource(connection, true));
++        List<RuleOutcome> outcomes = new ArrayList<>(rules.size());
++        for (Rule rule : rules) {
++            StatementSpec spec = null;
++            // 每条规则一个保存点：单条 SQL 失败只回滚自己，不会让整个只读事务进入 aborted 状态。
++            var savepoint = connection.setSavepoint();
++            try {
++                spec = compile(rule);
++                Map<String, Object> row = jdbc.queryForMap(spec.sql(), spec.bindings());
++                long total = ((Number) row.get("total")).longValue();
++                long observed = ((Number) row.get("observed")).longValue();
++                outcomes.add(evaluate(rule, total, observed, spec));
++                connection.releaseSavepoint(savepoint);
++            } catch (RuntimeException failure) {
++                connection.rollback(savepoint);
++                SQLException sql = sqlCause(failure);
++                if (sql != null && sql.getSQLState() != null && sql.getSQLState().startsWith("08")) {
++                    // 连接中途断开：后面的规则也无法执行，交给外层统一记 SKIPPED。
++                    throw sql;
++                }
++                outcomes.add(error(rule, spec, message(failure)));
++            }
++        }
++        return outcomes;
++    }
++
++    StatementSpec compile(Rule rule) {
++        String[] target = rule.target().split("\\.");
++        String table = identifier(target[0]);
++        Rule.Params params = rule.params();
++        return switch (rule.type()) {
++            case UNIQUENESS -> {
++                List<String> columns = params.columns().stream().map(AssertionExecutor::identifier).toList();
++                String present = columns.stream().map(column -> column + " IS NOT NULL")
++                        .collect(Collectors.joining(" AND "));
++                String tuple = "(" + String.join(", ", columns) + ")";
++                String expression = "count(*) FILTER (WHERE " + present + ") - count(DISTINCT " + tuple
++                        + ") FILTER (WHERE " + present + ")";
++                yield new StatementSpec("SELECT count(*) AS total, " + expression + " AS observed FROM " + table,
++                        Map.of());
++            }
++            case FOREIGN_KEY -> {
++                List<String> children = params.childColumns().stream().map(AssertionExecutor::identifier).toList();
++                List<String> parents = params.parentColumns().stream().map(AssertionExecutor::identifier).toList();
++                String parentTable = identifier(params.parentTable());
++                String present = children.stream().map(column -> "t." + column + " IS NOT NULL")
++                        .collect(Collectors.joining(" AND "));
++                String join = IntStream.range(0, children.size())
++                        .mapToObj(index -> "p." + parents.get(index) + " = t." + children.get(index))
++                        .collect(Collectors.joining(" AND "));
++                String expression = "count(*) FILTER (WHERE " + present
++                        + " AND NOT EXISTS (SELECT 1 FROM " + parentTable + " p WHERE " + join + "))";
++                yield new StatementSpec("SELECT count(*) AS total, " + expression + " AS observed FROM " + table + " t",
++                        Map.of());
++            }
++            case NULL_RATE -> {
++                String column = identifier(target[1]);
++                yield new StatementSpec("SELECT count(*) AS total, count(*) - count(" + column
++                        + ") AS observed FROM " + table, Map.of());
++            }
++            case VALUE_RANGE -> {
++                String column = identifier(target[1]);
++                if (params.allowed() != null && !params.allowed().isEmpty()) {
++                    yield new StatementSpec("SELECT count(*) AS total, count(*) FILTER (WHERE " + column
++                                    + " NOT IN (:allowed)) AS observed FROM " + table,
++                            Map.of("allowed", params.allowed()));
++                }
++                yield new StatementSpec("SELECT count(*) AS total, count(*) FILTER (WHERE " + column
++                                + " NOT BETWEEN :min AND :max) AS observed FROM " + table,
++                        Map.of("min", params.min(), "max", params.max()));
++            }
++        };
++    }
++
++    private RuleOutcome evaluate(Rule rule, long total, long observed, StatementSpec spec) {
++        Map<String, Object> actual = new LinkedHashMap<>();
++        Map<String, Object> evidence = baseEvidence(rule, spec);
++        evidence.put("sampleSize", total);
++        evidence.put("observed", observed);
++        boolean pass;
++        String message;
++        if (total == 0) {
++            pass = false;
++            message = rule.id() + "：" + rule.target() + " 没有样本，无法判定";
++        } else if (rule.type() == RuleType.NULL_RATE) {
++            BigDecimal rate = BigDecimal.valueOf(observed)
++                    .divide(BigDecimal.valueOf(total), 6, RoundingMode.HALF_UP);
++            actual.put("rate", rate);
++            actual.put("nulls", observed);
++            actual.put("value", percent(rate));
++            pass = BigDecimal.valueOf(observed)
++                    .compareTo(rule.params().maxRate().multiply(BigDecimal.valueOf(total))) <= 0;
++            message = rule.id() + "：" + rule.target() + " 空值 " + observed + "/" + total
++                    + "（" + percent(rate) + "），阈值 ≤ " + percent(rule.params().maxRate());
++        } else {
++            actual.put("violations", observed);
++            actual.put("value", observed);
++            pass = observed == 0;
++            message = rule.id() + "：" + rule.target() + " 发现 " + observed + " 条违规（样本 " + total + " 行）";
++        }
++        String metric = rule.type() == RuleType.NULL_RATE ? "nulls" : "violations";
++        evidence.put("metric", metric);
++        evidence.put("threshold", threshold(rule));
++        evidence.put("message", message);
++        return new RuleOutcome(rule, pass ? "PASS" : "FAIL", total, observed, metric,
++                threshold(rule), actual, evidence);
++    }
++
++    private RuleOutcome skipped(Rule rule, String reason) {
++        Map<String, Object> actual = new LinkedHashMap<>();
++        actual.put("value", "—");
++        Map<String, Object> evidence = baseEvidence(rule, null);
++        evidence.put("reason", reason);
++        evidence.put("message", rule.id() + " 未执行（规范库不可达）：" + reason);
++        return new RuleOutcome(rule, "SKIPPED", 0, 0, null, threshold(rule), actual, evidence);
++    }
++
++    private RuleOutcome error(Rule rule, StatementSpec spec, String reason) {
++        Map<String, Object> actual = new LinkedHashMap<>();
++        actual.put("value", "ERROR");
++        Map<String, Object> evidence = baseEvidence(rule, spec);
++        evidence.put("reason", reason);
++        evidence.put("message", rule.id() + " 执行失败：" + reason);
++        return new RuleOutcome(rule, "ERROR", 0, 0, null, threshold(rule), actual, evidence);
++    }
++
++    private Map<String, Object> baseEvidence(Rule rule, StatementSpec spec) {
++        Map<String, Object> evidence = new LinkedHashMap<>();
++        evidence.put("scope", "sample");
++        evidence.put("engine", "postgres");
++        evidence.put("ruleType", rule.type().name());
++        evidence.put("threshold", threshold(rule));
++        Rule.Params params = rule.params();
++        Map<String, Object> raw = new LinkedHashMap<>();
++        if (params.columns() != null) raw.put("columns", params.columns());
++        if (params.childColumns() != null) raw.put("childColumns", params.childColumns());
++        if (params.parentTable() != null) raw.put("parentTable", params.parentTable());
++        if (params.parentColumns() != null) raw.put("parentColumns", params.parentColumns());
++        if (params.maxRate() != null) raw.put("maxRate", params.maxRate());
++        if (params.min() != null) raw.put("min", params.min());
++        if (params.max() != null) raw.put("max", params.max());
++        if (params.allowed() != null) raw.put("allowed", params.allowed());
++        evidence.put("params", raw);
++        if (spec != null) {
++            evidence.put("query", spec.sql());
++            if (!spec.bindings().isEmpty()) {
++                evidence.put("bindings", spec.bindings());
++            }
++        }
++        return evidence;
++    }
++
++    static String threshold(Rule rule) {
++        Rule.Params params = rule.params();
++        return switch (rule.type()) {
++            case UNIQUENESS, FOREIGN_KEY -> "violations = 0";
++            case NULL_RATE -> "≤ " + percent(params.maxRate());
++            case VALUE_RANGE -> params.allowed() != null && !params.allowed().isEmpty()
++                    ? "allowed: " + String.join(", ", params.allowed())
++                    : "∈ [" + params.min() + ", " + params.max() + "]";
++        };
++    }
++
++    private static String percent(BigDecimal ratio) {
++        return ratio.multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP).toPlainString() + "%";
++    }
++
++    private static String identifier(String value) {
++        if (value == null || !value.matches("[a-z][a-z0-9_]*")) {
++            throw new IllegalArgumentException("非法表名或列名：" + value);
++        }
++        return value;
++    }
++
++    private static SQLException sqlCause(Throwable failure) {
++        Throwable cursor = failure;
++        for (int depth = 0; cursor != null && depth < 20; depth++) {
++            if (cursor instanceof SQLException sql) {
++                return sql;
++            }
++            if (cursor.getCause() == cursor) {
++                break;
++            }
++            cursor = cursor.getCause();
++        }
++        return null;
++    }
++
++    private static String message(Throwable failure) {
++        String top = failure.getMessage() == null ? "" : failure.getMessage().strip();
++        SQLException sql = sqlCause(failure);
++        if (sql != null && sql.getMessage() != null && !sql.getMessage().isBlank()) {
++            String detail = sql.getMessage().strip();
++            if (!top.contains(detail)) {
++                top = top.isBlank() ? detail : top + "：" + detail;
++            }
++        }
++        if (top.isBlank()) {
++            top = failure.getClass().getSimpleName();
++        }
++        return top.length() > 500 ? top.substring(0, 500) + "…" : top;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/assertion/AssertionResultRepository.java b/backend/src/main/java/com/example/datatrust/assertion/AssertionResultRepository.java
+index 4172460..4b2bfab 100644
+--- a/backend/src/main/java/com/example/datatrust/assertion/AssertionResultRepository.java
++++ b/backend/src/main/java/com/example/datatrust/assertion/AssertionResultRepository.java
+@@ -7,5 +7,7 @@ public interface AssertionResultRepository extends JpaRepository<AssertionResult
+ 
+     List<AssertionResult> findByRunId(Long runId);
+ 
++    List<AssertionResult> findByRunIdOrderByIdAsc(Long runId);
++
+     List<AssertionResult> findByRunIdAndStatus(Long runId, String status);
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/assertion/AssertionService.java b/backend/src/main/java/com/example/datatrust/assertion/AssertionService.java
+new file mode 100644
+index 0000000..1e5debf
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/assertion/AssertionService.java
+@@ -0,0 +1,139 @@
++package com.example.datatrust.assertion;
++
++import com.example.datatrust.suite.TestRun;
++import com.example.datatrust.suite.TestRunRepository;
++import com.example.datatrust.suite.TestSuite;
++import com.example.datatrust.suite.TestSuiteRepository;
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.time.Instant;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * 运行收尾时的断言入口：按套件所属 pack 的 {@code rules.yaml} 执行全部规则，
++ * 按 {@code (run_id, rule_id)} 覆盖写入 {@code assertion_result}。
++ *
++ * <p>每条规则一次运行只保留一行，重跑覆盖同一行，不追加历史；
++ * 规则文件里删掉的旧规则会从该运行的结果里清理掉。
++ */
++@Service
++public class AssertionService {
++
++    private static final Logger log = LoggerFactory.getLogger(AssertionService.class);
++
++    private final TestRunRepository runs;
++    private final TestSuiteRepository suites;
++    private final RulePackLoader loader;
++    private final AssertionExecutor executor;
++    private final AssertionResultRepository results;
++    private final ObjectMapper json;
++
++    public AssertionService(
++            TestRunRepository runs,
++            TestSuiteRepository suites,
++            RulePackLoader loader,
++            AssertionExecutor executor,
++            AssertionResultRepository results,
++            ObjectMapper json) {
++        this.runs = runs;
++        this.suites = suites;
++        this.loader = loader;
++        this.executor = executor;
++        this.results = results;
++        this.json = json;
++    }
++
++    @Transactional
++    public List<AssertionResult> runForRun(long runId) {
++        TestRun run = runs.findById(runId).orElse(null);
++        if (run == null) {
++            return List.of();
++        }
++        TestSuite suite = suites.findById(run.getSuiteId()).orElse(null);
++        if (suite == null) {
++            return List.of();
++        }
++        String packId = packId(suite);
++        List<Rule> rules;
++        try {
++            rules = loader.load(packId);
++        } catch (RuntimeException failure) {
++            // 规则文件写坏时不让整次运行收尾失败：记录日志，保留已有结果，Gate 仍会评估。
++            log.warn("运行 {} 的断言规则加载失败（pack={}）：{}", runId, packId, failure.getMessage());
++            return results.findByRunIdOrderByIdAsc(runId);
++        }
++        if (rules.isEmpty()) {
++            return results.findByRunIdOrderByIdAsc(runId);
++        }
++
++        List<AssertionExecutor.RuleOutcome> outcomes = executor.execute(rules);
++        Map<String, AssertionResult> existing = new LinkedHashMap<>();
++        for (AssertionResult row : results.findByRunIdOrderByIdAsc(runId)) {
++            existing.put(row.getRuleId(), row);
++        }
++
++        String source = "packs/" + packId + "/rules.yaml";
++        Instant now = Instant.now();
++        List<AssertionResult> saved = new ArrayList<>(outcomes.size());
++        Set<String> seen = new LinkedHashSet<>();
++        for (AssertionExecutor.RuleOutcome outcome : outcomes) {
++            Rule rule = outcome.rule();
++            seen.add(rule.id());
++            AssertionResult row = existing.get(rule.id());
++            if (row == null) {
++                row = new AssertionResult();
++                row.setRunId(runId);
++                row.setRuleId(rule.id());
++            }
++            row.setRuleType(rule.type().name());
++            row.setTarget(rule.target());
++            row.setSeverity(rule.severity());
++            row.setStatus(outcome.status());
++            row.setActualValue(writeJson(outcome.actualValue()));
++            Map<String, Object> evidence = new LinkedHashMap<>(outcome.evidence());
++            evidence.putIfAbsent("scope", "sample");
++            evidence.put("source", source);
++            row.setEvidence(writeJson(evidence));
++            row.setCreatedAt(now);
++            saved.add(results.save(row));
++        }
++        existing.values().stream()
++                .filter(row -> row.getId() != null && !seen.contains(row.getRuleId()))
++                .forEach(results::delete);
++        return saved;
++    }
++
++    private String packId(TestSuite suite) {
++        try {
++            JsonNode definition = json.readTree(suite.getDefinition());
++            String source = definition.path("source").asText("");
++            if (source.startsWith("packs/")) {
++                String id = source.substring("packs/".length());
++                if (!id.isBlank() && !id.contains("/")) {
++                    return id;
++                }
++            }
++        } catch (JsonProcessingException ignored) {
++            // 快照损坏时回落到套件名。
++        }
++        return suite.getName();
++    }
++
++    private String writeJson(Object value) {
++        try {
++            return json.writeValueAsString(value);
++        } catch (JsonProcessingException ex) {
++            throw new IllegalStateException("断言结果序列化失败", ex);
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/assertion/Rule.java b/backend/src/main/java/com/example/datatrust/assertion/Rule.java
+new file mode 100644
+index 0000000..e95e5f0
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/assertion/Rule.java
+@@ -0,0 +1,23 @@
++package com.example.datatrust.assertion;
++
++import java.math.BigDecimal;
++import java.util.List;
++
++/**
++ * 一条数据断言规则，对应 {@code packs/{packId}/rules.yaml} 的 {@code rules[]}。
++ *
++ * <p>四种规则共用同一组可选参数，由 {@link RulePackLoader} 按类型校验必填项。
++ */
++public record Rule(String id, RuleType type, String target, Params params, String severity) {
++
++    public record Params(
++            List<String> columns,
++            List<String> childColumns,
++            String parentTable,
++            List<String> parentColumns,
++            BigDecimal maxRate,
++            Integer min,
++            Integer max,
++            List<String> allowed) {
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/assertion/RulePackLoader.java b/backend/src/main/java/com/example/datatrust/assertion/RulePackLoader.java
+new file mode 100644
+index 0000000..d8d77a5
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/assertion/RulePackLoader.java
+@@ -0,0 +1,164 @@
++package com.example.datatrust.assertion;
++
++import com.example.datatrust.config.PackLocator;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
++import java.io.IOException;
++import java.math.BigDecimal;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Set;
++import java.util.regex.Pattern;
++import org.springframework.stereotype.Component;
++
++/**
++ * 读取 {@code packs/{packId}/rules.yaml} 并做结构校验。
++ *
++ * <p>校验放在加载阶段而不是拼 SQL 时：规则文件写错应该在运行时立刻暴露，
++ * 并且所有表名/列名只允许 {@code [a-z][a-z0-9_]*}，拼进 SQL 前不接收任何自由文本。
++ */
++@Component
++public class RulePackLoader {
++
++    private static final Pattern IDENTIFIER = Pattern.compile("[a-z][a-z0-9_]*");
++    private static final Pattern RULE_ID = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
++    private static final Set<String> SEVERITIES = Set.of("CRITICAL", "HIGH", "MEDIUM", "LOW");
++    private static final BigDecimal ONE = BigDecimal.ONE;
++
++    private final PackLocator packs;
++    private final ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
++
++    public RulePackLoader(PackLocator packs) {
++        this.packs = packs;
++    }
++
++    /** 读取指定 pack 的规则；文件不存在时返回空列表。 */
++    public List<Rule> load(String packId) {
++        Path file = packs.packDir(packId).resolve("rules.yaml");
++        if (!Files.isRegularFile(file)) {
++            return List.of();
++        }
++        try {
++            return parse(yaml.readTree(file.toFile()));
++        } catch (IOException ex) {
++            throw new IllegalStateException("读取 rules.yaml 失败：" + file + "：" + ex.getMessage(), ex);
++        }
++    }
++
++    /** 解析并校验已读入的 YAML 树，便于测试直接构造输入。 */
++    public List<Rule> parse(JsonNode root) {
++        if (root == null || !root.path("rules").isArray()) {
++            throw new IllegalStateException("rules.yaml 缺少 rules 数组");
++        }
++        List<Rule> rules = new ArrayList<>();
++        Set<String> ids = new HashSet<>();
++        for (JsonNode node : root.path("rules")) {
++            Rule rule = yaml.convertValue(node, Rule.class);
++            validate(rule);
++            if (!ids.add(rule.id())) {
++                throw new IllegalStateException("rules.yaml 存在重复规则 id：" + rule.id());
++            }
++            rules.add(rule);
++        }
++        return List.copyOf(rules);
++    }
++
++    private static void validate(Rule rule) {
++        if (rule.id() == null || !RULE_ID.matcher(rule.id()).matches()) {
++            throw new IllegalStateException("规则 id 非法：" + rule.id());
++        }
++        if (rule.type() == null) {
++            throw new IllegalStateException("规则 " + rule.id() + " 缺少 type");
++        }
++        if (rule.severity() == null || !SEVERITIES.contains(rule.severity())) {
++            throw new IllegalStateException("规则 " + rule.id() + " 的 severity 必须是 " + SEVERITIES);
++        }
++        if (rule.params() == null) {
++            throw new IllegalStateException("规则 " + rule.id() + " 缺少 params");
++        }
++        String[] target = target(rule);
++        Rule.Params params = rule.params();
++        switch (rule.type()) {
++            case UNIQUENESS -> {
++                requireTableOnly(rule, target);
++                requireIdentifiers(rule, "columns", params.columns());
++            }
++            case FOREIGN_KEY -> {
++                requireTableOnly(rule, target);
++                requireIdentifiers(rule, "childColumns", params.childColumns());
++                requireIdentifiers(rule, "parentColumns", params.parentColumns());
++                if (params.childColumns().size() != params.parentColumns().size()) {
++                    throw new IllegalStateException("规则 " + rule.id() + " 的 childColumns 与 parentColumns 数量必须一致");
++                }
++                identifier(rule, "parentTable", params.parentTable());
++            }
++            case NULL_RATE -> {
++                requireColumn(rule, target);
++                BigDecimal maxRate = params.maxRate();
++                if (maxRate == null || maxRate.signum() < 0 || maxRate.compareTo(ONE) > 0) {
++                    throw new IllegalStateException("规则 " + rule.id() + " 的 maxRate 必须在 [0, 1] 内");
++                }
++            }
++            case VALUE_RANGE -> {
++                requireColumn(rule, target);
++                boolean hasAllowed = params.allowed() != null && !params.allowed().isEmpty();
++                boolean hasRange = params.min() != null || params.max() != null;
++                if (hasAllowed == hasRange) {
++                    throw new IllegalStateException("规则 " + rule.id() + " 必须且只能提供 allowed 或 min/max 之一");
++                }
++                if (hasAllowed) {
++                    if (params.allowed().stream().anyMatch(value -> value == null || value.isBlank())) {
++                        throw new IllegalStateException("规则 " + rule.id() + " 的 allowed 不能包含空值");
++                    }
++                } else if (params.min() == null || params.max() == null || params.min() > params.max()) {
++                    throw new IllegalStateException("规则 " + rule.id() + " 的 min/max 不完整或 min > max");
++                }
++            }
++        }
++    }
++
++    private static String[] target(Rule rule) {
++        if (rule.target() == null || rule.target().isBlank()) {
++            throw new IllegalStateException("规则 " + rule.id() + " 缺少 target");
++        }
++        String[] parts = rule.target().split("\\.", -1);
++        if (parts.length < 1 || parts.length > 2) {
++            throw new IllegalStateException("规则 " + rule.id() + " 的 target 必须是 table 或 table.column：" + rule.target());
++        }
++        for (String part : parts) {
++            identifier(rule, "target", part);
++        }
++        return parts;
++    }
++
++    private static void requireTableOnly(Rule rule, String[] target) {
++        if (target.length != 1) {
++            throw new IllegalStateException("规则 " + rule.id() + " 的 target 必须是表名：" + rule.target());
++        }
++    }
++
++    private static void requireColumn(Rule rule, String[] target) {
++        if (target.length != 2) {
++            throw new IllegalStateException("规则 " + rule.id() + " 的 target 必须是 table.column：" + rule.target());
++        }
++    }
++
++    private static void requireIdentifiers(Rule rule, String field, List<String> values) {
++        if (values == null || values.isEmpty()) {
++            throw new IllegalStateException("规则 " + rule.id() + " 缺少 params." + field);
++        }
++        for (String value : values) {
++            identifier(rule, field, value);
++        }
++    }
++
++    private static void identifier(Rule rule, String field, String value) {
++        if (value == null || !IDENTIFIER.matcher(value).matches()) {
++            throw new IllegalStateException("规则 " + rule.id() + " 的 " + field + " 含非法表名或列名：" + value);
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/assertion/RuleType.java b/backend/src/main/java/com/example/datatrust/assertion/RuleType.java
+new file mode 100644
+index 0000000..e12bab7
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/assertion/RuleType.java
+@@ -0,0 +1,9 @@
++package com.example.datatrust.assertion;
++
++/** {@code rules.yaml} 支持的四种断言类型，语义见 {@code docs/contracts.md} §5。 */
++public enum RuleType {
++    UNIQUENESS,
++    FOREIGN_KEY,
++    NULL_RATE,
++    VALUE_RANGE
++}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresConnections.java b/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresConnections.java
+index b100d57..6a75b1f 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresConnections.java
++++ b/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresConnections.java
+@@ -17,15 +17,15 @@ import org.springframework.stereotype.Component;
+ 
+ /** 首次查询时读取已注册的引擎配置，独立于平台元数据库的连接池。 */
+ @Component
+-final class PostgresConnections {
++public final class PostgresConnections {
+     private final EngineProfileRepository profiles;
+     private final ObjectMapper json;
+     private final Environment environment;
+     private final ExecutorProperties defaults;
+     private HikariDataSource pool;
+ 
+-    PostgresConnections(EngineProfileRepository profiles, ObjectMapper json,
+-                        Environment environment, ExecutorProperties defaults) {
++    public PostgresConnections(EngineProfileRepository profiles, ObjectMapper json,
++                           Environment environment, ExecutorProperties defaults) {
+         this.profiles = profiles;
+         this.json = json;
+         this.environment = environment;
+@@ -60,11 +60,11 @@ final class PostgresConnections {
+     }
+ 
+     @FunctionalInterface
+-    interface Read<T> {
++    public interface Read<T> {
+         T run(Connection connection) throws SQLException;
+     }
+ 
+-    <T> T read(String caseId, int timeoutMs, Read<T> operation) {
++    public <T> T read(String caseId, int timeoutMs, Read<T> operation) {
+         int limit = timeoutMs > 0 ? timeoutMs : defaults.defaultTimeoutMs();
+         try (Connection connection = pool().getConnection()) {
+             try {
+@@ -95,7 +95,7 @@ final class PostgresConnections {
+     }
+ 
+     @PreDestroy
+-    synchronized void close() {
++    public synchronized void close() {
+         if (pool != null) {
+             pool.close();
+             pool = null;
+diff --git a/backend/src/main/java/com/example/datatrust/gate/AcceptanceService.java b/backend/src/main/java/com/example/datatrust/gate/AcceptanceService.java
+index b8db527..72cffea 100644
+--- a/backend/src/main/java/com/example/datatrust/gate/AcceptanceService.java
++++ b/backend/src/main/java/com/example/datatrust/gate/AcceptanceService.java
+@@ -1,29 +1,33 @@
+ package com.example.datatrust.gate;
+ 
++import com.example.datatrust.assertion.AssertionService;
+ import com.example.datatrust.issue.IssueReconciler;
+ import com.example.datatrust.web.dto.GateView;
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
+ 
+ /**
+- * 运行收尾的唯一入口：先同步问题台账，再判定 Gate。
++ * 运行收尾的唯一入口：先跑数据断言，再同步问题台账，最后判定 Gate。
+  *
+- * <p>M3 在编排结束时调用 {@link #onRunFinished(long)} 即可，不需要知道 Gate 与问题台账的内部结构。
+- * 顺序固定为“先建单、再判定”，这样 Gate 才能看到本次失败产生的 {@code OPEN} 问题。
++ * <p>M3 在编排结束时调用 {@link #onRunFinished(long)} 即可，不需要知道断言、Gate 与问题台账的内部结构。
++ * 顺序固定为「先断言、再建单、再判定」，这样 Gate 才能看到本次失败产生的 {@code OPEN} 问题与断言结论。
+  */
+ @Service
+ public class AcceptanceService {
+ 
++    private final AssertionService assertions;
+     private final IssueReconciler issues;
+     private final GateService gates;
+ 
+-    public AcceptanceService(IssueReconciler issues, GateService gates) {
++    public AcceptanceService(AssertionService assertions, IssueReconciler issues, GateService gates) {
++        this.assertions = assertions;
+         this.issues = issues;
+         this.gates = gates;
+     }
+ 
+     @Transactional
+     public GateView onRunFinished(long runId) {
++        assertions.runForRun(runId);
+         issues.reconcile(runId);
+         return gates.evaluate(runId);
+     }
+diff --git a/backend/src/main/java/com/example/datatrust/suite/RunService.java b/backend/src/main/java/com/example/datatrust/suite/RunService.java
+index b230fdb..5b84e0a 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/RunService.java
++++ b/backend/src/main/java/com/example/datatrust/suite/RunService.java
+@@ -174,7 +174,7 @@ public class RunService {
+     @Transactional(readOnly = true)
+     public List<AssertionResultView> assertions(long runId) {
+         requireRun(runId);
+-        return assertionResults.findByRunId(runId).stream()
++        return assertionResults.findByRunIdOrderByIdAsc(runId).stream()
+                 .map(this::toAssertionView)
+                 .toList();
+     }
+diff --git a/backend/src/test/java/com/example/datatrust/assertion/AssertionExecutorTest.java b/backend/src/test/java/com/example/datatrust/assertion/AssertionExecutorTest.java
+new file mode 100644
+index 0000000..112224d
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/assertion/AssertionExecutorTest.java
+@@ -0,0 +1,205 @@
++package com.example.datatrust.assertion;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.postgres.PostgresConnections;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.math.BigDecimal;
++import java.sql.DriverManager;
++import java.util.List;
++import java.util.Map;
++import java.util.Optional;
++import org.junit.jupiter.api.AfterAll;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.Test;
++import org.springframework.mock.env.MockEnvironment;
++import org.testcontainers.containers.PostgreSQLContainer;
++import org.testcontainers.junit.jupiter.Container;
++import org.testcontainers.junit.jupiter.Testcontainers;
++
++/** 四种规则类型在真实 PostgreSQL 上的语义与边界。 */
++@Testcontainers(disabledWithoutDocker = true)
++class AssertionExecutorTest {
++
++    @Container
++    static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:16-alpine");
++
++    private static final ExecutorProperties DEFAULTS = new ExecutorProperties(10_000, 100);
++    private static PostgresConnections connections;
++    private static AssertionExecutor executor;
++
++    @BeforeAll
++    static void setup() throws Exception {
++        try (var c = DriverManager.getConnection(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
++             var s = c.createStatement()) {
++            s.execute("CREATE TABLE product (asin text, v8_class text)");
++            s.execute("CREATE TABLE review (review_id text, asin text, rating numeric, review_date date)");
++            s.execute("CREATE TABLE genre_dim (genre_id int)");
++            s.execute("CREATE TABLE product_genre (asin text, genre_id int, source text)");
++            s.execute("CREATE TABLE empty_t (x int)");
++
++            s.execute("INSERT INTO product VALUES ('p1','movie'), ('p1','movie'), ('p2','unknown_class'), ('p3',NULL)");
++            s.execute("INSERT INTO genre_dim VALUES (1), (2)");
++            s.execute("INSERT INTO product_genre VALUES ('p1',1,'a'), ('p1',1,'a'), ('p1',2,'a'), ('p1',2,'b'), "
++                    + "(NULL,1,'a'), ('p1',9,'a')");
++            s.execute("INSERT INTO review VALUES ('r1','p1',5,'2020-01-01'), ('r2','missing',0,NULL), "
++                    + "('r3',NULL,NULL,'2020-01-02'), (NULL,'p1',4,'2020-01-03')");
++        }
++        connections = connect(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
++        executor = new AssertionExecutor(connections, DEFAULTS);
++    }
++
++    static PostgresConnections connect(String url, String user, String password) throws Exception {
++        var repo = mock(EngineProfileRepository.class);
++        var json = new ObjectMapper();
++        var profile = new EngineProfile();
++        profile.setConfig(json.writeValueAsString(Map.of("url", url, "username", user,
++                "passwordRef", "${POSTGRES_PASSWORD}")));
++        when(repo.findByName("postgres")).thenReturn(Optional.of(profile));
++        return new PostgresConnections(repo, json,
++                new MockEnvironment().withProperty("POSTGRES_PASSWORD", password), DEFAULTS);
++    }
++
++    @AfterAll
++    static void closePool() {
++        if (connections != null) {
++            connections.close();
++        }
++    }
++
++    private static Rule.Params uniqueness(String... columns) {
++        return new Rule.Params(List.of(columns), null, null, null, null, null, null, null);
++    }
++
++    private static Rule.Params foreignKey(List<String> child, String parentTable, List<String> parent) {
++        return new Rule.Params(null, child, parentTable, parent, null, null, null, null);
++    }
++
++    private static Rule.Params nullRate(String maxRate) {
++        return new Rule.Params(null, null, null, null, new BigDecimal(maxRate), null, null, null);
++    }
++
++    private static Rule.Params range(Integer min, Integer max) {
++        return new Rule.Params(null, null, null, null, null, min, max, null);
++    }
++
++    private static Rule.Params allowed(String... values) {
++        return new Rule.Params(null, null, null, null, null, null, null, List.of(values));
++    }
++
++    private static Rule rule(String id, RuleType type, String target, Rule.Params params) {
++        return new Rule(id, type, target, params, type == RuleType.UNIQUENESS ? "CRITICAL" : "HIGH");
++    }
++
++    @Test
++    void uniquenessIgnoresNullsAndCountsDuplicateCompositeTuples() {
++        var outcomes = executor.execute(List.of(
++                rule("u_asin", RuleType.UNIQUENESS, "product", uniqueness("asin")),
++                rule("u_composite", RuleType.UNIQUENESS, "product_genre", uniqueness("asin", "genre_id", "source")),
++                rule("u_ok", RuleType.UNIQUENESS, "review", uniqueness("review_id"))));
++        assertThat(outcomes.get(0).status()).isEqualTo("FAIL");
++        assertThat(outcomes.get(0).sampleSize()).isEqualTo(4);
++        assertThat(outcomes.get(0).observed()).isEqualTo(1);
++        assertThat(outcomes.get(0).actualValue()).containsEntry("violations", 1L);
++        assertThat(outcomes.get(0).evidence()).containsEntry("scope", "sample")
++                .containsEntry("metric", "violations").containsKey("query");
++
++        assertThat(outcomes.get(1).status()).isEqualTo("FAIL");
++        assertThat(outcomes.get(1).sampleSize()).isEqualTo(6);
++        assertThat(outcomes.get(1).observed()).isEqualTo(1);
++
++        // review_id 四行里有一个 NULL 不参与唯一性，其余三个互不相同
++        assertThat(outcomes.get(2).status()).isEqualTo("PASS");
++        assertThat(outcomes.get(2).observed()).isZero();
++    }
++
++    @Test
++    void foreignKeyOnlyChecksNonNullChildKeys() {
++        var outcomes = executor.execute(List.of(
++                rule("fk_review", RuleType.FOREIGN_KEY, "review",
++                        foreignKey(List.of("asin"), "product", List.of("asin"))),
++                rule("fk_genre", RuleType.FOREIGN_KEY, "product_genre",
++                        foreignKey(List.of("genre_id"), "genre_dim", List.of("genre_id")))));
++        assertThat(outcomes.get(0).status()).isEqualTo("FAIL");
++        assertThat(outcomes.get(0).sampleSize()).isEqualTo(4);
++        assertThat(outcomes.get(0).observed()).isEqualTo(1); // r2 -> missing；r3 的 NULL 不计
++        assertThat(outcomes.get(0).evidence()).containsEntry("threshold", "violations = 0");
++
++        assertThat(outcomes.get(1).status()).isEqualTo("FAIL");
++        assertThat(outcomes.get(1).observed()).isEqualTo(1); // ('p1', 9, 'a')
++    }
++
++    @Test
++    void nullRateComparesAgainstMaxRateAndFailsOnEmptyTable() {
++        var outcomes = executor.execute(List.of(
++                rule("nr_pass", RuleType.NULL_RATE, "review.rating", nullRate("0.25")),
++                rule("nr_fail", RuleType.NULL_RATE, "review.rating", nullRate("0.20")),
++                rule("nr_empty", RuleType.NULL_RATE, "empty_t.x", nullRate("1.0"))));
++        assertThat(outcomes.get(0).status()).isEqualTo("PASS");
++        assertThat(outcomes.get(0).sampleSize()).isEqualTo(4);
++        assertThat(outcomes.get(0).observed()).isEqualTo(1);
++        assertThat(outcomes.get(0).actualValue()).containsEntry("nulls", 1L)
++                .containsEntry("rate", new BigDecimal("0.250000")).containsEntry("value", "25.00%");
++        assertThat(outcomes.get(0).evidence()).containsEntry("threshold", "≤ 25.00%");
++
++        assertThat(outcomes.get(1).status()).isEqualTo("FAIL");
++        assertThat(outcomes.get(1).observed()).isEqualTo(1);
++
++        assertThat(outcomes.get(2).status()).isEqualTo("FAIL");
++        assertThat(outcomes.get(2).sampleSize()).isZero();
++        assertThat(outcomes.get(2).evidence().get("message").toString()).contains("没有样本");
++    }
++
++    @Test
++    void valueRangeHandlesBoundsEnumerationsAndNulls() {
++        var outcomes = executor.execute(List.of(
++                rule("range_fail", RuleType.VALUE_RANGE, "review.rating", range(1, 5)),
++                rule("range_ok", RuleType.VALUE_RANGE, "review.rating", range(0, 5)),
++                rule("enum_fail", RuleType.VALUE_RANGE, "product.v8_class", allowed("movie", "series"))));
++        assertThat(outcomes.get(0).status()).isEqualTo("FAIL");
++        assertThat(outcomes.get(0).observed()).isEqualTo(1); // rating = 0；NULL 不计
++        assertThat(outcomes.get(0).evidence()).containsEntry("threshold", "∈ [1, 5]");
++        assertThat(outcomes.get(0).evidence()).containsEntry("bindings", Map.of("min", 1, "max", 5));
++
++        assertThat(outcomes.get(1).status()).isEqualTo("PASS");
++
++        assertThat(outcomes.get(2).status()).isEqualTo("FAIL");
++        assertThat(outcomes.get(2).observed()).isEqualTo(1); // unknown_class；NULL 不计
++        assertThat(outcomes.get(2).evidence()).containsEntry("threshold", "allowed: movie, series");
++        assertThat(outcomes.get(2).evidence()).containsEntry("bindings",
++                Map.of("allowed", List.of("movie", "series")));
++    }
++
++    @Test
++    void brokenSqlMarksOnlyThatRuleErrorAndMissingEngineSkipsEverything() {
++        var outcomes = executor.execute(List.of(
++                rule("missing_table", RuleType.UNIQUENESS, "no_such_table", uniqueness("id")),
++                rule("still_runs", RuleType.UNIQUENESS, "review", uniqueness("review_id"))));
++        assertThat(outcomes.get(0).status()).isEqualTo("ERROR");
++        assertThat(outcomes.get(0).evidence()).containsKey("reason").containsKey("query");
++        assertThat(outcomes.get(0).actualValue()).containsEntry("value", "ERROR");
++        assertThat(outcomes.get(1).status()).isEqualTo("PASS");
++
++        // 没有注册 postgres 引擎配置：连接不可用，整批 SKIPPED 而不是逐条重试超时
++        var repo = mock(EngineProfileRepository.class);
++        when(repo.findByName("postgres")).thenReturn(Optional.empty());
++        var offline = new PostgresConnections(repo, new ObjectMapper(),
++                new MockEnvironment().withProperty("POSTGRES_PASSWORD", "x"), DEFAULTS);
++        try {
++            var skipped = new AssertionExecutor(offline, DEFAULTS).execute(List.of(
++                    rule("a", RuleType.NULL_RATE, "review.rating", nullRate("0.0")),
++                    rule("b", RuleType.NULL_RATE, "review.rating", nullRate("0.0"))));
++            assertThat(skipped).allSatisfy(outcome -> {
++                assertThat(outcome.status()).isEqualTo("SKIPPED");
++                assertThat(outcome.evidence()).containsEntry("scope", "sample").containsKey("reason");
++            });
++        } finally {
++            offline.close();
++        }
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/assertion/AssertionSampleIT.java b/backend/src/test/java/com/example/datatrust/assertion/AssertionSampleIT.java
+new file mode 100644
+index 0000000..a0d8568
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/assertion/AssertionSampleIT.java
+@@ -0,0 +1,80 @@
++package com.example.datatrust.assertion;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.config.PackProperties;
++import com.example.datatrust.executor.postgres.PostgresConnections;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
++import java.nio.file.Path;
++import java.util.Map;
++import java.util.Optional;
++import org.junit.jupiter.api.AfterAll;
++import org.junit.jupiter.api.BeforeAll;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.TestInstance;
++import org.springframework.core.env.StandardEnvironment;
++
++/**
++ * 手动运行 {@code mvn -f backend/pom.xml -Dtest=AssertionSampleIT test}。
++ * 只读连接现有抽样库 {@code movie_dw_sample}，核对 24 条规则全部 PASS；不建表、不写库。
++ */
++@TestInstance(TestInstance.Lifecycle.PER_CLASS)
++class AssertionSampleIT {
++
++    private final Path pack = Path.of("../packs/movie-dw");
++    private PostgresConnections connections;
++
++    @BeforeAll
++    void openSample() throws Exception {
++        var config = new ObjectMapper(new YAMLFactory())
++                .readTree(pack.resolve("engines/postgres.yaml").toFile()).required("engine");
++        var json = new ObjectMapper();
++        var profile = new EngineProfile();
++        profile.setConfig(json.writeValueAsString(Map.of(
++                "url", config.required("url").asText(),
++                "username", config.required("username").asText(),
++                "passwordRef", config.required("password").asText(),
++                "timeoutMs", config.required("timeoutMs").asInt(),
++                "maxRows", config.required("maxRows").asInt())));
++        var profiles = mock(EngineProfileRepository.class);
++        when(profiles.findByName("postgres")).thenReturn(Optional.of(profile));
++        connections = new PostgresConnections(profiles, json, new StandardEnvironment(),
++                new ExecutorProperties(60_000, 10_000));
++    }
++
++    @AfterAll
++    void closePool() {
++        if (connections != null) {
++            connections.close();
++        }
++    }
++
++    @Test
++    void allTwentyFourRulesPassOnTheSampleDatabase() {
++        var loader = new RulePackLoader(new PackLocator(new PackProperties(pack.getParent().toString())));
++        var rules = loader.load("movie-dw");
++        assertThat(rules).hasSize(24);
++        var executor = new AssertionExecutor(connections, new ExecutorProperties(60_000, 10_000));
++        var outcomes = executor.execute(rules);
++
++        assertThat(outcomes).hasSize(24);
++        for (var outcome : outcomes) {
++            System.out.printf("scope=sample rule=%s status=%s rows=%d observed=%d threshold=%s%n",
++                    outcome.rule().id(), outcome.status(), outcome.sampleSize(), outcome.observed(),
++                    outcome.threshold());
++        }
++        assertThat(outcomes).allSatisfy(outcome -> {
++            assertThat(outcome.sampleSize()).as("%s 没有样本", outcome.rule().id()).isPositive();
++            assertThat(outcome.status()).as("%s: %s", outcome.rule().id(), outcome.evidence().get("message"))
++                    .isEqualTo("PASS");
++            assertThat(outcome.evidence()).containsEntry("scope", "sample");
++        });
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/assertion/AssertionServiceTest.java b/backend/src/test/java/com/example/datatrust/assertion/AssertionServiceTest.java
+new file mode 100644
+index 0000000..317977f
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/assertion/AssertionServiceTest.java
+@@ -0,0 +1,150 @@
++package com.example.datatrust.assertion;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.suite.TestRun;
++import com.example.datatrust.suite.TestRunRepository;
++import com.example.datatrust.suite.TestSuite;
++import com.example.datatrust.suite.TestSuiteRepository;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.math.BigDecimal;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Optional;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.mockito.ArgumentCaptor;
++
++class AssertionServiceTest {
++
++    private final TestRunRepository runs = mock(TestRunRepository.class);
++    private final TestSuiteRepository suites = mock(TestSuiteRepository.class);
++    private final RulePackLoader loader = mock(RulePackLoader.class);
++    private final AssertionExecutor executor = mock(AssertionExecutor.class);
++    private final AssertionResultRepository results = mock(AssertionResultRepository.class);
++    private final ObjectMapper json = new ObjectMapper();
++    private AssertionService service;
++
++    @BeforeEach
++    void setUp() {
++        service = new AssertionService(runs, suites, loader, executor, results, json);
++    }
++
++    @Test
++    void upsertsByRunAndRuleOverwritesExistingAndDeletesStaleRules() throws Exception {
++        TestRun run = new TestRun();
++        run.setId(7L);
++        run.setSuiteId(3L);
++        when(runs.findById(7L)).thenReturn(Optional.of(run));
++        TestSuite suite = new TestSuite();
++        suite.setId(3L);
++        suite.setName("movie-dw");
++        suite.setDefinition("{\"source\":\"packs/movie-dw\"}");
++        when(suites.findById(3L)).thenReturn(Optional.of(suite));
++
++        Rule uniqueness = new Rule("PK_product_asin", RuleType.UNIQUENESS, "product",
++                new Rule.Params(List.of("asin"), null, null, null, null, null, null, null), "CRITICAL");
++        Rule nullRate = new Rule("null_entity_year", RuleType.NULL_RATE, "entity.year",
++                new Rule.Params(null, null, null, null, new BigDecimal("0.65"), null, null, null), "MEDIUM");
++        when(loader.load("movie-dw")).thenReturn(List.of(uniqueness, nullRate));
++
++        Map<String, Object> actual = new LinkedHashMap<>();
++        actual.put("violations", 0L);
++        actual.put("value", 0L);
++        Map<String, Object> evidence = new LinkedHashMap<>();
++        evidence.put("scope", "sample");
++        evidence.put("sampleSize", 10228);
++        evidence.put("threshold", "violations = 0");
++        evidence.put("query", "SELECT count(*) AS total, 0 AS observed FROM product");
++        when(executor.execute(List.of(uniqueness, nullRate))).thenReturn(List.of(
++                new AssertionExecutor.RuleOutcome(uniqueness, "PASS", 10228, 0, "violations",
++                        "violations = 0", actual, evidence),
++                new AssertionExecutor.RuleOutcome(nullRate, "PASS", 5000, 0, "nulls",
++                        "≤ 65.00%", Map.of("value", "0.00%", "nulls", 0L, "rate", BigDecimal.ZERO),
++                        new LinkedHashMap<>(Map.of("scope", "sample", "threshold", "≤ 65.00%")))));
++
++        AssertionResult existing = new AssertionResult();
++        existing.setId(11L);
++        existing.setRunId(7L);
++        existing.setRuleId("PK_product_asin");
++        existing.setStatus("FAIL");
++        AssertionResult stale = new AssertionResult();
++        stale.setId(12L);
++        stale.setRunId(7L);
++        stale.setRuleId("removed_rule");
++        when(results.findByRunIdOrderByIdAsc(7L)).thenReturn(List.of(existing, stale));
++        when(results.save(any(AssertionResult.class))).thenAnswer(call -> call.getArgument(0));
++
++        var saved = service.runForRun(7L);
++
++        assertThat(saved).hasSize(2);
++        verify(results).save(existing);
++        assertThat(existing.getId()).isEqualTo(11L);
++        assertThat(existing.getRunId()).isEqualTo(7L);
++        assertThat(existing.getRuleId()).isEqualTo("PK_product_asin");
++        assertThat(existing.getRuleType()).isEqualTo("UNIQUENESS");
++        assertThat(existing.getTarget()).isEqualTo("product");
++        assertThat(existing.getSeverity()).isEqualTo("CRITICAL");
++        assertThat(existing.getStatus()).isEqualTo("PASS");
++        assertThat(json.readTree(existing.getActualValue()).path("violations").asInt()).isZero();
++        var storedEvidence = json.readTree(existing.getEvidence());
++        assertThat(storedEvidence.path("scope").asText()).isEqualTo("sample");
++        assertThat(storedEvidence.path("source").asText()).isEqualTo("packs/movie-dw/rules.yaml");
++        assertThat(storedEvidence.path("sampleSize").asInt()).isEqualTo(10228);
++
++        ArgumentCaptor<AssertionResult> savedRows = ArgumentCaptor.forClass(AssertionResult.class);
++        verify(results, org.mockito.Mockito.times(2)).save(savedRows.capture());
++        assertThat(savedRows.getAllValues().get(0)).isSameAs(existing);
++        AssertionResult fresh = savedRows.getAllValues().get(1);
++        assertThat(fresh.getRunId()).isEqualTo(7L);
++        assertThat(fresh.getRuleId()).isEqualTo("null_entity_year");
++        assertThat(fresh.getRuleType()).isEqualTo("NULL_RATE");
++        assertThat(fresh.getStatus()).isEqualTo("PASS");
++        assertThat(json.readTree(fresh.getEvidence()).path("source").asText())
++                .isEqualTo("packs/movie-dw/rules.yaml");
++
++        verify(results).delete(stale);
++    }
++
++    @Test
++    void malformedRulesFileDoesNotBreakRunFinish() {
++        TestRun run = new TestRun();
++        run.setId(8L);
++        run.setSuiteId(4L);
++        when(runs.findById(8L)).thenReturn(Optional.of(run));
++        TestSuite suite = new TestSuite();
++        suite.setId(4L);
++        suite.setName("movie-dw");
++        suite.setDefinition("{}");
++        when(suites.findById(4L)).thenReturn(Optional.of(suite));
++        when(loader.load("movie-dw")).thenThrow(new IllegalStateException("rules.yaml 缺少 rules 数组"));
++        AssertionResult previous = new AssertionResult();
++        previous.setId(21L);
++        when(results.findByRunIdOrderByIdAsc(8L)).thenReturn(List.of(previous));
++
++        assertThat(service.runForRun(8L)).containsExactly(previous);
++        verify(executor, never()).execute(any());
++        verify(results, never()).save(any());
++    }
++
++    @Test
++    void unknownRunOrSuiteIsANoOp() {
++        when(runs.findById(99L)).thenReturn(Optional.empty());
++        assertThat(service.runForRun(99L)).isEmpty();
++        verify(loader, never()).load(any());
++
++        TestRun run = new TestRun();
++        run.setId(10L);
++        run.setSuiteId(404L);
++        when(runs.findById(10L)).thenReturn(Optional.of(run));
++        when(suites.findById(404L)).thenReturn(Optional.empty());
++        assertThat(service.runForRun(10L)).isEmpty();
++        verify(loader, never()).load(any());
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/assertion/RulePackLoaderTest.java b/backend/src/test/java/com/example/datatrust/assertion/RulePackLoaderTest.java
+new file mode 100644
+index 0000000..1a2b1e6
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/assertion/RulePackLoaderTest.java
+@@ -0,0 +1,164 @@
++package com.example.datatrust.assertion;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.config.PackProperties;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
++import java.math.BigDecimal;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.Map;
++import java.util.function.Function;
++import java.util.stream.Collectors;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.io.TempDir;
++
++class RulePackLoaderTest {
++
++    private final RulePackLoader loader =
++            new RulePackLoader(new PackLocator(new PackProperties("../packs")));
++    private final ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
++
++    @Test
++    void loadsTheTwentyFourMovieRules() {
++        var rules = loader.load("movie-dw");
++        assertThat(rules).hasSize(24);
++        assertThat(rules).extracting(Rule::id).doesNotHaveDuplicates().doesNotContainNull();
++        var counts = rules.stream().collect(Collectors.groupingBy(Rule::type, Collectors.counting()));
++        assertThat(counts).isEqualTo(Map.of(
++                RuleType.UNIQUENESS, 10L,
++                RuleType.FOREIGN_KEY, 7L,
++                RuleType.NULL_RATE, 4L,
++                RuleType.VALUE_RANGE, 3L));
++        assertThat(rules).allSatisfy(rule ->
++                assertThat(rule.severity()).isIn("CRITICAL", "HIGH", "MEDIUM", "LOW"));
++        assertThat(rules).filteredOn(rule -> rule.type() == RuleType.UNIQUENESS)
++                .allSatisfy(rule -> assertThat(rule.severity()).isEqualTo("CRITICAL"));
++    }
++
++    @Test
++    void preservesCompositeKeysThresholdsAndEnumerations() {
++        var byId = loader.load("movie-dw").stream()
++                .collect(Collectors.toMap(Rule::id, Function.identity()));
++        assertThat(byId.get("PK_product_genre").params().columns()).containsExactly("asin", "genre_id", "source");
++        assertThat(byId.get("PK_entity_genre").params().columns()).containsExactly("entity_id", "genre_id", "source");
++        assertThat(byId.get("PK_person_alias").params().columns()).containsExactly("person_id", "raw_name");
++        assertThat(byId.get("PK_entity_person").params().columns()).containsExactly("entity_id", "person_id", "role");
++        assertThat(byId.get("PK_entity_product_asin").params().columns()).containsExactly("asin");
++
++        assertThat(byId.get("null_entity_year").params().maxRate()).isEqualByComparingTo(new BigDecimal("0.65"));
++        assertThat(byId.get("null_review_rating").params().maxRate()).isEqualByComparingTo(BigDecimal.ZERO);
++        assertThat(byId.get("rating_range").params().min()).isEqualTo(1);
++        assertThat(byId.get("rating_range").params().max()).isEqualTo(5);
++        assertThat(byId.get("role_enum").params().allowed()).containsExactlyInAnyOrder("actor", "director");
++        assertThat(byId.get("v8_class_enum").params().allowed()).containsExactlyInAnyOrder(
++                "movie", "not_applicable", "non_movie", "series", "concert_or_other", "collection", "uncertain");
++        assertThat(byId.get("FK_review_asin").params().parentTable()).isEqualTo("product");
++        assertThat(byId.get("FK_review_asin").params().childColumns()).containsExactly("asin");
++        assertThat(byId.get("FK_review_asin").params().parentColumns()).containsExactly("asin");
++    }
++
++    @Test
++    void missingRulesFileMeansNoAssertions(@TempDir Path root) throws Exception {
++        Files.createDirectories(root.resolve("empty-pack"));
++        Files.writeString(root.resolve("empty-pack/suite.yaml"), "suite: {id: empty}\n");
++        var local = new RulePackLoader(new PackLocator(new PackProperties(root.toString())));
++        assertThat(local.load("empty-pack")).isEmpty();
++    }
++
++    @Test
++    void rejectsInvalidRulesWithClearMessages() {
++        assertThatThrownBy(() -> parse("""
++                rules:
++                  - id: bad_name
++                    type: UNIQUENESS
++                    target: product
++                    params: { columns: ["asin; DROP TABLE product"] }
++                    severity: CRITICAL
++                """)).hasMessageContaining("非法表名或列名");
++        assertThatThrownBy(() -> parse("""
++                rules:
++                  - id: dup
++                    type: NULL_RATE
++                    target: review.rating
++                    params: { maxRate: 0.0 }
++                    severity: HIGH
++                  - id: dup
++                    type: NULL_RATE
++                    target: review.rating
++                    params: { maxRate: 0.0 }
++                    severity: HIGH
++                """)).hasMessageContaining("重复规则 id");
++        assertThatThrownBy(() -> parse("""
++                rules:
++                  - id: x
++                    type: NULL_RATE
++                    target: review.rating
++                    params: { maxRate: 0.0 }
++                    severity: URGENT
++                """)).hasMessageContaining("severity");
++        assertThatThrownBy(() -> parse("""
++                rules:
++                  - id: x
++                    type: NULL_RATE
++                    target: review
++                    params: { maxRate: 0.0 }
++                    severity: HIGH
++                """)).hasMessageContaining("table.column");
++        assertThatThrownBy(() -> parse("""
++                rules:
++                  - id: x
++                    type: NULL_RATE
++                    target: review.rating
++                    params: { maxRate: 1.2 }
++                    severity: HIGH
++                """)).hasMessageContaining("maxRate");
++        assertThatThrownBy(() -> parse("""
++                rules:
++                  - id: x
++                    type: VALUE_RANGE
++                    target: review.rating
++                    params: { min: 1 }
++                    severity: HIGH
++                """)).hasMessageContaining("min/max");
++        assertThatThrownBy(() -> parse("""
++                rules:
++                  - id: x
++                    type: VALUE_RANGE
++                    target: review.rating
++                    params: { min: 1, max: 5, allowed: [a] }
++                    severity: HIGH
++                """)).hasMessageContaining("只能提供");
++        assertThatThrownBy(() -> parse("""
++                rules:
++                  - id: x
++                    type: FOREIGN_KEY
++                    target: review
++                    params: { childColumns: [asin], parentTable: product, parentColumns: [asin, id] }
++                    severity: HIGH
++                """)).hasMessageContaining("数量必须一致");
++        assertThatThrownBy(() -> parse("""
++                rules:
++                  - id: x
++                    type: UNIQUENESS
++                    target: product.asin
++                    params: { columns: [asin] }
++                    severity: CRITICAL
++                """)).hasMessageContaining("必须是表名");
++        assertThatThrownBy(() -> parse("""
++                rules:
++                  - id: x
++                    type: NO_SUCH_TYPE
++                    target: product
++                    params: { columns: [asin] }
++                    severity: CRITICAL
++                """)).isInstanceOf(IllegalArgumentException.class);
++    }
++
++    private void parse(String content) throws Exception {
++        loader.parse(yaml.readTree(content));
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/gate/AcceptanceServiceTest.java b/backend/src/test/java/com/example/datatrust/gate/AcceptanceServiceTest.java
+new file mode 100644
+index 0000000..455811c
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/gate/AcceptanceServiceTest.java
+@@ -0,0 +1,31 @@
++package com.example.datatrust.gate;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.Mockito.inOrder;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.assertion.AssertionService;
++import com.example.datatrust.issue.IssueReconciler;
++import com.example.datatrust.web.dto.GateView;
++import org.junit.jupiter.api.Test;
++
++class AcceptanceServiceTest {
++
++    @Test
++    void runsAssertionsThenReconcilesIssuesThenEvaluatesGate() {
++        var assertions = mock(AssertionService.class);
++        var issues = mock(IssueReconciler.class);
++        var gates = mock(GateService.class);
++        var view = mock(GateView.class);
++        when(gates.evaluate(9L)).thenReturn(view);
++        var service = new AcceptanceService(assertions, issues, gates);
++
++        assertThat(service.onRunFinished(9L)).isSameAs(view);
++
++        var order = inOrder(assertions, issues, gates);
++        order.verify(assertions).runForRun(9L);
++        order.verify(issues).reconcile(9L);
++        order.verify(gates).evaluate(9L);
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+index fb8fc5e..23a74cb 100644
+--- a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
++++ b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+@@ -121,9 +121,13 @@ class SuiteAndRunApiTest {
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$").isArray());
+ 
+-        mvc.perform(get("/api/runs/" + runId + "/assertions"))
+-                .andExpect(status().isOk())
+-                .andExpect(jsonPath("$").isEmpty());
++        // 运行先落终态 SUCCESS，监听线程随后执行验收收尾（断言 → 问题台账 → Gate），所以这里等断言写入。
++        JsonNode assertions = awaitAssertions(runId, 24);
++        assertThat(assertions.size()).isEqualTo(24);
++        assertThat(assertions.get(0).path("ruleId").asText()).isEqualTo("PK_product_asin");
++        assertThat(assertions.get(0).path("ruleType").asText()).isEqualTo("UNIQUENESS");
++        assertThat(assertions.get(0).path("evidence").path("scope").asText()).isEqualTo("sample");
++        assertThat(assertions.get(23).path("ruleId").asText()).isEqualTo("role_enum");
+     }
+ 
+     @Test
+@@ -400,9 +404,9 @@ class SuiteAndRunApiTest {
+                 .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+     }
+ 
+-    /** 轮询 GET /api/runs/{id}，直到异步运行进入终态（最多 30 秒）。 */
++    /** 轮询 GET /api/runs/{id}，直到异步运行进入终态（最多 120 秒；Hive 不可达时 JDBC 重试较慢）。 */
+     private JsonNode awaitTerminal(long runId) throws Exception {
+-        long deadline = System.currentTimeMillis() + 30_000L;
++        long deadline = System.currentTimeMillis() + 120_000L;
+         JsonNode detail = null;
+         while (System.currentTimeMillis() < deadline) {
+             MvcResult response = mvc.perform(get("/api/runs/" + runId))
+@@ -415,7 +419,27 @@ class SuiteAndRunApiTest {
+             }
+             Thread.sleep(50L);
+         }
+-        throw new AssertionError("运行 " + runId + " 在 30 秒内没有到终态，最后状态：" + detail);
++        throw new AssertionError("运行 " + runId + " 在 120 秒内没有到终态，最后状态：" + detail);
++    }
++
++    /**
++     * 轮询 GET /api/runs/{id}/assertions，直到收尾写入的 24 条断言可见（最多 30 秒）。
++     * 规范库可达时全部 PASS，不可达时记 SKIPPED；断言在运行终态之后异步写入，不能立刻断言。
++     */
++    private JsonNode awaitAssertions(long runId, int expected) throws Exception {
++        long deadline = System.currentTimeMillis() + 30_000L;
++        JsonNode last = null;
++        while (System.currentTimeMillis() < deadline) {
++            MvcResult response = mvc.perform(get("/api/runs/" + runId + "/assertions"))
++                    .andExpect(status().isOk())
++                    .andReturn();
++            last = json.readTree(response.getResponse().getContentAsString());
++            if (last.size() >= expected) {
++                return last;
++            }
++            Thread.sleep(50L);
++        }
++        return last;
+     }
+ 
+     /** 直接落一条 PENDING 运行，不调用 RunOrchestrator：给只关心读侧/Gate 的测试用。 */
+diff --git a/frontend/src/data/adapters.js b/frontend/src/data/adapters.js
+index 993e05a..7ad0fdc 100644
+--- a/frontend/src/data/adapters.js
++++ b/frontend/src/data/adapters.js
+@@ -232,6 +232,9 @@ export function toAssertions(runResults, assertionResults, cases, issues) {
+       threshold: assertion.evidence?.threshold ?? '—',
+       owner: 'M2',
+       issue: issue?.id ?? null,
++      scope: assertion.evidence?.scope ?? null,
++      sampleSize: assertion.evidence?.sampleSize ?? null,
++      ruleType: assertion.ruleType,
+       detail:
+         assertion.evidence?.message ??
+         `${assertion.ruleType} 规则在 ${assertion.target} 上执行，结果 ${assertion.status}。`,
+diff --git a/frontend/src/pages/Evidence.jsx b/frontend/src/pages/Evidence.jsx
+index 2cf043f..13fbe78 100644
+--- a/frontend/src/pages/Evidence.jsx
++++ b/frontend/src/pages/Evidence.jsx
+@@ -203,6 +203,7 @@ export default function Evidence({
+                       <div className="cell-main">
+                         <span className="mono">{item.id}</span>
+                         <strong>{item.name}</strong>
++                        {item.scope === 'sample' && <Badge tone="amber">smoke · 抽样库</Badge>}
+                       </div>
+                     </td>
+                     <td>
+@@ -298,6 +299,11 @@ export default function Evidence({
+ 
+             <div className="meta-grid">
+               <Field label="证据 ID">{selected.id}</Field>
++              <Field label="样本范围">
++                {selected.scope === 'sample'
++                  ? `抽样库 smoke${selected.sampleSize ? ` · ${selected.sampleSize.toLocaleString()} 行` : ''}`
++                  : '—'}
++              </Field>
+               <Field label="类型">{TYPE_LABEL[selected.type] ?? selected.type}</Field>
+               <Field label="目标">{selected.target}</Field>
+               <Field label="严重级别">

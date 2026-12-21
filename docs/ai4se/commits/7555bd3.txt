@@ -1,0 +1,1945 @@
+commit 7555bd358aef926301f630e9d9f7ed5715a93e24
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Mon Dec 21 22:05:35 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Mon Dec 21 22:05:35 2026 +0800
+
+    feat(lineage): 覆盖与影响页接入真实 /api/lineage 接口
+    
+    - LineageController 新增 GET /api/lineage/coverage/{suiteId} 与 /api/lineage/mermaid/{suiteId}
+    - /api/suites/{id}/cases 增加 tables（契约逻辑输入表，来自 MovieTables）
+    - 覆盖页改为 coverage + impact 驱动：区分未声明/未执行/已跳过，按 resultId 关联发现，Gate 用 BLOCKS 边列阻断来源
+    - 导出 Mermaid 复制真实文本（Accept: text/plain，剪贴板 API 失败时回退 execCommand）
+    - 同步 docs/contracts.md、docs/lineage.md、README.md
+---
+ README.md                                          |    5 +-
+ .../com/example/datatrust/lineage/MovieTables.java |    4 +-
+ .../datatrust/suite/SuiteImportService.java        |    4 +-
+ .../example/datatrust/web/LineageController.java   |   13 +
+ .../example/datatrust/web/dto/QueryCaseView.java   |    4 +-
+ .../datatrust/lineage/LineageServiceTest.java      |   19 +
+ docs/contracts.md                                  |   11 +-
+ docs/lineage.md                                    |   11 +-
+ frontend/src/App.jsx                               |   20 +-
+ frontend/src/api/client.js                         |   16 +
+ frontend/src/data/usePlatform.js                   |   39 +-
+ frontend/src/pages/Lineage.jsx                     | 1203 ++++++++++++--------
+ 12 files changed, 873 insertions(+), 476 deletions(-)
+
+diff --git a/README.md b/README.md
+index e6201f1..e4ef8f7 100644
+--- a/README.md
++++ b/README.md
+@@ -131,13 +131,14 @@ datatrust/
+ - [x] 一致性比较引擎（归一化、行哈希、容差匹配、字段级差异）与 PostgreSQL 执行器 + 11 条查询 + 24 条规则（M2，PR #2 已合入）
+ - [x] Neo4j 执行器 + 12 条 Cypher + 血缘/影响分析（M4，已合入）
+ - [x] 问题台账（4 态 + 自动建单/关闭）、Gate 评估、差异视图、契约包状态面板
+-- [x] React 前端 6 页接真实 API
++- [x] React 前端 6 页接真实 API（覆盖页由 `/api/lineage/coverage` 与 `/api/lineage/.../impact` 驱动）
+ - [x] Docker Compose（PostgreSQL / Neo4j / ActiveMQ；`--profile hive` 追加单机 Spark 3.5.1）
+ - [x] CI：`mvn verify`、`npm run build`、compose config、`validate_pack.py`
+ - [x] 17 条契约 / 33 个实现声明（postgres 11 / hive 10 / neo4j 12）；19 个真实 golden；`movie_dw_sample` 装载脚本
+ - [x] 分工、契约 v1.1、流程、任务卡、开工说明、AI4SE 五阶段索引与 commit 存档
+ - [x] **JMS 异步编排**（`JmsRunOrchestrator`：幂等、部分失败、重试/DLQ、取消、进度）+ Hive 执行器（live/fixture 双轨）+ 10 条 Hive 查询 + 10 个 recorded fixture + observation 导入/查询（M3，PR #3 已合入）
+-- [ ] 24 条断言的通用执行器（`assertion/` 目前只有实体与仓储）
++- [x] 24 条断言的通用执行器（`assertion/`：`RulePackLoader` → `AssertionExecutor` → `AssertionService`，运行收尾按「断言 → 同步问题台账 → 判 Gate」执行，`scope: sample`）
++- [x] 覆盖与影响页接入真实 `/api/lineage/*`（覆盖矩阵、节点影响链、Mermaid 导出）
+ - [ ] 报告渲染（JSON + Markdown）与 `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）
+ 
+ 范围与“明确不做”清单见 `../DataTrust-项目设计.md`。
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/MovieTables.java b/backend/src/main/java/com/example/datatrust/lineage/MovieTables.java
+index caed454..41d978e 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/MovieTables.java
++++ b/backend/src/main/java/com/example/datatrust/lineage/MovieTables.java
+@@ -3,10 +3,10 @@ package com.example.datatrust.lineage;
+ import java.util.List;
+ 
+ /** Logical inputs of the movie-dw contracts, independent of physical engine storage. */
+-final class MovieTables {
++public final class MovieTables {
+     private MovieTables() {}
+ 
+-    static List<String> inputs(String id) {
++    public static List<String> inputs(String id) {
+         return switch (id) {
+             case "B01" -> List.of("entity");
+             case "B02", "B03", "B04" -> List.of("product", "review");
+diff --git a/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java b/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
+index 4099fe4..885e0e5 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
++++ b/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
+@@ -2,6 +2,7 @@ package com.example.datatrust.suite;
+ 
+ import com.example.datatrust.catalog.Dataset;
+ import com.example.datatrust.catalog.DatasetRepository;
++import com.example.datatrust.lineage.MovieTables;
+ import com.example.datatrust.config.PackLocator;
+ import com.example.datatrust.web.ApiException;
+ import com.example.datatrust.web.ErrorCode;
+@@ -144,7 +145,8 @@ public class SuiteImportService {
+                 output,
+                 definition.path("golden").asText(null),
+                 engines.size(),
+-                definition.path("params"));
++                definition.path("params"),
++                MovieTables.inputs(entity.getQueryId()));
+     }
+ 
+     private SuiteSummary toSummary(TestSuite suite) {
+diff --git a/backend/src/main/java/com/example/datatrust/web/LineageController.java b/backend/src/main/java/com/example/datatrust/web/LineageController.java
+index 8c451c3..41f73e2 100644
+--- a/backend/src/main/java/com/example/datatrust/web/LineageController.java
++++ b/backend/src/main/java/com/example/datatrust/web/LineageController.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.web;
+ 
++import com.example.datatrust.lineage.CoverageMatrix;
+ import com.example.datatrust.lineage.ImpactResult;
+ import com.example.datatrust.lineage.LineageService;
+ import io.swagger.v3.oas.annotations.Operation;
+@@ -18,6 +19,18 @@ public class LineageController {
+         this.lineage = lineage;
+     }
+ 
++    @Operation(summary = "套件的契约覆盖矩阵（契约 × 引擎，含最近结果）")
++    @GetMapping("/api/lineage/coverage/{suiteId}")
++    public CoverageMatrix coverage(@PathVariable long suiteId) {
++        return lineage.coverage(suiteId);
++    }
++
++    @Operation(summary = "套件血缘的 Mermaid flowchart 定义（text/plain）")
++    @GetMapping(value = "/api/lineage/mermaid/{suiteId}", produces = "text/plain;charset=UTF-8")
++    public String mermaid(@PathVariable long suiteId) {
++        return lineage.toMermaid(suiteId);
++    }
++
+     @Operation(summary = "查询节点的下游影响，例如 contract:B05 或 finding:9")
+     @GetMapping("/api/lineage/{nodeId}/impact")
+     public ImpactResult impact(@PathVariable String nodeId, @RequestParam(defaultValue = "6") String maxDepth) {
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java b/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java
+index 6ba48ba..987b963 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java
+@@ -8,6 +8,7 @@ import java.util.List;
+  *
+  * @param engines        该用例声明的引擎实现，例如 {@code [postgres, hive, neo4j]}
+  * @param implementations 实现项数量，用于 Gate 覆盖率口径
++ * @param tables         契约读取的逻辑输入表（血缘背景输入，来自 MovieTables）
+  */
+ public record QueryCaseView(
+         long id,
+@@ -20,6 +21,7 @@ public record QueryCaseView(
+         List<String> output,
+         String golden,
+         int implementations,
+-        JsonNode params
++        JsonNode params,
++        List<String> tables
+ ) {
+ }
+diff --git a/backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java b/backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java
+index 5317961..441f592 100644
+--- a/backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java
++++ b/backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java
+@@ -1,7 +1,9 @@
+ package com.example.datatrust.lineage;
+ 
+ import static org.assertj.core.api.Assertions.assertThat;
++import static org.hamcrest.Matchers.containsString;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+ 
+@@ -14,6 +16,7 @@ import org.junit.jupiter.api.Test;
+ import org.springframework.beans.factory.annotation.Autowired;
+ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+ import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.http.MediaType;
+ import org.springframework.jdbc.core.simple.JdbcClient;
+ import org.springframework.test.context.DynamicPropertyRegistry;
+ import org.springframework.test.context.DynamicPropertySource;
+@@ -129,6 +132,22 @@ class LineageServiceTest {
+                 .andExpect(jsonPath("$.truncated").value(true));
+         mvc.perform(get("/api/lineage/contract:B05/impact").param("maxDepth", "-1"))
+                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
++        mvc.perform(get("/api/lineage/coverage/{suiteId}", suite))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.contracts.length()").value(17))
++                .andExpect(jsonPath("$.engines[0]").value("postgres"))
++                .andExpect(jsonPath("$.engines[1]").value("hive"))
++                .andExpect(jsonPath("$.engines[2]").value("neo4j"))
++                .andExpect(jsonPath("$.cells.B05.neo4j.covered").value(true))
++                .andExpect(jsonPath("$.cells.B05.neo4j.status").value("PASS"))
++                .andExpect(jsonPath("$.cells.B03.neo4j.covered").value(false))
++                .andExpect(jsonPath("$.cells.B03.neo4j.status").value("MISSING"));
++        mvc.perform(get("/api/lineage/mermaid/{suiteId}", suite))
++                .andExpect(status().isOk())
++                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_PLAIN))
++                .andExpect(content().string(containsString("flowchart LR")))
++                .andExpect(content().string(containsString("contract: B05")))
++                .andExpect(content().string(containsString("BLOCKS")));
+         jdbc.sql("insert into issue(run_id, case_id, engine, title) values (?, 'B05', 'neo4j', 'Manual check')")
+                 .param(run).update();
+         var manual = lineage.impact("impl:B05:neo4j", 6);
+diff --git a/docs/contracts.md b/docs/contracts.md
+index 851114f..9834a9e 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -208,7 +208,7 @@ gate:
+ | GET | `/api/packs` | `packs/` 下所有契约包的就绪检查：用例数、golden、查询文件、rules、engines、是否已导入 |
+ | GET | `/api/packs/{id}` | 单个契约包的就绪检查 |
+ | GET | `/api/suites` | 套件列表 |
+-| GET | `/api/suites/{id}/cases` | 套件里的查询契约目录（含 engines / owners / golden） |
++| GET | `/api/suites/{id}/cases` | 套件里的查询契约目录（含 engines / owners / golden / params / tables） |
+ | POST | `/api/runs` | 触发运行（202） |
+ | GET | `/api/runs` | 最近运行 |
+ | GET | `/api/runs/{id}` | 运行状态（摘要 + 进度 + 结果计数） |
+@@ -222,13 +222,16 @@ gate:
+ | GET | `/api/issues/{id}` | 问题详情 |
+ | GET | `/api/issues/{id}/events` | 问题状态流转记录（按时间正序） |
+ | PATCH | `/api/issues/{id}` | 状态流转 |
+-| GET | `/api/lineage/{nodeId}/impact` | 影响分析 |
++| GET | `/api/lineage/{nodeId}/impact` | 影响分析（`maxDepth` 默认 6，非负整数，否则 400） |
++| GET | `/api/lineage/coverage/{suiteId}` | 套件的契约 × 引擎覆盖矩阵（`covered` / `status` / `resultId`） |
++| GET | `/api/lineage/mermaid/{suiteId}` | 套件血缘的 Mermaid `flowchart LR` 定义（`text/plain`） |
+ | POST | `/api/gates/evaluate` | Gate 评估（同时同步问题台账） |
+ | GET | `/api/gates/{runId}` | 读取最近一次 Gate 结论 |
+ | POST | `/api/observations/import` | 导入性能数据 |
+ | GET | `/api/compare` | 质量/性能对比 |
+ 
+ > 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组，含前端读侧需要的 `cases`、`assertions`、`events` 三个子资源。其余端点等对应模块交付。
++> 2026-12-21 已实现：`/api/lineage/coverage/{suiteId}` 与 `/api/lineage/mermaid/{suiteId}`；`/api/runs/{id}/assertions` 在运行收尾（`AcceptanceService.onRunFinished`）时由 `AssertionService` 按 `rules.yaml` 写入 24 条结果。`/api/reports/{runId}` 尚未实现（报告渲染延后）。
+ 
+ ### 错误模型
+ 
+@@ -441,6 +444,10 @@ public record ImpactResult(
+ - `maxDepth` 默认 6，超过置 `truncated=true`。
+ - 表（`table:*`）是背景输入，不作为证据链主方向。
+ 
++HTTP 映射（`web/LineageController`）：`GET /api/lineage/coverage/{suiteId}` → `coverage`；
++`GET /api/lineage/mermaid/{suiteId}`（`text/plain;charset=UTF-8`）→ `toMermaid`；
++`GET /api/lineage/{nodeId}/impact?maxDepth=6` → `impact`（`maxDepth` 非数字或负数返回 400 `INVALID_REQUEST`）。
++
+ ### 9.4 golden JSON（M1 提供，M2 消费）
+ 
+ ```json
+diff --git a/docs/lineage.md b/docs/lineage.md
+index 27e7e45..f4627d3 100644
+--- a/docs/lineage.md
++++ b/docs/lineage.md
+@@ -14,7 +14,7 @@ Invoke-RestMethod 'http://localhost:8080/api/lineage/table:product/impact?maxDep
+ 
+ - `coverage(suiteId)` 返回 17 行 × 3 列。33 格有实现声明，尚无结果时显示 PENDING。18 格无声明，显示 MISSING。声明与文件是否就绪分开判断，文件见 `GET /api/packs`。
+ - `impact(nodeKey, maxDepth)` 只沿下游遍历。表、契约、实现取创建时间最近的套件，同一时间取较大 ID。指定执行、差异或发现时按实际结果 ID 定位历史证据。空库、未知节点返回空集合。根节点由 root 单独表示。
+-- `toMermaid(suiteId)` 输出 flowchart LR 文本。矩阵和导出目前通过 Java 接口调用。
++- `toMermaid(suiteId)` 输出 flowchart LR 文本；HTTP 端点为 `GET /api/lineage/mermaid/{suiteId}`（`text/plain`），覆盖页“导出 Mermaid”按钮直接复制该文本。
+ 
+ ## 证据如何关联
+ 
+@@ -58,8 +58,9 @@ mmdc -i backend/target/lineage-test.mmd -o backend/target/lineage-test.svg
+ 
+ 集成测试使用独立 PostgreSQL 容器和真实套件，构造同批 B01、B05 结果，调用 AcceptanceService 建单和判定。B05 应返回 3 个实现、2 个自动发现、1 个 Gate，B01 的问题不能混入。该示例图只用于测试。
+ 
+-覆盖页评审建议（M1）：
++覆盖页已接入（M1，A3）：
+ 
+-- App.jsx 当前仅按 caseId 汇总问题，历史运行的发现可能进入当前图。接入时按 resultId 关联，并单列手工发现。
+-- Lineage.jsx 当前在没有结果时回退为 SKIPPED。建议区分未执行、已跳过和未声明。
+-- Gate 是运行级结论。BLOCK 也可能来自覆盖不完整，不能用当前契约的发现数量解释所有阻断。可用 BLOCKS 边和 Gate 理由标出具体原因。
++- 覆盖矩阵直接读 `GET /api/lineage/coverage/{suiteId}`：区分未声明（`covered=false`）、未执行（`PENDING`，有实现但尚无结果）、已跳过（`SKIPPED`）与最近结果状态；`App.jsx` 不再按 `caseId` 汇总问题来推导证据链。
++- 证据链按选中契约调用 `GET /api/lineage/{nodeKey}/impact`，节点与边由后端按 `resultId` 组装；发现分为“自动登记（按 result_id 关联）”与“人工登记（无 result_id）”两组展示；选中节点后再次调用 `impact` 展示其下游影响。
++- Gate 是运行级结论：侧栏按 `BLOCKS` 边列出阻断来源，并说明 `BLOCK` 也可能来自覆盖不完整或其他契约，不再用当前契约的发现数量解释所有阻断。
++- “导出 Mermaid”复制 `GET /api/lineage/mermaid/{suiteId}` 的真实文本。
+diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
+index 1115902..9403bbe 100644
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -1,4 +1,4 @@
+-import { useCallback, useEffect, useMemo, useState } from 'react';
++import { useCallback, useEffect, useState } from 'react';
+ import Icon from './components/Icon.jsx';
+ import PackPanel from './components/PackPanel.jsx';
+ import { Modal, Toast } from './components/ui.jsx';
+@@ -199,6 +199,9 @@ export default function App() {
+     dataset,
+     trend,
+     engines,
++    coverage,
++    fetchImpact,
++    fetchMermaid,
+     packs,
+     loadPacks,
+     importPack,
+@@ -300,15 +303,6 @@ export default function App() {
+     return created;
+   };
+ 
+-  const lineageDetails = useMemo(() => {
+-    const out = {};
+-    for (const item of platform.cases) {
+-      const findings = issues.filter((issue) => issue.caseId === item.id).map((issue) => issue.id);
+-      if (findings.length) out[item.id] = { diff: null, findings, gate: 'BLOCK' };
+-    }
+-    return out;
+-  }, [platform.cases, issues]);
+-
+   const openFindingCount = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status)).length;
+ 
+   const content = () => {
+@@ -399,9 +393,9 @@ export default function App() {
+           engines={engines}
+           initialRuns={runs}
+           issues={issues}
+-          lineageDetails={lineageDetails}
+-          runCaseResults={runRows}
+-          gate={gate}
++          coverage={coverage}
++          onLoadImpact={fetchImpact}
++          onFetchMermaid={fetchMermaid}
+           notify={notify}
+           onNavigate={navigate}
+           onOpenRun={openRun}
+diff --git a/frontend/src/api/client.js b/frontend/src/api/client.js
+index 969c95c..44b523d 100644
+--- a/frontend/src/api/client.js
++++ b/frontend/src/api/client.js
+@@ -110,6 +110,22 @@ export function patchIssue(issueId, body) {
+   return request(`/api/issues/${issueId}`, { method: 'PATCH', body: JSON.stringify(body) });
+ }
+ 
++// ---- 血缘 / 覆盖 ----
++export function getLineageCoverage(suiteId) {
++  return request(`/api/lineage/coverage/${suiteId}`);
++}
++
++export function getLineageImpact(nodeKey, maxDepth = 6) {
++  return request(`/api/lineage/${encodeURIComponent(nodeKey)}/impact?maxDepth=${maxDepth}`);
++}
++
++export function getLineageMermaid(suiteId) {
++  // 端点返回 text/plain；不能带默认的 Accept: application/json，否则 Spring 报 406/500。
++  return request(`/api/lineage/mermaid/${suiteId}`, {
++    headers: { Accept: 'text/plain' }
++  });
++}
++
+ // ---- Gate ----
+ export function getGate(runId) {
+   return request(`/api/gates/${runId}`);
+diff --git a/frontend/src/data/usePlatform.js b/frontend/src/data/usePlatform.js
+index 8b22f32..006793f 100644
+--- a/frontend/src/data/usePlatform.js
++++ b/frontend/src/data/usePlatform.js
+@@ -28,6 +28,7 @@ export function usePlatform() {
+   const [cases, setCases] = useState([]);
+   const [runs, setRuns] = useState([]);
+   const [issues, setIssues] = useState([]);
++  const [coverage, setCoverage] = useState(null);
+   const [selectedRunId, setSelectedRunId] = useState(null);
+   const [details, setDetails] = useState(null);
+   const [detailLoading, setDetailLoading] = useState(false);
+@@ -62,6 +63,16 @@ export function usePlatform() {
+     return suite;
+   }, [loadPacks]);
+ 
++  const loadCoverage = useCallback(async (suiteId) => {
++    if (suiteId == null) {
++      setCoverage(null);
++      return null;
++    }
++    const data = await api.getLineageCoverage(suiteId).catch(() => null);
++    setCoverage(data);
++    return data;
++  }, []);
++
+   const loadRuns = useCallback(async () => {
+     const list = await api.listRuns(20);
+     const mapped = list.map(toRun);
+@@ -87,7 +98,11 @@ export function usePlatform() {
+   const refresh = useCallback(
+     async (autoSelect = false) => {
+       try {
+-        const [runList] = await Promise.all([loadRuns(), loadIssues()]);
++        const [runList] = await Promise.all([
++          loadRuns(),
++          loadIssues(),
++          loadCoverage(suiteIdRef.current)
++        ]);
+         setSelectedRunId((current) => {
+           if (autoSelect && current == null) return runList[0]?.runId ?? null;
+           if (current != null && runList.some((run) => run.runId === current)) return current;
+@@ -99,7 +114,7 @@ export function usePlatform() {
+         setError(err.message ?? String(err));
+       }
+     },
+-    [loadRuns, loadIssues]
++    [loadRuns, loadIssues, loadCoverage]
+   );
+ 
+   const bootstrap = useCallback(async () => {
+@@ -164,6 +179,16 @@ export function usePlatform() {
+     return () => window.clearInterval(timer);
+   }, [runs, refresh]);
+ 
++  const fetchImpact = useCallback(async (nodeKey, maxDepth = 6) => {
++    if (!nodeKey) return null;
++    return api.getLineageImpact(nodeKey, maxDepth).catch(() => null);
++  }, []);
++
++  const fetchMermaid = useCallback(async () => {
++    if (suiteIdRef.current == null) return '';
++    return api.getLineageMermaid(suiteIdRef.current).catch(() => '');
++  }, []);
++
+   const createRun = useCallback(
+     async (payload) => {
+       const created = await api.createRun({
+@@ -210,19 +235,20 @@ export function usePlatform() {
+ 
+   const evaluateGate = useCallback(async (runId) => {
+     const gate = await api.evaluateGate(runId);
+-    await Promise.all([loadIssues(), loadRuns()]);
++    await Promise.all([loadIssues(), loadRuns(), loadCoverage(suiteIdRef.current)]);
+     setDetails((current) => (current && current.runId === runId ? { ...current, gate } : current));
+     return gate;
+-  }, [loadIssues, loadRuns]);
++  }, [loadIssues, loadRuns, loadCoverage]);
+ 
+   const importPack = useCallback(
+     async (packId) => {
+       const result = await api.importSuite(packId);
+       await Promise.all([loadPacks(), loadSuite()]);
++      await loadCoverage(suiteIdRef.current);
+       await refresh();
+       return result;
+     },
+-    [loadPacks, loadSuite, refresh]
++    [loadPacks, loadSuite, loadCoverage, refresh]
+   );
+ 
+   const selectedRun = useMemo(
+@@ -284,6 +310,9 @@ export function usePlatform() {
+     dataset,
+     trend,
+     engines,
++    coverage,
++    fetchImpact,
++    fetchMermaid,
+     selectedRun,
+     selectedRunId,
+     setSelectedRunId,
+diff --git a/frontend/src/pages/Lineage.jsx b/frontend/src/pages/Lineage.jsx
+index b0608c8..a94d32d 100644
+--- a/frontend/src/pages/Lineage.jsx
++++ b/frontend/src/pages/Lineage.jsx
+@@ -1,11 +1,25 @@
+-import { useMemo, useState } from 'react';
++import { useEffect, useMemo, useState } from 'react';
+ import Icon from '../components/Icon.jsx';
+ import { Badge, Card, Empty, Field, PageHead, StatusBadge } from '../components/ui.jsx';
+-import { triggerLabel } from '../data/uiConfig.js';
+ 
+-const NODE_W = 150;
+-const NODE_H = 56;
+-const BUS_X = 566;
++const NODE_W = 138;
++const NODE_H = 54;
++const COL_GAP = 30;
++const PAD_X = 16;
++const ROW_GAP = 20;
++const MIN_WIDTH = 860;
++const ENGINE_ORDER = ['postgres', 'hive', 'neo4j'];
++const COLUMN_KINDS = ['contract', 'impl', 'run', 'diff', 'finding', 'gate'];
++
++const KIND_COLOR = {
++  contract: '#4f46e5',
++  impl: '#2563eb',
++  run: '#475569',
++  diff: '#d97706',
++  finding: '#dc2626',
++  gate: '#059669',
++  table: '#64748b'
++};
+ 
+ const LAYERS = [
+   { label: '契约', color: '#4f46e5' },
+@@ -16,26 +30,149 @@ const LAYERS = [
+   { label: 'Gate', color: '#059669' }
+ ];
+ 
+-function implY(index, total) {
+-  if (total === 1) return 168;
+-  if (total === 2) return 108 + index * 120;
+-  return 40 + index * 108;
++// 剪贴板 API 被浏览器权限拦住时的兜底：用临时 textarea + execCommand('copy')。
++function fallbackCopy(text) {
++  const area = document.createElement('textarea');
++  area.value = text;
++  area.setAttribute('readonly', '');
++  area.style.position = 'fixed';
++  area.style.opacity = '0';
++  document.body.appendChild(area);
++  area.select();
++  let ok = false;
++  try {
++    ok = document.execCommand('copy');
++  } catch {
++    ok = false;
++  }
++  document.body.removeChild(area);
++  return ok;
++}
++
++// 覆盖矩阵与证据链共用的状态文案：把「没实现」和「有实现但没结果」分开。
++function statusText(status) {
++  if (status === 'PENDING') return '未执行';
++  if (status === 'SKIPPED') return '已跳过';
++  if (status === 'MISSING') return '未声明';
++  return undefined;
+ }
+ 
+-function overallResult(caseId, caseCatalog, runCaseResults) {
+-  const entry = caseCatalog.find((item) => item.id === caseId);
+-  const row = runCaseResults.find((item) => item.id === caseId);
+-  if (!entry) return 'SKIPPED';
+-  const statuses = entry.engines.map((engine) => row?.[engine]);
+-  if (statuses.some((status) => status === 'ERROR')) return 'ERROR';
+-  if (statuses.some((status) => status === 'FAIL')) return 'FAIL';
+-  if (statuses.some((status) => status === 'WARN')) return 'WARN';
++function overallStatus(cells) {
++  if (!cells) return 'PENDING';
++  const covered = Object.values(cells).filter((cell) => cell?.covered);
++  if (!covered.length) return 'MISSING';
++  const statuses = covered.map((cell) => cell.status);
++  if (statuses.includes('ERROR')) return 'ERROR';
++  if (statuses.includes('FAIL')) return 'FAIL';
++  if (statuses.includes('WARN')) return 'WARN';
+   if (statuses.every((status) => status === 'PASS')) return 'PASS';
+-  return 'SKIPPED';
++  if (statuses.includes('PENDING')) return 'PENDING';
++  if (statuses.includes('SKIPPED')) return 'SKIPPED';
++  return 'PENDING';
+ }
+ 
+ function truncate(text, length) {
+-  return text.length > length ? `${text.slice(0, length)}…` : text;
++  const value = String(text ?? '');
++  return value.length > length ? `${value.slice(0, length)}…` : value;
++}
++
++function parseKey(key) {
++  const value = String(key ?? '');
++  const index = value.indexOf(':');
++  if (index < 0) return { kind: '', name: value };
++  return { kind: value.slice(0, index), name: value.slice(index + 1) };
++}
++
++function buildNode(view, engines) {
++  const { kind, name } = parseKey(view.key);
++  const meta = view.metadata ?? {};
++  let title = view.label || view.key;
++  let sub = '';
++  switch (kind) {
++    case 'contract':
++      title = `${name} 契约`;
++      sub = truncate(meta.title ?? name, 13);
++      break;
++    case 'impl': {
++      const engine = name.split(':')[1] ?? name;
++      const engineName = engines.find((item) => item.id === engine)?.name ?? engine;
++      title = engineName;
++      sub = truncate(`${meta.file ?? ''} · ${statusText(meta.status) ?? meta.status ?? ''}`, 20);
++      break;
++    }
++    case 'run': {
++      const runId = meta.runId ?? name.split(':')[0];
++      title = String(view.label ?? name)
++        .replace(/^#\d+\s*/, '#')
++        .replace(/\s+(PASS|FAIL|ERROR|SKIPPED|PENDING|RUNNING)$/, '');
++      sub = truncate(`结果 #${meta.resultId ?? name.split(':')[1]} · ${meta.status ?? ''}`, 20);
++      break;
++    }
++    case 'diff':
++      title = `差异 #${meta.resultId ?? name}`;
++      sub = truncate(view.label ?? '', 20);
++      break;
++    case 'finding':
++      title = `发现 #${name}${meta.source === 'manual' ? ' · 人工' : ''}`;
++      sub = truncate(view.label ?? '', 13);
++      break;
++    case 'gate':
++      title = `Gate #${meta.runId ?? name}`;
++      sub = meta.decision ?? view.label ?? '';
++      break;
++    case 'table':
++      title = name;
++      sub = '背景输入';
++      break;
++    default:
++      title = truncate(view.label ?? view.key, 18);
++  }
++  return { key: view.key, kind, name, label: view.label, metadata: meta, title, sub };
++}
++
++function layoutGraph(nodes) {
++  const columns = new Map(COLUMN_KINDS.map((kind) => [kind, []]));
++  for (const node of nodes) {
++    const column = columns.get(node.kind);
++    if (column) column.push(node);
++  }
++  columns.get('impl').sort((left, right) => {
++    const leftEngine = left.name.split(':')[1] ?? '';
++    const rightEngine = right.name.split(':')[1] ?? '';
++    return (
++      ENGINE_ORDER.indexOf(leftEngine) - ENGINE_ORDER.indexOf(rightEngine) ||
++      left.name.localeCompare(right.name)
++    );
++  });
++
++  const nonEmpty = COLUMN_KINDS.filter((kind) => columns.get(kind).length > 0);
++  const maxRows = Math.max(1, ...nonEmpty.map((kind) => columns.get(kind).length));
++  const contentHeight = maxRows * NODE_H + (maxRows - 1) * ROW_GAP;
++  const height = Math.max(230, contentHeight + 72);
++  const contentWidth = PAD_X * 2 + nonEmpty.length * NODE_W + Math.max(0, nonEmpty.length - 1) * COL_GAP;
++  const width = Math.max(MIN_WIDTH, contentWidth);
++  const offsetX = (width - contentWidth) / 2;
++
++  const positioned = [];
++  const nodeMap = {};
++  nonEmpty.forEach((kind, columnIndex) => {
++    const list = columns.get(kind);
++    const totalHeight = list.length * NODE_H + (list.length - 1) * ROW_GAP;
++    const startY = (height - totalHeight) / 2;
++    list.forEach((node, rowIndex) => {
++      const placed = {
++        ...node,
++        x: offsetX + PAD_X + columnIndex * (NODE_W + COL_GAP),
++        y: startY + rowIndex * (NODE_H + ROW_GAP),
++        w: NODE_W,
++        h: NODE_H,
++        accent: KIND_COLOR[node.kind] ?? '#64748b'
++      };
++      positioned.push(placed);
++      nodeMap[node.key] = placed;
++    });
++  });
++  return { nodes: positioned, nodeMap, width, height };
+ }
+ 
+ function edgePath(from, to) {
+@@ -53,37 +190,20 @@ function edgePath(from, to) {
+   return `M ${x1} ${y1} C ${x1} ${y1 + 26}, ${x2} ${y2 - 26}, ${x2} ${y2}`;
+ }
+ 
+-function busPaths(source, targets) {
+-  const centers = targets.map((target) => target.y + target.h / 2);
+-  const branches = targets.map(
+-    (target) => `M ${BUS_X} ${target.y + target.h / 2} L ${target.x} ${target.y + target.h / 2}`
+-  );
+-
+-  if (source.x + source.w <= BUS_X) {
+-    const startX = source.x + source.w;
+-    const startY = source.y + source.h / 2;
+-    const endY = centers.reduce(
+-      (best, value) => (Math.abs(value - startY) > Math.abs(best - startY) ? value : best),
+-      centers[0]
+-    );
+-    return [`M ${startX} ${startY} L ${BUS_X} ${startY} L ${BUS_X} ${endY}`, ...branches];
+-  }
++function CoverageBadge({ cell }) {
++  if (!cell?.covered) return <Badge tone="gray">未声明</Badge>;
++  return <StatusBadge status={cell.status} dot={false} label={statusText(cell.status)} />;
++}
+ 
+-  const startX = source.x + source.w / 2;
+-  const startY = source.y + source.h;
+-  const trunkY = startY + 14;
+-  const bottom = Math.max(...centers);
+-  return [
+-    `M ${startX} ${startY} L ${startX} ${trunkY} L ${BUS_X} ${trunkY} L ${BUS_X} ${bottom}`,
+-    ...branches
+-  ];
++function gateLabel(key) {
++  return key.startsWith('gate:') ? `Gate #${key.slice('gate:'.length)}` : key;
+ }
+ 
+ export default function Lineage(props) {
+-  if (!props.caseCatalog.length || !props.initialRuns.length) {
++  if (!props.caseCatalog.length) {
+     return (
+       <div className="page">
+-        <PageHead eyebrow="治理 · 覆盖与影响" title="覆盖" sub="先导入套件并创建运行。" />
++        <PageHead eyebrow="治理 · 覆盖与影响" title="覆盖" sub="先导入套件。" />
+         <Card>
+           <Empty
+             icon="branch"
+@@ -101,215 +221,276 @@ function LineageView({
+   caseCatalog,
+   dataset,
+   engines,
+-  gate,
+   initialRuns,
+   issues,
+-  lineageDetails,
+-  runCaseResults,
++  coverage,
++  onLoadImpact,
++  onFetchMermaid,
+   notify,
+   onNavigate,
+   onOpenRun
+ }) {
+-  const [selectedCaseId, setSelectedCaseId] = useState('B05');
+-  const [selectedNodeId, setSelectedNodeId] = useState('contract:B05');
++  const defaultCaseId = useMemo(
++    () => (caseCatalog.some((item) => item.id === 'B05') ? 'B05' : caseCatalog[0].id),
++    [caseCatalog]
++  );
++  const [selectedCaseId, setSelectedCaseId] = useState(defaultCaseId);
++  const [selectedKey, setSelectedKey] = useState(`contract:${defaultCaseId}`);
++  const [graphImpact, setGraphImpact] = useState(null);
++  const [graphLoading, setGraphLoading] = useState(false);
++  const [nodeImpact, setNodeImpact] = useState(null);
++  const [copying, setCopying] = useState(false);
+ 
++  const rootKey = `contract:${selectedCaseId}`;
+   const contract = caseCatalog.find((item) => item.id === selectedCaseId) ?? caseCatalog[0];
+-  const result = runCaseResults.find((item) => item.id === selectedCaseId);
+-  const detail = lineageDetails[selectedCaseId] ?? { diff: null, findings: [] };
+-  const latestRun = initialRuns[0];
+-  const findings = detail.findings
+-    .map((id) => issues.find((item) => item.id === id))
+-    .filter(Boolean);
+-  const overall = overallResult(selectedCaseId, caseCatalog, runCaseResults);
+-  // Gate 是运行级结论，不能按单条契约猜；没有 Gate 时显示未评估。
+-  const caseGate = gate?.status ?? 'PENDING';
+-
+-  const impls = useMemo(
+-    () =>
+-      contract.engines.map((engine, index) => {
+-        const engineMeta = engines.find((item) => item.id === engine);
+-        const status = result?.[engine] ?? 'SKIPPED';
+-        const file = `${contract.id}.${engine === 'neo4j' ? 'cypher' : 'sql'}`;
+-        return {
+-          id: `impl:${engine}`,
+-          type: 'impl',
+-          engine,
+-          engineName: engineMeta?.name ?? engine,
+-          color: engineMeta?.color ?? '#64748b',
+-          status,
+-          path: `packs/movie-dw/queries/${engine}/${file}`,
+-          x: 220,
+-          y: implY(index, contract.engines.length),
+-          w: NODE_W,
+-          h: NODE_H,
+-          title: engineMeta?.name ?? engine,
+-          sub: `${file} · ${status}`
+-        };
+-      }),
+-    [contract, result]
+-  );
++  const latestRun = initialRuns[0] ?? null;
++  const cells = coverage?.cells ?? {};
++  const matrixEngines = coverage?.engines?.length ? coverage.engines : ENGINE_ORDER;
++  const contractIds = coverage?.contracts?.length
++    ? coverage.contracts
++    : caseCatalog.map((item) => item.id);
+ 
+-  const nodes = useMemo(() => {
+-    const contractNode = {
+-      id: `contract:${contract.id}`,
+-      type: 'contract',
+-      x: 16,
+-      y: 168,
+-      w: NODE_W,
+-      h: 64,
+-      accent: '#4f46e5',
+-      title: `${contract.id} 契约`,
+-      sub: contract.title
+-    };
+-    const runNode = {
+-      id: 'run',
+-      type: 'run',
+-      x: 400,
+-      y: 168,
+-      w: NODE_W,
+-      h: 64,
+-      accent: '#475569',
+-      title: latestRun.id,
+-      sub: `${triggerLabel(latestRun.trigger)} · ${latestRun.gate}`
+-    };
+-    const diffNode = detail.diff
+-      ? {
+-          id: 'diff',
+-          type: 'diff',
+-          x: 580,
+-          y: 40,
+-          w: 170,
+-          h: 64,
+-          accent: '#d97706',
+-          title: `差异 ${detail.diff.id}`,
+-          sub: detail.diff.summary
+-        }
+-      : {
+-          id: 'result',
+-          type: 'result',
+-          x: 580,
+-          y: 40,
+-          w: 170,
+-          h: 64,
+-          accent: overall === 'PASS' ? '#059669' : '#d97706',
+-          title: `结果 ${overall}`,
+-          sub: `${contract.engines.length} 个实现 · ${latestRun.id.slice(-4)}`
+-        };
+-    const findingNodes = findings.map((issue, index) => ({
+-      id: `finding:${issue.id}`,
+-      type: 'finding',
+-      x: 580,
+-      y: 130 + index * 76,
+-      w: 170,
+-      h: NODE_H,
+-      accent: '#dc2626',
+-      title: issue.id,
+-      sub: truncate(issue.title, 16),
+-      issue
+-    }));
+-    const gateNode = {
+-      id: 'gate',
+-      type: 'gate',
+-      x: 770,
+-      y: 168,
+-      w: NODE_W,
+-      h: 64,
+-      accent: caseGate === 'PASS' ? '#059669' : caseGate === 'WARN' ? '#d97706' : caseGate === 'BLOCK' ? '#dc2626' : '#475569',
+-      title: `Gate ${caseGate}`,
+-      sub:
+-        caseGate === 'PASS'
+-          ? '全部证据通过'
+-          : caseGate === 'WARN'
+-            ? '通过，存在已接受豁免'
+-            : caseGate === 'BLOCK'
+-              ? `${findings.length} 个发现待关闭`
+-              : '尚未评估'
+-    };
+-    return [contractNode, ...impls, runNode, diffNode, ...findingNodes, gateNode];
+-  }, [caseGate, contract, detail.diff, findings, impls, latestRun, overall]);
+-
+-  const nodeMap = useMemo(() => Object.fromEntries(nodes.map((node) => [node.id, node])), [nodes]);
+-  const selectedNode = nodeMap[selectedNodeId] ?? nodes[0];
+-  const selectedType = selectedNode.type;
+-
+-  const edges = useMemo(() => {
+-    const contractNode = nodes.find((node) => node.type === 'contract');
+-    const runNode = nodes.find((node) => node.type === 'run');
+-    const diffNode = nodes.find((node) => node.type === 'diff');
+-    const resultNode = nodes.find((node) => node.type === 'result');
+-    const gateNode = nodes.find((node) => node.type === 'gate');
+-    const findingNodes = nodes.filter((node) => node.type === 'finding');
+-    const list = [];
+-
+-    impls.forEach((impl) => {
+-      list.push({ from: contractNode, to: impl });
+-      list.push({ from: impl, to: runNode });
++  const issueFor = (name) =>
++    issues.find((item) => String(item.issueId) === String(name));
++
++  // 选中的契约变化（或覆盖数据刷新）时，向真实血缘接口取下游影响图。
++  useEffect(() => {
++    let cancelled = false;
++    setGraphLoading(true);
++    onLoadImpact(rootKey).then((data) => {
++      if (cancelled) return;
++      setGraphImpact(
++        data ?? { root: rootKey, nodes: [], edges: [], truncated: false }
++      );
++      setGraphLoading(false);
+     });
+-    if (diffNode) {
+-      list.push({ from: runNode, to: diffNode });
+-      list.push({ from: diffNode, to: findingNodes, bus: true });
+-    } else {
+-      list.push({ from: runNode, to: resultNode });
+-      if (findingNodes.length > 0) {
+-        list.push({ from: runNode, to: findingNodes, bus: true });
+-      }
++    return () => {
++      cancelled = true;
++    };
++  }, [rootKey, coverage, onLoadImpact]);
++
++  const graphData = graphImpact?.root === rootKey ? graphImpact : null;
++  const isRootSelected = selectedKey === rootKey;
++
++  // 选中节点后单独查它的下游影响，用于侧栏展示“影响谁”。
++  useEffect(() => {
++    if (isRootSelected) {
++      setNodeImpact(graphData);
++      return undefined;
+     }
+-    findingNodes.forEach((node) => list.push({ from: node, to: gateNode }));
+-    if (findingNodes.length === 0) {
+-      list.push({ from: runNode, to: gateNode, dashed: true });
++    let cancelled = false;
++    setNodeImpact(null);
++    onLoadImpact(selectedKey).then((data) => {
++      if (!cancelled) setNodeImpact(data);
++    });
++    return () => {
++      cancelled = true;
++    };
++  }, [selectedKey, isRootSelected, graphData, coverage, onLoadImpact]);
++
++  const rootNode = useMemo(
++    () => ({
++      key: rootKey,
++      kind: 'contract',
++      name: contract.id,
++      label: `${contract.id} 契约`,
++      metadata: { title: contract.title },
++      title: `${contract.id} 契约`,
++      sub: truncate(contract.title, 13)
++    }),
++    [contract, rootKey]
++  );
++
++  const graphNodes = useMemo(() => {
++    const list = [rootNode];
++    for (const view of graphData?.nodes ?? []) {
++      if (view.key === rootKey) continue;
++      list.push(buildNode(view, engines));
+     }
+     return list;
+-  }, [impls, nodes]);
++  }, [rootNode, graphData, engines]);
++
++  const layout = useMemo(() => layoutGraph(graphNodes), [graphNodes]);
++
++  const edges = useMemo(
++    () =>
++      (graphData?.edges ?? [])
++        .map((edge) => ({
++          ...edge,
++          from: layout.nodeMap[edge.from],
++          to: layout.nodeMap[edge.to]
++        }))
++        .filter((edge) => edge.from && edge.to),
++    [graphData, layout]
++  );
+ 
++  const graphFindings = useMemo(
++    () => layout.nodes.filter((node) => node.kind === 'finding'),
++    [layout]
++  );
++  const autoFindings = graphFindings.filter((node) => node.metadata.source !== 'manual');
++  const manualFindings = graphFindings.filter((node) => node.metadata.source === 'manual');
++  const implNodes = useMemo(
++    () => layout.nodes.filter((node) => node.kind === 'impl'),
++    [layout]
++  );
++
++  const selectedTable = selectedKey.startsWith('table:')
++    ? selectedKey.slice('table:'.length)
++    : null;
++  const selectedNode =
++    layout.nodeMap[selectedKey] ??
++    (selectedTable
++      ? {
++          key: selectedKey,
++          kind: 'table',
++          name: selectedTable,
++          label: selectedTable,
++          metadata: {},
++          title: selectedTable,
++          sub: '背景输入'
++        }
++      : layout.nodeMap[rootKey]);
++  const selectedType = selectedNode.kind;
++
++  const contractCells = cells[contract.id] ?? {};
++  const coveredEngines = coverage
++    ? matrixEngines.filter((engine) => contractCells[engine]?.covered)
++    : contract.engines ?? [];
++  const overall = overallStatus(cells[contract.id]);
++
++  const openByCase = useMemo(() => {
++    const map = new Map();
++    for (const issue of issues) {
++      if (!['OPEN', 'FIXING'].includes(issue.status) || !issue.caseId) continue;
++      map.set(issue.caseId, (map.get(issue.caseId) ?? 0) + 1);
++    }
++    return map;
++  }, [issues]);
+   const openFindings = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status));
+-  const implementations = caseCatalog.reduce((total, item) => total + item.engines.length, 0);
++
++  let coveredCount = 0;
++  let executedCount = 0;
++  for (const id of contractIds) {
++    for (const engine of matrixEngines) {
++      const cell = cells[id]?.[engine];
++      if (cell?.covered) {
++        coveredCount += 1;
++        if (cell.resultId != null) executedCount += 1;
++      }
++    }
++  }
++  if (!coverage) {
++    coveredCount = caseCatalog.reduce((total, item) => total + (item.engines?.length ?? 0), 0);
++  }
+ 
+   const selectCase = (caseId) => {
+     setSelectedCaseId(caseId);
+-    setSelectedNodeId(`contract:${caseId}`);
++    setSelectedKey(`contract:${caseId}`);
++  };
++
++  const handleCopyMermaid = async () => {
++    if (copying) return;
++    setCopying(true);
++    try {
++      const text = await onFetchMermaid();
++      if (!text) {
++        notify('Mermaid 定义暂不可用', 'error');
++        return;
++      }
++      if (navigator.clipboard?.writeText) {
++        try {
++          await navigator.clipboard.writeText(text);
++          notify('Mermaid 定义已复制到剪贴板', 'success');
++          return;
++        } catch {
++          // 继续走兜底复制
++        }
++      }
++      if (fallbackCopy(text)) {
++        notify('Mermaid 定义已复制到剪贴板', 'success');
++      } else {
++        notify('复制失败，请检查浏览器剪贴板权限', 'error');
++      }
++    } catch {
++      notify('复制失败，请检查浏览器剪贴板权限', 'error');
++    } finally {
++      setCopying(false);
++    }
++  };
++
++  const renderFindings = (list, emptyText) => {
++    if (!list.length) return emptyText ? <p className="muted">{emptyText}</p> : null;
++    return (
++      <>
++        {list.map((node) => {
++          const issue = issueFor(node.name);
++          return (
++            <button
++              type="button"
++              className="lineage-issue"
++              key={node.key}
++              onClick={() => setSelectedKey(node.key)}
++            >
++              <span className="mono">{issue?.id ?? `#${node.name}`}</span>
++              <span>{issue?.title ?? node.label}</span>
++              <Icon name="chevronRight" size={14} />
++            </button>
++          );
++        })}
++      </>
++    );
+   };
+ 
+   const renderSide = () => {
+     if (selectedType === 'impl') {
+-      const related = findings.find((issue) => issue.engine === selectedNode.engine);
++      const [caseId, engine] = selectedNode.name.split(':');
++      const meta = selectedNode.metadata;
++      const engineInfo = engines.find((item) => item.id === engine);
++      const engineName = engineInfo?.name ?? engine;
++      const status = meta.status ?? 'PENDING';
++      const relatedFindings =
++        nodeImpact?.nodes?.filter((item) => item.kind === 'finding') ?? [];
++      const hasDiff = (nodeImpact?.nodes ?? []).some((item) => item.kind === 'diff');
++      const file = meta.file ?? `${caseId}.${engine === 'neo4j' ? 'cypher' : 'sql'}`;
++      const implPath = String(meta.file ?? '').startsWith('queries/')
++        ? `packs/${dataset.name}/${meta.file}`
++        : `packs/${dataset.name}/queries/${engine}/${file}`;
++      const contractEntry = caseCatalog.find((item) => item.id === caseId);
+       return (
+         <Card
+-          title={selectedNode.engineName}
+-          sub={`${contract.id} · ${selectedNode.status}`}
+-          actions={<StatusBadge status={selectedNode.status} dot={false} />}
++          title={engineName}
++          sub={`${caseId} · ${statusText(status) ?? status}`}
++          actions={<StatusBadge status={status} dot={false} label={statusText(status)} />}
+         >
+           <div className="detail-block">
+             <span className="detail-label">实现路径</span>
+-            <p className="mono detail-mono">{selectedNode.path}</p>
++            <p className="mono detail-mono">{implPath}</p>
+           </div>
+           <div className="meta-grid">
+-            <Field label="契约">{contract.id}</Field>
++            <Field label="契约">{caseId}</Field>
+             <Field label="引擎模式">
+-              {engines.find((item) => item.id === selectedNode.engine)?.mode === 'FIXTURE'
+-                ? 'fixture 回放'
+-                : '实时连接'}
++              {engineInfo?.mode === 'FIXTURE' ? 'fixture 回放' : '实时连接'}
+             </Field>
+             <Field label="读取表">
+-              {contract.tables.length ? contract.tables.join('、') : '契约未声明'}
++              {contractEntry?.tables?.length ? contractEntry.tables.join('、') : '契约未声明'}
+             </Field>
+-            <Field label="关联发现">{related ? related.id : '无'}</Field>
++            <Field label="下游发现">{relatedFindings.length || '无'}</Field>
+           </div>
+-          {related && (
++          {relatedFindings.length > 0 && (
+             <div className="lineage-issues">
+-              <span className="detail-label">关联发现</span>
+-              <button type="button" className="lineage-issue" onClick={() => onNavigate('findings')}>
+-                <span className="mono">{related.id}</span>
+-                <span>{related.title}</span>
+-                <Icon name="chevronRight" size={14} />
+-              </button>
++              <span className="detail-label">下游发现</span>
++              {renderFindings(relatedFindings)}
+             </div>
+           )}
+           <div className="side-actions">
+-            <button type="button" className="btn" onClick={() => onOpenRun(latestRun.id)}>
+-              <Icon name="play" size={15} />
+-              打开运行
+-            </button>
+-            {detail.diff && (
++            {latestRun && (
++              <button type="button" className="btn" onClick={() => onOpenRun(latestRun.id)}>
++                <Icon name="play" size={15} />
++                打开运行
++              </button>
++            )}
++            {hasDiff && (
+               <button type="button" className="btn primary" onClick={() => onNavigate('diff')}>
+                 <Icon name="columns" size={15} />
+                 查看差异
+@@ -321,78 +502,85 @@ function LineageView({
+     }
+ 
+     if (selectedType === 'table') {
+-      const related = findings.filter((issue) => contract.tables.includes(selectedNode.table));
++      const table = selectedNode.name;
++      const downstream = nodeImpact?.nodes ?? [];
++      const contracts = downstream.filter((node) => node.kind === 'contract');
++      const counts = { impl: 0, run: 0, diff: 0, finding: 0, gate: 0 };
++      for (const node of downstream) {
++        if (node.kind in counts) counts[node.kind] += 1;
++      }
+       return (
+         <Card
+-          title={selectedNode.table}
+-          sub={`背景表 · 被 ${contract.id} 的 ${contract.engines.length} 个实现读取`}
++          title={table}
++          sub="背景表 · 契约的逻辑输入"
+           actions={<Badge tone="gray">背景</Badge>}
+         >
+           <div className="detail-block">
+             <span className="detail-label">说明</span>
+             <p>
+-              该表是契约声明的输入，不在本平台做数据质量监控；此处用于回答“这条契约读取了哪些表、
+-              改动会影响谁”。
++              该表是契约声明的输入；影响分析只沿下游走，用来回答“改动这张表会影响哪些契约、实现和验收证据”。
+             </p>
+           </div>
+           <div className="meta-grid">
+-            <Field label="读取实现">{contract.engines.length}</Field>
+-            <Field label="关联契约">{contract.id}</Field>
+-            <Field label="关联发现">{related.length || '无'}</Field>
+-            <Field label="最近运行">{latestRun.id.slice(-4)}</Field>
++            <Field label="下游契约">{contracts.length || '无'}</Field>
++            <Field label="下游实现">{counts.impl}</Field>
++            <Field label="下游发现">{counts.finding || '无'}</Field>
++            <Field label="下游 Gate">{counts.gate || '无'}</Field>
+           </div>
+-          <div className="lineage-links">
+-            <div>
+-              <span className="detail-label">
+-                <Icon name="server" size={14} /> 读取该表的实现
+-              </span>
++          {contracts.length > 0 && (
++            <div className="detail-block">
++              <span className="detail-label">读取该表的契约</span>
+               <div className="node-chips">
+-                {impls.map((impl) => (
++                {contracts.map((node) => (
+                   <button
+                     type="button"
+-                    key={impl.id}
++                    key={node.key}
+                     className="node-chip"
+-                    onClick={() => setSelectedNodeId(impl.id)}
++                    onClick={() => selectCase(node.key.replace('contract:', ''))}
+                   >
+-                    {impl.engineName}
++                    {node.key.replace('contract:', '')}
+                   </button>
+                 ))}
+               </div>
+             </div>
+-          </div>
+-          <div className="side-actions">
+-            <button type="button" className="btn primary" onClick={() => onNavigate('evidence')}>
+-              <Icon name="shield" size={15} />
+-              查看证据
+-            </button>
+-          </div>
++          )}
++          {nodeImpact?.truncated && <p className="muted">下游超过深度上限，已截断。</p>}
+         </Card>
+       );
+     }
+ 
+     if (selectedType === 'run') {
++      const meta = selectedNode.metadata;
++      const runId = meta.runId ?? selectedNode.name.split(':')[0];
++      const resultId = meta.resultId ?? selectedNode.name.split(':')[1];
++      const status = meta.status ?? '';
++      const [caseId, engine] = String(selectedNode.label ?? '')
++        .replace(/^#\d+\s*/, '')
++        .split(' ')[0]
++        .split(':');
+       return (
+         <Card
+-          title={latestRun.id}
+-          sub={`${triggerLabel(latestRun.trigger)} · ${latestRun.contractVersion}`}
+-          actions={<StatusBadge status={latestRun.gate} dot={false} />}
++          title={`运行 #${runId} · 结果 #${resultId}`}
++          sub={selectedNode.label}
++          actions={<StatusBadge status={status} dot={false} label={statusText(status)} />}
+         >
+           <div className="meta-grid">
+-            <Field label="被测构建">{latestRun.sutBuild}</Field>
+-            <Field label="契约版本">{latestRun.contractVersion}</Field>
+-            <Field label="用例">
+-              {latestRun.passed}/{latestRun.cases}
++            <Field label="运行">{`#${runId}`}</Field>
++            <Field label="结果 ID">{resultId}</Field>
++            <Field label="契约">{caseId || '—'}</Field>
++            <Field label="引擎">
++              {engines.find((item) => item.id === engine)?.name ?? engine ?? '—'}
+             </Field>
+-            <Field label="耗时">{latestRun.duration}</Field>
+           </div>
+           <div className="detail-block">
+             <span className="detail-label">说明</span>
+             <p>
+-              本次运行执行了 17 条契约用例，并把差异与证据写入运行记录；Gate 由证据严重级别汇总得出。
++              执行节点表示运行 #{runId} 中结果 #{resultId} 的这一次实现；用结果 ID
++              隔离同批其他用例，后续差异与发现都挂在它下面。
+             </p>
+           </div>
+           <div className="side-actions">
+-            <button type="button" className="btn primary" onClick={() => onOpenRun(latestRun.id)}>
++            <button type="button" className="btn primary" onClick={() => onOpenRun(runId)}>
+               <Icon name="play" size={15} />
+               打开运行
+             </button>
+@@ -402,17 +590,46 @@ function LineageView({
+     }
+ 
+     if (selectedType === 'diff') {
++      const meta = selectedNode.metadata;
++      const resultId = meta.resultId ?? selectedNode.name;
++      const runId = meta.runId;
++      const status = meta.status ?? '';
++      const [caseId, engine] = String(selectedNode.label ?? '').split(' ')[0].split(':');
++      const related = nodeImpact?.nodes?.filter((item) => item.kind === 'finding') ?? [];
+       return (
+         <Card
+-          title={`差异 ${detail.diff.id}`}
+-          sub={detail.diff.summary}
+-          actions={<StatusBadge status={detail.diff.status} dot={false} />}
++          title={`差异 #${resultId}`}
++          sub={selectedNode.label}
++          actions={<StatusBadge status={status} dot={false} />}
+         >
+           <div className="detail-block">
+             <span className="detail-label">说明</span>
+-            <p>该差异由运行 {latestRun.id} 的逐行比较产生，已自动登记为关联发现。</p>
++            <p>
++              FAIL 或 ERROR 的执行会生成差异节点，status 区分比较失败和执行异常；RAISES
++              指向 result_id 匹配的发现。
++            </p>
+           </div>
++          <div className="meta-grid">
++            <Field label="结果 ID">{resultId}</Field>
++            <Field label="运行">{runId != null ? `#${runId}` : '—'}</Field>
++            <Field label="契约">{caseId || '—'}</Field>
++            <Field label="引擎">
++              {engines.find((item) => item.id === engine)?.name ?? engine ?? '—'}
++            </Field>
++          </div>
++          {related.length > 0 && (
++            <div className="lineage-issues">
++              <span className="detail-label">由此差异触发的发现</span>
++              {renderFindings(related)}
++            </div>
++          )}
+           <div className="side-actions">
++            {runId != null && (
++              <button type="button" className="btn" onClick={() => onOpenRun(runId)}>
++                <Icon name="play" size={15} />
++                打开运行
++              </button>
++            )}
+             <button type="button" className="btn primary" onClick={() => onNavigate('diff')}>
+               <Icon name="columns" size={15} />
+               打开差异
+@@ -423,25 +640,66 @@ function LineageView({
+     }
+ 
+     if (selectedType === 'finding') {
+-      const issue = selectedNode.issue;
++      const issue = issueFor(selectedNode.name);
++      const meta = selectedNode.metadata;
++      const manual = meta.source === 'manual';
++      const status = issue?.status ?? meta.status ?? 'OPEN';
++      const blockedGates = (nodeImpact?.edges ?? [])
++        .filter((edge) => edge.kind === 'BLOCKS')
++        .map((edge) => edge.to);
+       return (
+         <Card
+-          title={issue.title}
+-          sub={`${issue.id} · ${issue.caseId} · ${issue.engine}`}
+-          actions={<StatusBadge status={issue.status} dot={false} />}
++          title={issue?.title ?? selectedNode.label}
++          sub={[
++            issue?.id ?? `#${selectedNode.name}`,
++            issue?.caseId,
++            issue?.engine
++          ]
++            .filter(Boolean)
++            .join(' · ')}
++          actions={<StatusBadge status={status} dot={false} />}
+         >
++          {issue && (
++            <>
++              <div className="detail-block">
++                <span className="detail-label">影响</span>
++                <p>{issue.impact}</p>
++              </div>
++              <div className="meta-grid">
++                <Field label="严重级别">
++                  <StatusBadge status={issue.severity} dot={false} />
++                </Field>
++                <Field label="负责人">{issue.owner}</Field>
++                <Field label="首次运行">{issue.firstSeenRun}</Field>
++                <Field label="最近运行">{issue.lastSeenRun}</Field>
++              </div>
++            </>
++          )}
+           <div className="detail-block">
+-            <span className="detail-label">影响</span>
+-            <p>{issue.impact}</p>
+-          </div>
+-          <div className="meta-grid">
+-            <Field label="严重级别">
+-              <StatusBadge status={issue.severity} dot={false} />
+-            </Field>
+-            <Field label="负责人">{issue.owner}</Field>
+-            <Field label="首次运行">{issue.firstSeenRun}</Field>
+-            <Field label="最近运行">{issue.lastSeenRun}</Field>
++            <span className="detail-label">证据来源</span>
++            <p>
++              {manual
++                ? '人工登记的问题，没有 result_id；通过 run_id 归到套件并挂接在契约或实现上，不推断差异或阻断关系。'
++                : `按 result_id = ${meta.resultId ?? '—'} 关联到运行 #${meta.runId ?? '—'} 的失败结果。`}
++            </p>
+           </div>
++          {blockedGates.length > 0 && (
++            <div className="detail-block">
++              <span className="detail-label">阻断的 Gate（BLOCKS）</span>
++              <div className="node-chips">
++                {blockedGates.map((key) => (
++                  <button
++                    type="button"
++                    key={key}
++                    className="node-chip"
++                    onClick={() => setSelectedKey(key)}
++                  >
++                    {gateLabel(key)}
++                  </button>
++                ))}
++              </div>
++            </div>
++          )}
+           <div className="side-actions">
+             <button type="button" className="btn primary" onClick={() => onNavigate('findings')}>
+               <Icon name="alert" size={15} />
+@@ -453,53 +711,59 @@ function LineageView({
+     }
+ 
+     if (selectedType === 'gate') {
++      const meta = selectedNode.metadata;
++      const decision = meta.decision ?? 'PENDING';
++      const runId = meta.runId;
++      const blockerKeys = (graphData?.edges ?? [])
++        .filter((edge) => edge.to === selectedKey && edge.kind === 'BLOCKS')
++        .map((edge) => edge.from);
++      const explanation =
++        decision === 'PASS'
++          ? '全部证据通过。'
++          : decision === 'WARN'
++            ? '验收通过，但存在已接受的豁免项；豁免记录在问题台账里。'
++            : decision === 'BLOCK'
++              ? '运行 Gate 阻断：存在未豁免的失败证据或未执行的实现。BLOCK 是运行级结论，可能来自覆盖不完整或其他契约；下方只列出实际以 BLOCKS 边指向本 Gate 的节点。'
++              : '尚未评估 Gate。';
+       return (
+         <Card
+-          title={`Gate ${caseGate}`}
+-          sub={`${contract.id} · 本契约结果 ${overall}`}
+-          actions={<StatusBadge status={caseGate} dot={false} />}
++          title={`Gate #${runId} ${decision}`}
++          sub={`运行级结论 · ${selectedNode.label}`}
++          actions={<StatusBadge status={decision} dot={false} />}
+         >
+           <div className="detail-block">
+             <span className="detail-label">判定口径</span>
+-            <p>
+-              {caseGate === 'PASS'
+-                ? '该契约的全部实现通过，未产生差异或发现。'
+-                : caseGate === 'WARN'
+-                  ? '验收通过，但存在已接受的豁免项；豁免记录在问题台账里。'
+-                  : caseGate === 'BLOCK'
+-                    ? '运行 Gate 阻断：存在失败证据或未执行的实现，需修复后重新验收。'
+-                    : '本轮尚未评估 Gate；运行结束后由 GateEvaluator 自动判定。'}
+-            </p>
++            <p>{explanation}</p>
+           </div>
+           <div className="meta-grid">
+-            <Field label="本契约结果">{overall}</Field>
+-            <Field label="关联发现">{findings.length}</Field>
+-            <Field label="差异">{detail.diff ? detail.diff.id : '无'}</Field>
+-            <Field label="整体 Gate">{gate.status}</Field>
+-          </div>
+-          <div className="side-actions">
+-            <button type="button" className="btn primary" onClick={() => onNavigate('evidence')}>
+-              <Icon name="shield" size={15} />
+-              查看证据
+-            </button>
+-          </div>
+-        </Card>
+-      );
+-    }
+-
+-    if (selectedType === 'result') {
+-      return (
+-        <Card
+-          title={`结果 ${overall}`}
+-          sub={`${contract.id} · ${contract.engines.length} 个实现`}
+-          actions={<StatusBadge status={overall} dot={false} />}
+-        >
+-          <div className="detail-block">
+-            <span className="detail-label">说明</span>
+-            <p>本契约没有行级差异，运行结果直接进入 Gate 评估。</p>
++            <Field label="判定">{decision}</Field>
++            <Field label="运行">{`#${runId}`}</Field>
++            <Field label="BLOCKS 边">{blockerKeys.length || '无'}</Field>
++            <Field label="节点">{selectedNode.label}</Field>
+           </div>
++          {blockerKeys.length > 0 && (
++            <div className="detail-block">
++              <span className="detail-label">阻断来源（BLOCKS）</span>
++              <div className="node-chips">
++                {blockerKeys.map((key) => (
++                  <button
++                    type="button"
++                    key={key}
++                    className="node-chip"
++                    onClick={() => setSelectedKey(key)}
++                  >
++                    {key.startsWith('finding:')
++                      ? `发现 #${key.split(':')[1]}`
++                      : key.startsWith('diff:')
++                        ? `差异 #${key.split(':')[1]}`
++                        : key}
++                  </button>
++                ))}
++              </div>
++            </div>
++          )}
+           <div className="side-actions">
+-            <button type="button" className="btn primary" onClick={() => onOpenRun(latestRun.id)}>
++            <button type="button" className="btn primary" onClick={() => onOpenRun(runId)}>
+               <Icon name="play" size={15} />
+               打开运行
+             </button>
+@@ -508,23 +772,24 @@ function LineageView({
+       );
+     }
+ 
++    // 默认：契约节点（图的根）。
+     return (
+       <Card
+         title={`${contract.id} · ${contract.title}`}
+-        sub={`契约 ${dataset.contractVersion} · ${contract.engines.length} 个实现`}
+-        actions={<StatusBadge status={overall} dot={false} />}
++        sub={`契约 ${dataset.contractVersion} · ${coveredEngines.length} 个实现`}
++        actions={<StatusBadge status={overall} dot={false} label={statusText(overall)} />}
+       >
+         <p className="detail-text">
+-          覆盖 {contract.engines.length} 个引擎实现，读取{' '}
+-          {contract.tables.length ? contract.tables.join('、') : '契约未声明'}；当前关联{' '}
+-          {findings.length} 个发现。
++          覆盖 {coveredEngines.length} 个引擎实现，读取{' '}
++          {contract.tables.length ? contract.tables.join('、') : '契约未声明'}；当前证据链关联{' '}
++          {graphFindings.length} 个发现。
+         </p>
+ 
+         <div className="meta-grid">
+-          <Field label="引擎实现">{contract.engines.length}</Field>
+-          <Field label="关联发现">{findings.length}</Field>
+-          <Field label="最近结果">{overall}</Field>
+-          <Field label="最近运行">{latestRun.id.slice(-4)}</Field>
++          <Field label="引擎实现">{coveredEngines.length}</Field>
++          <Field label="关联发现">{graphFindings.length}</Field>
++          <Field label="最近结果">{statusText(overall) ?? overall}</Field>
++          <Field label="最近运行">{latestRun ? latestRun.id.slice(-4) : '—'}</Field>
+         </div>
+ 
+         <div className="lineage-links">
+@@ -533,16 +798,20 @@ function LineageView({
+               <Icon name="server" size={14} /> 查询实现
+             </span>
+             <div className="node-chips">
+-              {impls.map((impl) => (
+-                <button
+-                  type="button"
+-                  key={impl.id}
+-                  className="node-chip"
+-                  onClick={() => setSelectedNodeId(impl.id)}
+-                >
+-                  {impl.engineName}
+-                </button>
+-              ))}
++              {implNodes.length > 0 ? (
++                implNodes.map((impl) => (
++                  <button
++                    type="button"
++                    key={impl.key}
++                    className="node-chip"
++                    onClick={() => setSelectedKey(impl.key)}
++                  >
++                    {impl.title}
++                  </button>
++                ))
++              ) : (
++                <span className="muted">暂无实现节点</span>
++              )}
+             </div>
+           </div>
+           <div>
+@@ -555,7 +824,7 @@ function LineageView({
+                   type="button"
+                   className="node-chip"
+                   key={table}
+-                  onClick={() => setSelectedNodeId(`table:${table}`)}
++                  onClick={() => setSelectedKey(`table:${table}`)}
+                 >
+                   {table}
+                 </button>
+@@ -564,30 +833,37 @@ function LineageView({
+           </div>
+         </div>
+ 
++        <div className="lineage-issues">
++          <span className="detail-label">自动登记的发现（按 result_id 关联）</span>
++          {renderFindings(autoFindings, '当前证据链没有自动登记的发现。')}
++        </div>
++        <div className="lineage-issues">
++          <span className="detail-label">人工登记的发现（无 result_id）</span>
++          {renderFindings(manualFindings, '当前契约没有人工登记的发现。')}
++        </div>
++
+         <div className="callout">
+           <Icon name="alert" size={16} />
+           <span>
+-            修改 <strong>{contract.id}</strong> 需要重跑 {contract.engines.length} 个实现
+-            {findings.length > 0 ? `，并复核 ${findings.length} 个关联发现` : '，当前没有关联发现'}。
++            修改 <strong>{contract.id}</strong> 需要重跑 {coveredEngines.length} 个实现
++            {graphFindings.length > 0
++              ? `，并复核 ${graphFindings.length} 个关联发现`
++              : '，当前没有关联发现'}
++            。
+           </span>
+         </div>
+ 
+         <div className="side-actions">
+-          <button type="button" className="btn" onClick={() => onOpenRun(latestRun.id)}>
+-            <Icon name="play" size={15} />
+-            打开运行
+-          </button>
+-          {detail.diff ? (
+-            <button type="button" className="btn primary" onClick={() => onNavigate('diff')}>
+-              <Icon name="columns" size={15} />
+-              查看差异
+-            </button>
+-          ) : (
+-            <button type="button" className="btn primary" onClick={() => onNavigate('evidence')}>
+-              <Icon name="shield" size={15} />
+-              查看证据
++          {latestRun && (
++            <button type="button" className="btn" onClick={() => onOpenRun(latestRun.id)}>
++              <Icon name="play" size={15} />
++              打开运行
+             </button>
+           )}
++          <button type="button" className="btn primary" onClick={() => onNavigate('evidence')}>
++            <Icon name="shield" size={15} />
++            查看证据
++          </button>
+         </div>
+       </Card>
+     );
+@@ -598,16 +874,17 @@ function LineageView({
+       <PageHead
+         eyebrow="治理"
+         title="覆盖与影响"
+-        sub="契约 → 三引擎实现 → 运行 → 差异 → 发现 → Gate 的证据链；表作为背景输入，回答覆盖缺口与变更影响。"
++        sub="契约 → 三引擎实现 → 运行 → 差异 → 发现 → Gate 的证据链；数据来自 /api/lineage 的覆盖矩阵与影响分析，表作为背景输入回答变更影响。"
+         actions={
+           <>
+             <button
+               type="button"
+               className="btn"
+-              onClick={() => notify('Mermaid 定义已复制（演示）', 'info')}
++              onClick={handleCopyMermaid}
++              disabled={copying}
+             >
+               <Icon name="branch" size={16} />
+-              导出 Mermaid
++              {copying ? '复制中…' : '导出 Mermaid'}
+             </button>
+             <button type="button" className="btn primary" onClick={() => onNavigate('evidence')}>
+               <Icon name="shield" size={16} />
+@@ -620,25 +897,25 @@ function LineageView({
+       <div className="stat-strip stat-strip-4">
+         <div className="stat-tile">
+           <span>契约</span>
+-          <strong>{caseCatalog.length}</strong>
++          <strong>{contractIds.length}</strong>
+           <small>查询契约条款</small>
+         </div>
+         <div className="stat-tile">
+           <span>查询实现</span>
+-          <strong>{implementations}</strong>
+-          <small>跨 3 个引擎</small>
++          <strong>{coveredCount}</strong>
++          <small>已声明实现 · 跨 {matrixEngines.length} 个引擎</small>
+         </div>
+         <div className="stat-tile">
+-          <span>覆盖</span>
++          <span>已执行</span>
+           <strong>
+-            {caseCatalog.length}/{caseCatalog.length}
++            {executedCount}/{coveredCount}
+           </strong>
+-          <small>每条契约至少 1 个实现</small>
++          <small>已有结果的实现 / 已声明实现</small>
+         </div>
+         <div className="stat-tile">
+           <span>未关闭发现</span>
+           <strong className="tone-red-text">{openFindings.length}</strong>
+-          <small>绑定契约与运行</small>
++          <small>问题台账中待处理或处理中</small>
+         </div>
+       </div>
+ 
+@@ -658,81 +935,108 @@ function LineageView({
+           }
+           bodyClass="lineage-body"
+         >
++          {!initialRuns.length && (
++            <div className="callout" style={{ margin: '4px 4px 8px' }}>
++              <Icon name="alert" size={16} />
++              <span>
++                尚无运行结果：覆盖矩阵区分“未声明”（没有实现）与“未执行”（有实现但还没有结果）；创建运行后证据链会自动补齐。
++              </span>
++            </div>
++          )}
++
+           <div className="lineage-canvas">
+-            <svg viewBox="0 0 930 340" role="img" aria-label="契约到实现的测试证据链">
+-              <defs>
+-                <marker
+-                  id="coverage-arrow"
+-                  viewBox="0 0 10 10"
+-                  refX="8"
+-                  refY="5"
+-                  markerWidth="5"
+-                  markerHeight="5"
+-                  orient="auto-start-reverse"
+-                >
+-                  <path d="M 0 0 L 10 5 L 0 10 z" className="lineage-arrow" />
+-                </marker>
+-              </defs>
++            {graphLoading && !graphData ? (
++              <p className="muted">正在加载证据链…</p>
++            ) : layout.nodes.length <= 1 ? (
++              <p className="muted">当前契约尚无证据节点。</p>
++            ) : (
++              <svg
++                viewBox={`0 0 ${layout.width} ${layout.height}`}
++                role="img"
++                aria-label="契约到实现的测试证据链"
++                style={{ maxWidth: layout.width }}
++              >
++                <defs>
++                  <marker
++                    id="coverage-arrow"
++                    viewBox="0 0 10 10"
++                    refX="8"
++                    refY="5"
++                    markerWidth="5"
++                    markerHeight="5"
++                    orient="auto-start-reverse"
++                  >
++                    <path d="M 0 0 L 10 5 L 0 10 z" className="lineage-arrow" />
++                  </marker>
++                </defs>
+ 
+-              {edges.map((edge, index) => {
+-                if (edge.bus) {
++                {edges.map((edge, index) => {
+                   const active =
+-                    edge.from.id === selectedNodeId ||
+-                    edge.to.some((target) => target.id === selectedNodeId);
++                    edge.from.key === selectedKey || edge.to.key === selectedKey;
++                  const blocks = edge.kind === 'BLOCKS';
+                   return (
+-                    <g key={`${edge.from.id}-bus-${index}`}>
+-                      {busPaths(edge.from, edge.to).map((d, pathIndex) => (
+-                        <path
+-                          key={pathIndex}
+-                          d={d}
+-                          className={`lineage-edge ${active ? 'active' : ''}`}
+-                          markerEnd="url(#coverage-arrow)"
+-                        />
+-                      ))}
+-                    </g>
++                    <path
++                      key={`${edge.from.key}-${edge.to.key}-${edge.kind}-${index}`}
++                      d={edgePath(edge.from, edge.to)}
++                      className={`lineage-edge ${blocks ? 'blocks' : ''} ${
++                        active ? 'active' : ''
++                      }`}
++                      style={
++                        blocks
++                          ? {
++                              stroke: active ? '#dc2626' : '#fca5a5',
++                              strokeDasharray: '5 3'
++                            }
++                          : undefined
++                      }
++                      markerEnd="url(#coverage-arrow)"
++                    >
++                      <title>{`${edge.kind} · ${edge.from.key} → ${edge.to.key}`}</title>
++                    </path>
+                   );
+-                }
+-                return (
+-                  <path
+-                    key={`${edge.from.id}-${edge.to.id}-${index}`}
+-                    d={edgePath(edge.from, edge.to)}
+-                    className={`lineage-edge ${edge.dashed ? 'dashed' : ''} ${
+-                      edge.from.id === selectedNodeId || edge.to.id === selectedNodeId ? 'active' : ''
+-                    }`}
+-                    markerEnd="url(#coverage-arrow)"
+-                  />
+-                );
+-              })}
++                })}
+ 
+-              {nodes.map((node) => {
+-                const isSelected = node.id === selectedNodeId;
+-                return (
+-                  <g
+-                    key={node.id}
+-                    transform={`translate(${node.x}, ${node.y})`}
+-                    className={`lineage-node ${isSelected ? 'selected' : ''}`}
+-                    onClick={() => setSelectedNodeId(node.id)}
+-                    role="button"
+-                    tabIndex={0}
+-                    onKeyDown={(event) => {
+-                      if (event.key === 'Enter' || event.key === ' ') setSelectedNodeId(node.id);
+-                    }}
+-                  >
+-                    <rect width={node.w} height={node.h} rx="10" className="lineage-node-bg" />
+-                    <rect width="4" height={node.h - 16} x="0" y="8" rx="2" fill={node.accent} />
+-                    <text x="14" y="24" className="lineage-node-title">
+-                      {node.title}
+-                    </text>
+-                    <text x="14" y={node.h > 60 ? 42 : 39} className="lineage-node-sub">
+-                      {node.sub}
+-                    </text>
+-                    {node.type === 'finding' && (
+-                      <circle cx={node.w - 13} cy="13" r="4" className="lineage-node-alert" />
+-                    )}
+-                  </g>
+-                );
+-              })}
+-            </svg>
++                {layout.nodes.map((node) => {
++                  const isSelected = node.key === selectedKey;
++                  const alert =
++                    node.kind === 'finding' ||
++                    (node.kind === 'gate' && node.metadata.decision === 'BLOCK');
++                  return (
++                    <g
++                      key={node.key}
++                      transform={`translate(${node.x}, ${node.y})`}
++                      className={`lineage-node ${isSelected ? 'selected' : ''}`}
++                      onClick={() => setSelectedKey(node.key)}
++                      role="button"
++                      tabIndex={0}
++                      onKeyDown={(event) => {
++                        if (event.key === 'Enter' || event.key === ' ') setSelectedKey(node.key);
++                      }}
++                    >
++                      <rect width={node.w} height={node.h} rx="10" className="lineage-node-bg" />
++                      <rect
++                        width="4"
++                        height={node.h - 16}
++                        x="0"
++                        y="8"
++                        rx="2"
++                        fill={node.accent}
++                      />
++                      <text x="14" y="23" className="lineage-node-title">
++                        {node.title}
++                      </text>
++                      <text x="14" y="40" className="lineage-node-sub">
++                        {node.sub}
++                      </text>
++                      {alert && (
++                        <circle cx={node.w - 13} cy="13" r="4" className="lineage-node-alert" />
++                      )}
++                      <title>{node.key}</title>
++                    </g>
++                  );
++                })}
++              </svg>
++            )}
+           </div>
+ 
+           <div className="lineage-tables">
+@@ -744,13 +1048,13 @@ function LineageView({
+                 type="button"
+                 className="node-chip"
+                 key={table}
+-                onClick={() => setSelectedNodeId(`table:${table}`)}
++                onClick={() => setSelectedKey(`table:${table}`)}
+               >
+                 {table}
+               </button>
+             ))}
+             <span className="muted">
+-              被 {contract.engines.length} 个实现读取 · 用于影响分析，不改变证据链方向
++              上游表不进入下游影响链 · 点击表可查看改动会影响谁
+             </span>
+           </div>
+ 
+@@ -759,7 +1063,9 @@ function LineageView({
+               <i className="legend-line" /> COVERS → EXECUTES → PRODUCES → RAISES → BLOCKS
+             </span>
+             <span className="muted">
+-              当前契约 {contract.id} · {contract.engines.length} 个实现
++              当前契约 {contract.id} · {coveredEngines.length} 个实现 · 下游节点{' '}
++              {Math.max(0, layout.nodes.length - 1)}
++              {graphData?.truncated ? ' · 已截断' : ''}
+             </span>
+           </div>
+         </Card>
+@@ -769,7 +1075,7 @@ function LineageView({
+ 
+       <Card
+         title="契约覆盖矩阵"
+-        sub="按契约查看三引擎实现状态、最近结果与关联发现；点击行切换证据链"
++        sub="契约 × 引擎：未声明 = 没有实现；未执行 = 有实现但尚无结果；已跳过 = 本次结果被跳过；点击行切换证据链"
+         bodyClass="flush"
+       >
+         <div className="table-wrap coverage-table-wrap">
+@@ -778,46 +1084,53 @@ function LineageView({
+               <tr>
+                 <th>契约</th>
+                 <th>实现</th>
+-                <th>PostgreSQL</th>
+-                <th>Hive</th>
+-                <th>Neo4j</th>
++                {matrixEngines.map((engine) => (
++                  <th key={engine}>
++                    {engines.find((item) => item.id === engine)?.name ?? engine}
++                  </th>
++                ))}
+                 <th>最近结果</th>
+-                <th>发现</th>
++                <th>未关闭发现</th>
+                 <th />
+               </tr>
+             </thead>
+             <tbody>
+-              {caseCatalog.map((item) => {
+-                const row = runCaseResults.find((entry) => entry.id === item.id);
+-                const caseFindings = lineageDetails[item.id]?.findings ?? [];
++              {contractIds.map((caseId) => {
++                const item =
++                  caseCatalog.find((entry) => entry.id === caseId) ?? { id: caseId, title: caseId };
++                const rowCells = cells[caseId];
++                const implCount = matrixEngines.filter(
++                  (engine) => rowCells?.[engine]?.covered
++                ).length;
++                const caseFindings = openByCase.get(caseId) ?? 0;
+                 return (
+                   <tr
+-                    key={item.id}
+-                    className={`clickable ${item.id === selectedCaseId ? 'row-selected' : ''}`}
+-                    onClick={() => selectCase(item.id)}
++                    key={caseId}
++                    className={`clickable ${caseId === selectedCaseId ? 'row-selected' : ''}`}
++                    onClick={() => selectCase(caseId)}
+                   >
+                     <td>
+                       <div className="cell-main">
+-                        <span className="mono">{item.id}</span>
++                        <span className="mono">{caseId}</span>
+                         <strong>{item.title}</strong>
+                       </div>
+                     </td>
+-                    <td className="mono muted">{item.engines.length}</td>
+-                    {['postgres', 'hive', 'neo4j'].map((engine) => (
++                    <td className="mono muted">{implCount}</td>
++                    {matrixEngines.map((engine) => (
+                       <td key={engine}>
+-                        {row?.[engine] ? (
+-                          <StatusBadge status={row[engine]} dot={false} />
+-                        ) : (
+-                          <span className="muted">—</span>
+-                        )}
++                        <CoverageBadge cell={rowCells?.[engine]} />
+                       </td>
+                     ))}
+                     <td>
+-                      <StatusBadge status={overallResult(item.id, caseCatalog, runCaseResults)} dot={false} />
++                      <StatusBadge
++                        status={overallStatus(rowCells)}
++                        dot={false}
++                        label={statusText(overallStatus(rowCells))}
++                      />
+                     </td>
+                     <td>
+-                      {caseFindings.length > 0 ? (
+-                        <span className="finding-count">{caseFindings.length}</span>
++                      {caseFindings > 0 ? (
++                        <span className="finding-count">{caseFindings}</span>
+                       ) : (
+                         <span className="muted">—</span>
+                       )}
