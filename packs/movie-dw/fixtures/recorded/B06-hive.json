@@ -1,0 +1,24 @@
+{
+  "caseId": "B06",
+  "engine": "hive",
+  "recordedAt": "2026-12-17T07:48:48Z",
+  "engineVersion": "Spark 3.5.10",
+  "queryHash": "sha256:9fd72fd2c651d0a52e1696a99b5ebbc4555a578f8361642a9375984d82003a7d",
+  "recordedBy": "M3",
+  "columns": [
+    "person_id",
+    "name",
+    "directed_count"
+  ],
+  "rows": [
+    [
+      "nm0000033",
+      "Alfred Hitchcock",
+      20
+    ]
+  ],
+  "elapsedMs": 610,
+  "truncated": false,
+  "source": "recorded",
+  "recordedVia": "pyspark local + Hive catalog on ETL sample_dw (20261202-sample)"
+}

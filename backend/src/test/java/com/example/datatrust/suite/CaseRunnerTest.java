@@ -18,6 +18,7 @@ import com.example.datatrust.compare.FieldDiff;
 import com.example.datatrust.compare.RowDiff;
 import com.example.datatrust.config.PackLocator;
 import com.example.datatrust.config.PackProperties;
+import com.example.datatrust.executor.fixture.FixtureMissingException;
 import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.QueryExecutionException;
 import com.example.datatrust.executor.spi.QueryExecutor;
@@ -255,6 +256,19 @@ class CaseRunnerTest {
 
         assertThat(outcome.status()).isEqualTo("ERROR");
         assertThat(captured().getErrorMessage()).contains("比较引擎未实现");
+    }
+
+    @Test
+    void recordsSkippedWhenTheRecordedFixtureIsMissing() {
+        FakeQueryExecutor missing = new FakeQueryExecutor(EngineType.POSTGRES)
+                .fail("B01", new FixtureMissingException("B01", EngineType.POSTGRES, "no recorded fixture"));
+
+        CaseOutcome outcome = runner(executors(missing), alwaysPass()).run(1L, "B01", "postgres");
+
+        assertThat(outcome.status()).isEqualTo("SKIPPED");
+        TestResult saved = captured();
+        assertThat(saved.getStatus()).isEqualTo("SKIPPED");
+        assertThat(saved.getErrorMessage()).contains("no recorded fixture");
     }
 
     @Test

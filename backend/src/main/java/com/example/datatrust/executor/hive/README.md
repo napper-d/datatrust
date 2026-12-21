@@ -2,6 +2,11 @@
 
 > Owner：**M3**
 
+> 状态（2026-12-17）：已实现 `HiveQueryExecutor`（live JDBC + demoMode=fixture 委托）、
+> `HiveSql`（只读校验 + `{name}` 安全渲染）、`HiveSchemaIntrospector`。
+> 10 条 SQL 已交付、真实 Spark 3.5.10 录制 10 个 recorded fixture 并 10/10 golden match；
+> **Java → HiveServer2 live 未在本机实测**，见 [`docs/engine-hive.md`](../../../../../../../../../docs/engine-hive.md)。
+
 ## 职责
 
 - Hive JDBC 连接、方言、超时、最大行数。

@@ -2,6 +2,13 @@
 
 > Owner：**M3**
 
+> 状态（2026-12-17）：已实现 `ObservationService` + `ObservationController`。
+> `POST /api/observations/import` 接收 bench `summary.csv` 原文（`Content-Type: text/csv` 或 `text/plain`，
+> 可带 `source` / `runId` 查询参数）；`GET /api/compare?runId=&engine=&caseId=` 返回规范化 metrics。
+> 不改表结构：列存在 `observation.metrics` JSON（engine、caseId、medianMs、minMs、maxMs、rows、status）。
+> 单测 `ObservationServiceTest`（4 个）；Docker 可用后全量 124 tests 通过（Spring 上下文含 ObservationController）。
+> 未用真实 HTTP 在 PostgreSQL 上端到端跑 import/compare（服务层单测通过）。
+
 ## 职责
 
 - 导入 bench 的 `summary.csv` 与历史运行耗时。
