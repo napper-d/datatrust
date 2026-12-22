@@ -1,0 +1,52 @@
+# movie-dw 抽样验收环境的一键装载步骤。
+# 执行入口：scripts/bootstrap_pack.ps1（或 scripts/bootstrap_demo.ps1 先起容器再调用）。
+# 变量：${DATA_DIR} 数据目录（含 data/sample.sqlite 与 warehouse/graph/output/sample）；
+#       ${ETL_REPO} ETL 仓库目录；${REPO_ROOT} 本仓库根目录；${ENV:default} 读环境变量。
+bootstrap:
+  id: movie-dw
+  description: 重建三引擎抽样验收环境（PG movie_dw_sample、Neo4j sample 图、Spark/Hive movie_dw）
+  variables:
+    sampleSqlite: ${DATA_DIR}/data/sample.sqlite
+    graphCsv: ${DATA_DIR}/warehouse/graph/output/sample
+    parquetDir: ${REPO_ROOT}/tmp/sample_dw/movie_dw.db
+
+  steps:
+    - id: postgres
+      loader: pg
+      description: 重建 movie_dw_sample 并导入 sample.sqlite（10 张基础表 + 3 张派生表）
+      options:
+        database: movie_dw_sample
+        container: datatrust-postgres
+        user: datatrust
+        sqlite: ${sampleSqlite}
+        schema: bootstrap/schema.sql
+        derived: bootstrap/derived.sql
+        guardSuffix: _sample
+        tables: [genre_dim, product, entity, entity_product, review, entity_genre, person, person_alias, entity_person, product_genre]
+
+    - id: neo4j
+      loader: neo4j
+      description: 用 neo4j-admin 全量导入 sample 图 CSV（9 个文件）
+      options:
+        csvDir: ${graphCsv}
+        container: datatrust-neo4j
+        volume: datatrust_neo4jdata
+        image: neo4j:5.26-community
+        password: ${DATATRUST_NEO4J_PASSWORD:datatrust123}
+        nodes: [Entity, Product, Genre, Person, Reviewer]
+        rels: [BELONGS_TO, HAS_GENRE, REVIEWED, credits]
+
+    - id: hive
+      loader: hive
+      description: 必要时导出 sample parquet，再装载 Spark/Hive 的 movie_dw 外部表（10 张表 / 178 分区）
+      options:
+        database: movie_dw
+        container: datatrust-spark
+        jdbcUrl: jdbc:hive2://localhost:10000
+        ddl: bootstrap/hive_ddl.sql
+        containerRoot: /tmp/spark-warehouse/movie_dw.db
+        parquetDir: ${parquetDir}
+        sqlite: ${sampleSqlite}
+        exportScript: ${ETL_REPO}/warehouse/distributed/load/export_parquet.py
+        exportPython: ${ETL_REPO}/.venv/Scripts/python.exe
+        tables: [genre_dim, product, review, entity, entity_product, product_genre, entity_genre, person, person_alias, entity_person]

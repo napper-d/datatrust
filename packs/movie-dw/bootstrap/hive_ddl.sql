@@ -1,5 +1,6 @@
 -- DataTrust M3 · Hive 外部表 DDL（来自 ETL R3 warehouse/distributed/ddl/01_create_tables.sql；
--- __DATA_ROOT__ 由 docker/hive/load_sample.ps1 替换为容器内 file:///tmp/spark-warehouse/movie_dw.db）
+-- __DATA_ROOT__ 由 scripts/loaders/hive_load.ps1 替换为容器内 file:///tmp/spark-warehouse/movie_dw.db；
+-- __DATABASE__ 若出现会被替换为 bootstrap.yaml 里的 database（本文件直接写 movie_dw）
 -- =====================================================================
 -- 分布式数仓 DDL（Hive 3.x / Spark SQL 兼容语法）
 -- 负责人：R3
