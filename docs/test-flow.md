@@ -50,11 +50,11 @@ npm run dev
 | 编号 | 操作 | 期望结果 | 必做 |
 |---|---|---|---|
 | T1.1 | 查看 `movie-dw` 卡片 | 状态 `已导入 · #1`；检查项 `suite.yaml`、`查询文件`、`golden`、`rules.yaml`、`engines`、`gate.yaml`、`bootstrap.yaml` 全部绿色 OK；无「还缺 N 个文件」 | ✅ |
-| T1.2 | 点卡片上的「打开目录」 | 资源管理器打开仓库里的 `packs\movie-dw` 目录 | ✅ |
-| T1.3 | 点「装载数据」展开装载区 | 显示 3 个步骤：`postgres`（PostgreSQL）、`neo4j`（Neo4j）、`hive`（Hive/Spark），默认全部勾选；显示「数据目录」「ETL 仓库目录（可选）」输入框和「强制重建」复选框 | ✅ |
-| T1.4 | 点「选择目录…」（数据目录）→ 在弹出框里选一个目录 → 确定 | 路径回填到输入框；**这是唯一需要桌面手动确认的原生对话框**；窗口标题是系统默认「浏览文件夹」，标题文字显示在说明栏 | ✅ |
-| T1.5 | 再点「选择目录…」→ 点「取消」 | 输入框保持原值；页面不报错、不弹红条 | ✅ |
-| T1.6 | 数据目录与 ETL 仓库目录都填 `<ETL_REPO>`，只勾 `postgres` → 点「一键装载数据」 | 出现任务卡片：`装载中…`；日志实时滚动；约 1 分钟后变 `装载成功 · exit 0`；日志含「10 张基础表」「3 张派生表」「行数核对 OK」「Bootstrap finished: 1 step(s) OK」；上方提示「数据装载完成（postgres）」 | ✅ |
+| T1.2 | 查看卡片底部操作按钮 | 只有「装载数据」「重新导入」，没有「打开目录」按钮 | ✅ |
+| T1.3 | 点「装载数据」展开装载区 | 显示 3 个步骤：`postgres`（PostgreSQL）、`neo4j`（Neo4j）、`hive`（Hive/Spark），默认全部勾选；只有一个「数据目录（ETL 仓库根目录）」输入框（附「选择目录」按钮，无省略号）和「强制重建」复选框；没有「打开目录」「刷新计划」按钮 | ✅ |
+| T1.4 | 点「选择目录」→ 在弹出的现代文件夹选择框里选一个目录 → 确定 | 路径回填到输入框；**这是唯一需要桌面手动确认的原生对话框**；窗口为资源管理器风格的现代选择框（不是旧式树状「浏览文件夹」），标题栏显示「选择数据目录（ETL 仓库根目录，含 data/sample.sqlite）」 | ✅ |
+| T1.5 | 再点「选择目录」→ 点「取消」 | 输入框保持原值；页面不报错、不弹红条 | ✅ |
+| T1.6 | 在「数据目录」填 `<ETL_REPO>`，只勾 `postgres` → 点「一键装载数据」 | 出现任务卡片：`装载中…`；日志实时滚动；约 1 分钟后变 `装载成功 · exit 0`；日志含「10 张基础表」「3 张派生表」「行数核对 OK」「Bootstrap finished: 1 step(s) OK」；上方提示「数据装载完成（postgres）」 | ✅ |
 | T1.7 | 全量装载（可选，约 9 分钟）：3 个步骤全勾 →「一键装载数据」 | 日志依次出现 `pg_load`、Neo4j 导入（`5 node files, 4 relationship files` + 启动就绪）、Hive（`10 tables, 178 partitions`）；最终 `SUCCEEDED exit 0` | 可选 |
 | T1.8 | 装载中再次点「一键装载数据」 | 按钮禁用；若用 API 并发触发，第二次返回 `409 STATE_CONFLICT` | 可选 |
 | T1.9 | 在「数据目录」填一个不存在的路径（如 `C:\nope-dir-xyz`）→「一键装载数据」 | 红色提示 `数据目录不存在：...`（HTTP 400），不创建任务 | ✅ |
@@ -64,7 +64,7 @@ npm run dev
 | T1.13 | 负向 API：`curl.exe -s -X POST http://localhost:8080/api/packs/movie-dw/bootstrap -H "Content-Type: application/json" -d "{\"steps\":[\"nope\"]}"` | `400 INVALID_REQUEST`，消息含「未知步骤：nope（可用步骤：postgres, neo4j, hive）」 | 可选 |
 | T1.14 | 负向 API：`curl.exe -s -X POST http://localhost:8080/api/system/open-directory -H "Content-Type: application/json" -d "{\"path\":\"C:\\nope-dir-xyz\"}"` | `400 INVALID_REQUEST` | 可选 |
 
-> 如果「选择目录…」没有弹出窗口：确认后端是从你自己的终端启动的（不是助手 shell / 服务进程），且本机是 Windows 桌面会话。
+> 如果「选择目录」没有弹出窗口：确认后端是从你自己的终端启动的（不是助手 shell / 服务进程），且本机是 Windows 桌面会话。
 
 ---
 

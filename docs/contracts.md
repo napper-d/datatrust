@@ -256,6 +256,8 @@ gate:
 > 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组，含前端读侧需要的 `cases`、`assertions`、`events` 三个子资源。其余端点等对应模块交付。
 > 2026-12-21 已实现：`/api/lineage/coverage/{suiteId}` 与 `/api/lineage/mermaid/{suiteId}`；`/api/runs/{id}/assertions` 在运行收尾（`AcceptanceService.onRunFinished`）时由 `AssertionService` 按 `rules.yaml` 写入 24 条结果。
 > 2026-12-22 已实现（P0）：`/api/packs/{id}/bootstrap`、`/api/packs/{id}/bootstrap/jobs/{jobId}`、`/api/system/choose-directory`、`/api/system/choose-file`、`/api/system/open-directory`。原生对话框仅支持 Windows 本机桌面（其它系统返回 400），后端需从交互式终端启动；`POST /api/packs/{id}/bootstrap` 以仓库根为工作目录调用 `scripts/run_bootstrap.py`，不直接操作容器。
+>
+> 前端「数据集与契约」面板只显示一个「数据目录（ETL 仓库根目录）」输入框与「选择目录」按钮，提交时 `dataDir` 与 `etlRepo` 填同一个值（接口仍分别接受两个字段）；目录选择使用现代 `IFileOpenDialog`（`FOS_PICKFOLDERS`）。`/api/system/open-directory` 接口保留，但页面不再提供「打开目录」按钮。
 > 2026-12-22 已实现（A2）：`/api/reports/{runId}?format=json|md`，见 §9.8。每次导出都按当前数据重新渲染并覆盖 `report` 表中同一 `(run_id, format)` 行；未知运行 → 404 `NOT_FOUND`，非法 `format` → 400 `INVALID_REQUEST`（`details.allowed = ["json", "md"]`）。
 
 ### 错误模型

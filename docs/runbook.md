@@ -45,9 +45,12 @@ npm run dev
 **不要再手工 `docker run` 独立容器**。
 
 也可以不跑 `bootstrap_demo.ps1`：自己 `docker compose up -d` 后，在页面「数据集与契约」→ 对应 pack →
-「装载数据」里填写/选择数据目录与 ETL 仓库目录 → 勾选步骤 →「一键装载数据」。页面通过
+「装载数据」里填写/选择「数据目录（ETL 仓库根目录）」→ 勾选步骤 →「一键装载数据」。页面通过
 `POST /api/packs/{id}/bootstrap` 异步执行同一个 `run_bootstrap.py`，并实时显示日志。
-「选择目录…」由后端在本机桌面弹出原生对话框（`scripts/native_dialog.ps1`），所以后端要从交互式终端启动。
+页面只保留一个数据目录输入框：该目录既是数据目录（含 `data/sample.sqlite`），也是 ETL 仓库根目录
+（Hive 重导 parquet 时取 `export_parquet.py` 与 `.venv`）；接口仍分别接受 `dataDir` / `etlRepo`。
+「选择目录」由后端在本机桌面弹出资源管理器风格的现代文件夹选择框（`scripts/native_dialog.ps1`，
+`IFileOpenDialog` + `FOS_PICKFOLDERS`），所以后端要从交互式终端启动。
 
 首次启动时 Flyway 会自动执行 `V1`–`V5` 五个迁移（基线 / 验收模型 / 4 态问题 / 证据来源 / 结果实际行）。
 
@@ -239,7 +242,7 @@ npm run dev
 | `DATATRUST_PYTHON` | `python` | 页面一键装载运行 `scripts/run_bootstrap.py` 的 Python |
 | `DATATRUST_POWERSHELL` | `powershell` | `hive`/`neo4j` loader 与原生对话框的 PowerShell |
 | `DATATRUST_DATA_DIR` | 空 | 页面一键装载默认「数据目录」（也可在页面输入或选择） |
-| `DATATRUST_ETL_REPO` | 空 | 页面一键装载默认「ETL 仓库目录」（缺省回退 `DATATRUST_DATA_DIR`） |
+| `DATATRUST_ETL_REPO` | 空 | 默认 ETL 仓库目录（页面只显示一个数据目录输入框，同时作为 `dataDir` 与 `etlRepo` 提交；接口仍可分别传；缺省回退 `DATATRUST_DATA_DIR`） |
 | `POSTGRES_PASSWORD` | 未设置时回退 `datatrust.target.postgres-password`（默认 `datatrust`） | 目标库 PostgreSQL 密码（`engines/postgres.yaml` 的 `password` 占位符） |
 | `NEO4J_PASSWORD` | `datatrust123` | 仅 compose 的 `NEO4J_AUTH` 使用；后端连 Neo4j 用 `DATATRUST_NEO4J_PASSWORD`（占位符默认值同），两端应保持一致 |
 | `SERVER_PORT` | `8080` | 后端端口 |
@@ -279,9 +282,9 @@ cd frontend && npm run build
 | 运行结果里某引擎 `ERROR`/`FAIL` | 对应容器未起或数据未装载 | `docker compose ps`；按 `docker/README.md` 重跑对应装载步骤 |
 | ActiveMQ 连不上 | broker-url 错/容器未起 | 检查 `DATATRUST_BROKER_URL` |
 | Neo4j 认证失败 | 密码不一致 | 看 `NEO4J_AUTH` / `NEO4J_PASSWORD` 与 `DATATRUST_NEO4J_PASSWORD`（`engines/neo4j.yaml` 占位符） |
-| 点「选择目录…」没有弹出对话框或等待超时 | 后端不在用户可交互的桌面上（如由后台服务/非交互终端启动） | 在登录后的本机终端里重启后端；或直接在输入框粘贴目录路径（`open-directory` 也会受同一限制） |
+| 点「选择目录」没有弹出对话框或等待超时 | 后端不在用户可交互的桌面上（如由后台服务/非交互终端启动） | 在登录后的本机终端里重启后端；或直接在输入框粘贴目录路径（`open-directory` 也会受同一限制） |
 | 一键装载失败 | 容器未起、数据目录不对、库名守卫拒绝 | 看页面任务日志或 `run_bootstrap.py --dry-run`；先 `docker compose ps` 确认容器 healthy |
-| 一键装载报 `未知步骤` / `未定义变量` | `bootstrap.yaml` 与请求不一致 | 页面「刷新计划」重新读取 `bootstrap.yaml`；`--var KEY=VALUE` 或 `DATATRUST_DATA_DIR` 提供变量 |
+| 一键装载报 `未知步骤` / `未定义变量` | `bootstrap.yaml` 与请求不一致 | 收起后重新展开「装载数据」（或刷新页面）重新读取 `bootstrap.yaml`；`--var KEY=VALUE` 或 `DATATRUST_DATA_DIR` 提供变量 |
 | Swagger 404 | 路径大小写 | 用 `/swagger-ui.html` |
 | 测试卡住 | Testcontainers 拉镜像慢 | 先 `docker pull`；或跳过集成测试 |
 | 端口 8080 占用 | 其他进程 | `SERVER_PORT=8081` |

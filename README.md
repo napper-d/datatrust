@@ -45,7 +45,7 @@ mvn -f backend/pom.xml spring-boot:run
 
 默认值已经和 Compose 对齐（元数据库 `datatrust/datatrust`、目标 PostgreSQL 密码 `datatrust`、Neo4j `neo4j/datatrust123`）。引擎连接全部来自各 pack 的 `engines/*.yaml`：`password` 写 `${ENV:default}` 占位符（如 `POSTGRES_PASSWORD`、`HIVE_PASSWORD`、`DATATRUST_NEO4J_PASSWORD`），运行时由环境变量解析；其余后端配置用 `DATATRUST_*` 覆盖（见 `docs/runbook.md` §4）。
 
-> 一键装载与「选择目录…」原生对话框都在**运行后端的这台桌面**上执行，后端请从本机交互式终端启动。数据目录默认取 `DATATRUST_DATA_DIR` / `DATATRUST_ETL_REPO`（或页面里输入）。
+> 一键装载与「选择目录」原生对话框都在**运行后端的这台桌面**上执行，后端请从本机交互式终端启动。数据目录默认取 `DATATRUST_DATA_DIR` / `DATATRUST_ETL_REPO`（或页面里输入）；页面上只有一个数据目录输入框（同时作为数据目录与 ETL 仓库根目录提交）。
 
 - API：<http://localhost:8080/api>
 - Swagger UI：<http://localhost:8080/swagger-ui.html>
@@ -161,7 +161,7 @@ datatrust/
 - [x] 24 条断言的通用执行器（`assertion/`：`RulePackLoader` → `AssertionExecutor` → `AssertionService`，运行收尾按「断言 → 同步问题台账 → 判 Gate」执行，`scope: sample`）
 - [x] 覆盖与影响页接入真实 `/api/lineage/*`（覆盖矩阵、节点影响链、Mermaid 导出）
 - [x] 可复现的 Docker 抽样数据环境：`scripts/bootstrap_demo.ps1`（PG `movie_dw_sample` + Neo4j 抽样图 + Spark sample 表，全部由 compose 管理；`sparkdata` 命名卷持久化）
-- [x] **P0 可扩展性**：引擎类型/语言字符串化（无枚举白名单）+ 通用 `JdbcQueryExecutor`/`JdbcConnections`；`tables` 写入 `suite.yaml` 替代 `MovieTables`；`scripts/check_pack.py`、`packs/_template/`、`scripts/make_golden.py`；通用 loader + `bootstrap.yaml` + `run_bootstrap.py`；页面一键装载（原生目录选择、打开目录、异步日志轮询）
+- [x] **P0 可扩展性**：引擎类型/语言字符串化（无枚举白名单）+ 通用 `JdbcQueryExecutor`/`JdbcConnections`；`tables` 写入 `suite.yaml` 替代 `MovieTables`；`scripts/check_pack.py`、`packs/_template/`、`scripts/make_golden.py`；通用 loader + `bootstrap.yaml` + `run_bootstrap.py`；页面一键装载（现代文件夹选择框、异步日志轮询）
 - [x] 报告导出（A2，`GET /api/reports/{runId}?format=json|md` + 运行抽屉 / 证据页导出按钮；粒度仅一次运行，每次渲染覆盖 `report` 表同一 `(run_id, format)` 行）
 - [ ] `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）
 

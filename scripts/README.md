@@ -24,7 +24,7 @@
 | `loaders/hive_load.ps1` | 通用 Hive/Spark loader：复制 Parquet → 替换 DDL 占位符 → 从 `col=value` 目录自动发现分区生成 `ADD PARTITION` → beeline 执行 → 逐表行数冒烟；可选先调用外部导出脚本 |
 | `loaders/neo4j_load.ps1` | 通用 Neo4j loader：停容器 → `neo4j-admin database import full`（节点/关系文件可显式给或按 CSV 表头自动识别）→ 启动 → 等 `cypher-shell` 就绪 → 标签计数 |
 | `load_sample_pg.py` | `loaders/pg_load.py` 的兼容薄封装（默认 `movie_dw_sample`、`_sample` 守卫、movie-dw 的表顺序与 pack 内 schema/derived） |
-| `native_dialog.ps1` | 后端原生目录/文件选择对话框（`-Mode Directory/File -OutFile <UTF-8 结果文件>`）；不直接手跑 |
+| `native_dialog.ps1` | 后端原生选择框（`-Mode Directory/File -OutFile <UTF-8 结果文件>`）：Directory 用现代 `IFileOpenDialog`（`FOS_PICKFOLDERS`），File 用 `OpenFileDialog`；不直接手跑 |
 
 `docker/hive/load_sample.ps1`、`docker/neo4j/load_sample.ps1` 同样是 `loaders/*.ps1` 的兼容薄封装。
 

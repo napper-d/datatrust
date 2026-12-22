@@ -323,7 +323,7 @@ powershell -ExecutionPolicy Bypass -File scripts/bootstrap_pack.ps1 -Pack my-pac
 
 页面上「数据集与契约」面板会逐项显示 `suite.yaml` / `golden` / 查询文件 / `engines/*.yaml` /
 `rules.yaml` / `gate.yaml` / `bootstrap.yaml` 的就绪状态；`bootstrap.yaml` 为 OK 时即可展开
-「装载数据」：填/选数据目录与 ETL 仓库目录 → 勾选步骤 → 一键装载 → 实时日志 → 完成后自动刷新就绪状态。
+「装载数据」：填/选数据目录（ETL 仓库根目录，`dataDir` 与 `etlRepo` 页面提交同一个值）→ 勾选步骤 → 一键装载 → 实时日志 → 完成后自动刷新就绪状态。
 原生目录选择对话框由后端在运行后端的本机桌面弹出（`scripts/native_dialog.ps1`）；后端必须由本机
 交互式终端启动，否则对话框不可见。
 
