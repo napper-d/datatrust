@@ -1,0 +1,121 @@
+commit 304a27694bc447dd19b39d6da134b8ea2f2d09d2
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Tue Dec 22 23:22:08 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Tue Dec 22 23:22:08 2026 +0800
+
+    fix(ui): enable per-monitor-v2 DPI awareness in native dialog helper
+---
+ docs/ai4se/m1.md          |  1 +
+ scripts/README.md         |  2 +-
+ scripts/native_dialog.ps1 | 49 ++++++++++++++++++++++++++++++++++++++++++++---
+ 3 files changed, 48 insertions(+), 4 deletions(-)
+
+diff --git a/docs/ai4se/m1.md b/docs/ai4se/m1.md
+index 4a4e40c..ebb00f5 100644
+--- a/docs/ai4se/m1.md
++++ b/docs/ai4se/m1.md
+@@ -444,6 +444,7 @@
+   - 接受：合并为单个目录输入框并在下方说明「需包含 data/sample.sqlite…」；保留后端 `dataDir`/`etlRepo` 两个接口字段与 `open-directory` 接口。
+   - 修改：`picking` 由字符串/null 改为布尔；错误态「重试」保留。
+   - 拒绝：把数据目录和 ETL 仓库做成两个折叠「高级选项」——本项目两者始终相同，只会增加噪音。
++  - 追加反馈（用户：新选择框「界面大体一致但更加糊」）：根因是 Windows PowerShell 5.1 进程是 DPI-unaware（实测 `GetAwarenessFromDpiAwarenessContext` 返回 0），在本机 3072×1920（200% 缩放）屏幕上 Windows 把整个对话框位图拉伸 2 倍；Explorer 等现代应用是 per-monitor DPI aware 所以清晰。修复：`native_dialog.ps1` 在任何窗口创建前调用 `SetProcessDpiAwarenessContext(-4)`（per-monitor-v2，失败依次回退 `SetProcessDpiAwareness(2)` / `SetProcessDPIAware()`），实测 awareness 变为 2；对话框本体仍是同一套 `IFileOpenDialog`，模糊与窗口类型无关，给参考网页/截图不能解决缩放问题（若布局有差异再给截图对照即可）。
+ - 验证：
+   - `scripts/native_dialog.ps1` 的 C# 互操作代码 `Add-Type` 编译通过（`COMPILE_OK DataTrustNative.FolderPicker`）；后台启动 Directory 模式进程 6 秒仍存活、stderr 为空、未写结果文件（说明阻塞在现代选择框的 `Show` 中），随后结束进程。**对话框外观与选中/取消回传需用户在桌面手动点一次确认**。
+   - `npm run build` → 45 modules，构建成功；浏览器实测展开「装载数据」：只有「收起装载」「重新导入」「选择目录」「一键装载数据」按钮，单输入框 + 说明文字，无 console error。
+diff --git a/scripts/README.md b/scripts/README.md
+index 4fc5c45..4dd80e3 100644
+--- a/scripts/README.md
++++ b/scripts/README.md
+@@ -24,7 +24,7 @@
+ | `loaders/hive_load.ps1` | 通用 Hive/Spark loader：复制 Parquet → 替换 DDL 占位符 → 从 `col=value` 目录自动发现分区生成 `ADD PARTITION` → beeline 执行 → 逐表行数冒烟；可选先调用外部导出脚本 |
+ | `loaders/neo4j_load.ps1` | 通用 Neo4j loader：停容器 → `neo4j-admin database import full`（节点/关系文件可显式给或按 CSV 表头自动识别）→ 启动 → 等 `cypher-shell` 就绪 → 标签计数 |
+ | `load_sample_pg.py` | `loaders/pg_load.py` 的兼容薄封装（默认 `movie_dw_sample`、`_sample` 守卫、movie-dw 的表顺序与 pack 内 schema/derived） |
+-| `native_dialog.ps1` | 后端原生选择框（`-Mode Directory/File -OutFile <UTF-8 结果文件>`）：Directory 用现代 `IFileOpenDialog`（`FOS_PICKFOLDERS`），File 用 `OpenFileDialog`；不直接手跑 |
++| `native_dialog.ps1` | 后端原生选择框（`-Mode Directory/File -OutFile <UTF-8 结果文件>`）：Directory 用现代 `IFileOpenDialog`（`FOS_PICKFOLDERS`），File 用 `OpenFileDialog`；启动时声明 per-monitor-v2 DPI 感知避免缩放屏上发糊；不直接手跑 |
+ 
+ `docker/hive/load_sample.ps1`、`docker/neo4j/load_sample.ps1` 同样是 `loaders/*.ps1` 的兼容薄封装。
+ 
+diff --git a/scripts/native_dialog.ps1 b/scripts/native_dialog.ps1
+index 7d8e665..d8a17c6 100644
+--- a/scripts/native_dialog.ps1
++++ b/scripts/native_dialog.ps1
+@@ -10,10 +10,12 @@ param(
+ # Directory mode uses the modern Explorer-style IFileOpenDialog (FOS_PICKFOLDERS);
+ # File mode uses WinForms OpenFileDialog. The result is written to OutFile as UTF-8:
+ # "SELECTED\n<path>" or "CANCELLED", so the backend never depends on console code pages.
++#
++# Windows PowerShell 5.1 is DPI-unaware: on scaled displays (125% / 150% / 200%) Windows
++# would bitmap-stretch the dialog and make it blurry. Declaring per-monitor-v2 DPI
++# awareness before any window is created keeps the dialog crisp.
+ 
+ $ErrorActionPreference = 'Stop'
+-Add-Type -AssemblyName System.Windows.Forms
+-Add-Type -AssemblyName System.Drawing
+ 
+ $folderPickerSource = @'
+ using System;
+@@ -21,6 +23,42 @@ using System.Runtime.InteropServices;
+ 
+ namespace DataTrustNative
+ {
++    public static class DpiAwareness
++    {
++        [DllImport("user32.dll", SetLastError = true)]
++        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
++
++        [DllImport("shcore.dll")]
++        private static extern int SetProcessDpiAwareness(int value);
++
++        [DllImport("user32.dll", SetLastError = true)]
++        private static extern bool SetProcessDPIAware();
++
++        public static string Enable()
++        {
++            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4 (Windows 10 1703+)
++            try
++            {
++                if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return "per-monitor-v2";
++            }
++            catch (EntryPointNotFoundException) { }
++            catch (DllNotFoundException) { }
++            try
++            {
++                if (SetProcessDpiAwareness(2) == 0) return "per-monitor"; // PROCESS_PER_MONITOR_DPI_AWARE
++            }
++            catch (EntryPointNotFoundException) { }
++            catch (DllNotFoundException) { }
++            try
++            {
++                if (SetProcessDPIAware()) return "system";
++            }
++            catch (EntryPointNotFoundException) { }
++            catch (DllNotFoundException) { }
++            return "none";
++        }
++    }
++
+     [ComImport]
+     [Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
+     internal class FileOpenDialog
+@@ -147,6 +185,12 @@ namespace DataTrustNative
+ }
+ '@
+ 
++# Declare DPI awareness and compile the interop types before any window exists.
++Add-Type -TypeDefinition $folderPickerSource -Language CSharp
++[DataTrustNative.DpiAwareness]::Enable() | Out-Null
++Add-Type -AssemblyName System.Windows.Forms
++Add-Type -AssemblyName System.Drawing
++
+ $owner = New-Object System.Windows.Forms.Form
+ $owner.TopMost = $true
+ $owner.StartPosition = 'CenterScreen'
+@@ -160,7 +204,6 @@ try {
+     $owner.Show()
+     $owner.Activate()
+     if ($Mode -eq 'Directory') {
+-        Add-Type -TypeDefinition $folderPickerSource -Language CSharp
+         $selected = [DataTrustNative.FolderPicker]::Pick($Title, $InitialDir, $owner.Handle)
+         if ($selected) {
+             $result = "SELECTED`n" + $selected
