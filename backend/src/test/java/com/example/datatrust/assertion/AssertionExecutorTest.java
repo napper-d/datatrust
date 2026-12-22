@@ -6,8 +6,9 @@ import static org.mockito.Mockito.when;
 
 import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
+import com.example.datatrust.config.EnvPlaceholders;
 import com.example.datatrust.config.ExecutorProperties;
-import com.example.datatrust.executor.postgres.PostgresConnections;
+import com.example.datatrust.executor.jdbc.JdbcConnections;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.sql.DriverManager;
@@ -30,7 +31,7 @@ class AssertionExecutorTest {
     static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:16-alpine");
 
     private static final ExecutorProperties DEFAULTS = new ExecutorProperties(10_000, 100);
-    private static PostgresConnections connections;
+    private static JdbcConnections connections;
     private static AssertionExecutor executor;
 
     @BeforeAll
@@ -54,15 +55,15 @@ class AssertionExecutorTest {
         executor = new AssertionExecutor(connections, DEFAULTS);
     }
 
-    static PostgresConnections connect(String url, String user, String password) throws Exception {
+    static JdbcConnections connect(String url, String user, String password) throws Exception {
         var repo = mock(EngineProfileRepository.class);
         var json = new ObjectMapper();
         var profile = new EngineProfile();
         profile.setConfig(json.writeValueAsString(Map.of("url", url, "username", user,
                 "passwordRef", "${POSTGRES_PASSWORD}")));
         when(repo.findByName("postgres")).thenReturn(Optional.of(profile));
-        return new PostgresConnections(repo, json,
-                new MockEnvironment().withProperty("POSTGRES_PASSWORD", password), DEFAULTS);
+        return new JdbcConnections(repo, json,
+                new EnvPlaceholders(new MockEnvironment().withProperty("POSTGRES_PASSWORD", password)), DEFAULTS);
     }
 
     @AfterAll
@@ -188,8 +189,8 @@ class AssertionExecutorTest {
         // 没有注册 postgres 引擎配置：连接不可用，整批 SKIPPED 而不是逐条重试超时
         var repo = mock(EngineProfileRepository.class);
         when(repo.findByName("postgres")).thenReturn(Optional.empty());
-        var offline = new PostgresConnections(repo, new ObjectMapper(),
-                new MockEnvironment().withProperty("POSTGRES_PASSWORD", "x"), DEFAULTS);
+        var offline = new JdbcConnections(repo, new ObjectMapper(),
+                new EnvPlaceholders(new MockEnvironment().withProperty("POSTGRES_PASSWORD", "x")), DEFAULTS);
         try {
             var skipped = new AssertionExecutor(offline, DEFAULTS).execute(List.of(
                     rule("a", RuleType.NULL_RATE, "review.rating", nullRate("0.0")),

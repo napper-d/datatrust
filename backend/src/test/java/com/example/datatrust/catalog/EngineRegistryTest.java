@@ -78,11 +78,33 @@ class EngineRegistryTest {
     }
 
     @Test
-    void rejectsWritableOrUnknownEngine() throws IOException {
+    void acceptsNewEngineTypeWithoutCodeChanges() throws IOException {
+        writePack("demo", "mysql.yaml", """
+                engine:
+                  name: mysql
+                  type: mysql
+                  language: sql
+                  url: jdbc:mysql://localhost/db
+                  username: reader
+                  password: ${MYSQL_PASSWORD}
+                  readOnly: true
+                """);
+        EngineProfileRepository repository = repository();
+
+        EngineRegistry.RegistrationReport report = registry(repository).register(List.of(root.resolve("demo")));
+
+        assertThat(report.created()).isEqualTo(1);
+        assertThat(report.problems()).isEmpty();
+        EngineProfile saved = capture(repository, "mysql");
+        assertThat(saved.getType()).isEqualTo("MYSQL");
+        assertThat(saved.getLanguage()).isEqualTo("SQL");
+    }
+
+    @Test
+    void rejectsWritableOrIncompleteEngine() throws IOException {
         writePack("demo", "bad.yaml", """
                 engine:
                   name: bad
-                  type: MYSQL
                   language: SQL
                   url: jdbc:mysql://localhost/db
                   readOnly: true

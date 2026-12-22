@@ -9,11 +9,13 @@ import com.example.datatrust.catalog.EngineProfileRepository;
 import com.example.datatrust.compare.CompareOptions;
 import com.example.datatrust.compare.ComparisonEngineImpl;
 import com.example.datatrust.compare.ComparisonInput;
+import com.example.datatrust.config.EnvPlaceholders;
 import com.example.datatrust.config.ExecutorProperties;
+import com.example.datatrust.executor.jdbc.JdbcConnections;
+import com.example.datatrust.executor.jdbc.JdbcQueryExecutor;
+import com.example.datatrust.executor.jdbc.JdbcSchemaIntrospector;
 import com.example.datatrust.config.PackLocator;
 import com.example.datatrust.config.PackProperties;
-import com.example.datatrust.executor.spi.EngineType;
-import com.example.datatrust.executor.spi.QueryLanguage;
 import com.example.datatrust.executor.spi.QueryRequest;
 import com.example.datatrust.executor.spi.TableSchema;
 import com.example.datatrust.suite.CasePlanner;
@@ -45,8 +47,8 @@ class PostgresSampleIT {
     private final Path pack = Path.of("../packs/movie-dw");
     private final ObjectMapper json = new ObjectMapper();
     private final TestSuite suite = new TestSuite();
-    private PostgresConnections connections;
-    private PostgresQueryExecutor executor;
+    private JdbcConnections connections;
+    private JdbcQueryExecutor executor;
     private CasePlanner planner;
     private List<TableSchema> tables;
 
@@ -55,6 +57,10 @@ class PostgresSampleIT {
         var config = new ObjectMapper(new YAMLFactory()).readTree(pack.resolve("engines/postgres.yaml").toFile())
                 .required("engine");
         var profile = new EngineProfile();
+        profile.setName("postgres");
+        profile.setType("JDBC");
+        profile.setLanguage("SQL");
+        profile.setEnabled(true);
         profile.setConfig(json.writeValueAsString(Map.of("url", config.required("url").asText(),
                 "username", config.required("username").asText(), "passwordRef", config.required("password").asText(),
                 "timeoutMs", config.required("timeoutMs").asInt(), "maxRows", config.required("maxRows").asInt())));
@@ -62,12 +68,12 @@ class PostgresSampleIT {
         when(profiles.findByName("postgres")).thenReturn(Optional.of(profile));
         planner = new CasePlanner(new PackLocator(new PackProperties(pack.getParent().toString())), profiles, json);
         var defaults = new ExecutorProperties(60000, 10000);
-        connections = new PostgresConnections(profiles, json, new StandardEnvironment(), defaults);
-        executor = new PostgresQueryExecutor(connections, defaults);
-        var target = executor.execute(new QueryRequest("schema", EngineType.POSTGRES, QueryLanguage.SQL,
+        connections = new JdbcConnections(profiles, json, new EnvPlaceholders(new StandardEnvironment()), defaults);
+        executor = new JdbcQueryExecutor(connections, defaults);
+        var target = executor.execute(new QueryRequest("schema", "postgres", "SQL",
                 "SELECT current_database(), current_schema()", Map.of(), 0, 0));
         assertThat(target.rows()).isEqualTo(List.of(List.of("movie_dw_sample", "public")));
-        tables = new PostgresSchemaIntrospector(connections).introspect();
+        tables = new JdbcSchemaIntrospector(connections, "postgres").introspect();
         assertThat(tables).extracting(TableSchema::name).containsExactlyInAnyOrder("entity", "entity_genre",
                 "entity_person", "entity_product", "entity_review_score", "genre_dim", "genre_entity_count",
                 "movie_review_year", "person", "person_alias", "product", "product_genre", "review");
@@ -164,7 +170,7 @@ class PostgresSampleIT {
         }
 
         if (Boolean.getBoolean("postgres.explain")) {
-            var lines = connections.read(query.queryId(), plan.request().timeoutMs(), connection ->
+            var lines = connections.read("postgres", query.queryId(), plan.request().timeoutMs(), connection ->
                     new NamedParameterJdbcTemplate(new SingleConnectionDataSource(connection, true))
                             .queryForList("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " + plan.request().body(),
                                     plan.request().parameters(), String.class));

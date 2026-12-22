@@ -7,11 +7,13 @@ import static org.mockito.Mockito.when;
 
 import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
+import com.example.datatrust.config.EnvPlaceholders;
 import com.example.datatrust.config.ExecutorProperties;
+import com.example.datatrust.executor.jdbc.JdbcConnections;
+import com.example.datatrust.executor.jdbc.JdbcQueryExecutor;
+import com.example.datatrust.executor.jdbc.JdbcSchemaIntrospector;
 import com.example.datatrust.executor.spi.ColumnSchema;
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.QueryExecutionException;
-import com.example.datatrust.executor.spi.QueryLanguage;
 import com.example.datatrust.executor.spi.QueryRequest;
 import com.example.datatrust.executor.spi.QueryResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -35,8 +37,8 @@ class PostgresExecutorTest {
     static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:16");
 
     private static final ExecutorProperties DEFAULTS = new ExecutorProperties(5000, 3);
-    private static PostgresConnections connections;
-    private static PostgresQueryExecutor executor;
+    private static JdbcConnections connections;
+    private static JdbcQueryExecutor executor;
 
     @BeforeAll
     static void setup() throws Exception {
@@ -47,10 +49,10 @@ class PostgresExecutorTest {
             s.execute("CREATE TABLE no_key (x int)");
         }
         connections = connect(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(), DEFAULTS);
-        executor = new PostgresQueryExecutor(connections, DEFAULTS);
+        executor = new JdbcQueryExecutor(connections, DEFAULTS);
     }
 
-    static PostgresConnections connect(String url, String user, String password, ExecutorProperties defaults)
+    static JdbcConnections connect(String url, String user, String password, ExecutorProperties defaults)
             throws Exception {
         var repo = mock(EngineProfileRepository.class);
         var json = new ObjectMapper();
@@ -58,8 +60,8 @@ class PostgresExecutorTest {
         profile.setConfig(json.writeValueAsString(Map.of("url", url, "username", user,
                 "passwordRef", "${POSTGRES_PASSWORD}")));
         when(repo.findByName("postgres")).thenReturn(Optional.of(profile));
-        return new PostgresConnections(repo, json, new MockEnvironment().withProperty("POSTGRES_PASSWORD", password),
-                defaults);
+        return new JdbcConnections(repo, json,
+                new EnvPlaceholders(new MockEnvironment().withProperty("POSTGRES_PASSWORD", password)), defaults);
     }
 
     @AfterAll
@@ -70,7 +72,7 @@ class PostgresExecutorTest {
     }
 
     private QueryResult execute(String sql, Map<String, Object> params, int timeout, int max) {
-        return executor.execute(new QueryRequest("test", EngineType.POSTGRES, QueryLanguage.SQL,
+        return executor.execute(new QueryRequest("test", "postgres", "SQL",
                 sql, params, timeout, max));
     }
 
@@ -144,8 +146,10 @@ class PostgresExecutorTest {
     }
 
     @Test
-    void translatesMissingParameterAndSqlErrors() {
-        assertThatThrownBy(() -> query("SELECT :unknown::int")).isInstanceOf(QueryExecutionException.class);
+    void fillsMissingParametersWithNullAndTranslatesSqlErrors() {
+        var result = query("SELECT :unknown::int AS missing");
+        assertThat(result.rows()).hasSize(1);
+        assertThat(result.rows().getFirst().get(0)).isNull();
         assertThatThrownBy(() -> query("SELECT * FROM missing_relation"))
                 .isInstanceOf(QueryExecutionException.class).hasMessageContaining("42P01");
     }
@@ -173,7 +177,7 @@ class PostgresExecutorTest {
 
     @Test
     void readsColumnsAndCompositeKeyInDeclaredOrder() {
-        var tables = new PostgresSchemaIntrospector(connections).introspect();
+        var tables = new JdbcSchemaIntrospector(connections, "postgres").introspect();
         assertThat(tables).hasSize(2);
         assertThat(tables.getFirst().name()).isEqualTo("example");
         assertThat(tables.getFirst().primaryKey()).containsExactly("b", "a");

@@ -26,6 +26,7 @@ public class RulePackLoader {
 
     private static final Pattern IDENTIFIER = Pattern.compile("[a-z][a-z0-9_]*");
     private static final Pattern RULE_ID = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
+    private static final Pattern ENGINE_NAME = Pattern.compile("[a-z0-9][a-z0-9_-]*");
     private static final Set<String> SEVERITIES = Set.of("CRITICAL", "HIGH", "MEDIUM", "LOW");
     private static final BigDecimal ONE = BigDecimal.ONE;
 
@@ -76,6 +77,9 @@ public class RulePackLoader {
         }
         if (rule.severity() == null || !SEVERITIES.contains(rule.severity())) {
             throw new IllegalStateException("规则 " + rule.id() + " 的 severity 必须是 " + SEVERITIES);
+        }
+        if (rule.engine() == null || !ENGINE_NAME.matcher(rule.engine()).matches()) {
+            throw new IllegalStateException("规则 " + rule.id() + " 的 engine 非法：" + rule.engine());
         }
         if (rule.params() == null) {
             throw new IllegalStateException("规则 " + rule.id() + " 缺少 params");

@@ -1,7 +1,6 @@
 package com.example.datatrust.suite;
 
 import com.example.datatrust.compare.CompareOptions;
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.QueryRequest;
 
 /**
@@ -15,7 +14,7 @@ public record CasePlan(
         long queryCaseId,
         String caseId,
         String engine,
-        EngineType engineType,
+        String engineType,
         QueryRequest request,
         GoldenCase golden,
         CompareOptions options

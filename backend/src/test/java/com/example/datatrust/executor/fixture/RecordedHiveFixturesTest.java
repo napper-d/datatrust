@@ -5,8 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.example.datatrust.compare.ValueEquality;
 import com.example.datatrust.config.PackLocator;
 import com.example.datatrust.config.PackProperties;
-import com.example.datatrust.executor.spi.EngineType;
-import com.example.datatrust.executor.spi.QueryLanguage;
 import com.example.datatrust.executor.spi.QueryRequest;
 import com.example.datatrust.executor.spi.QueryResult;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -38,7 +36,7 @@ class RecordedHiveFixturesTest {
         for (String caseId : CASES) {
             String sql = Files.readString(pack.resolve("queries/hive/" + caseId + ".sql"));
             QueryRequest request = new QueryRequest(
-                    caseId, EngineType.HIVE, QueryLanguage.SQL, sql, Map.of(), 180_000, 10_000);
+                    caseId, "hive", "SQL", sql, Map.of(), 180_000, 10_000);
 
             QueryResult result = executor.execute(request);
 

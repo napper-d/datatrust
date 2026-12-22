@@ -94,6 +94,7 @@ public class PackLocator {
             }
             try (var stream = Files.list(root)) {
                 stream.filter(Files::isDirectory)
+                        .filter(dir -> !dir.getFileName().toString().startsWith("_"))
                         .filter(dir -> Files.isRegularFile(dir.resolve(SUITE_FILE)))
                         .map(dir -> dir.getFileName().toString())
                         .sorted()

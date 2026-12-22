@@ -38,8 +38,6 @@ public class EngineRegistry implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(EngineRegistry.class);
     private static final String SUITE_FILE = "suite.yaml";
     private static final String ENGINES_DIR = "engines";
-    private static final Set<String> TYPES = Set.of("POSTGRES", "HIVE", "NEO4J");
-    private static final Set<String> LANGUAGES = Set.of("SQL", "CYPHER");
 
     private final PackLocator packs;
     private final EngineProfileRepository engines;
@@ -116,6 +114,7 @@ public class EngineRegistry implements ApplicationRunner {
             try (Stream<Path> children = Files.list(root)) {
                 children
                         .filter(Files::isDirectory)
+                        .filter(dir -> !dir.getFileName().toString().startsWith("_"))
                         .filter(dir -> Files.isRegularFile(dir.resolve(SUITE_FILE)))
                         .map(dir -> dir.toAbsolutePath().normalize())
                         .sorted(Comparator.comparing(Path::toString))
@@ -160,11 +159,11 @@ public class EngineRegistry implements ApplicationRunner {
         if (raw.name() == null || raw.name().isBlank()) {
             return "缺少 name";
         }
-        if (raw.type() == null || !TYPES.contains(raw.type().trim().toUpperCase(Locale.ROOT))) {
-            return "type 必须是 POSTGRES / HIVE / NEO4J，收到 " + raw.type();
+        if (raw.type() == null || raw.type().isBlank()) {
+            return "缺少 type";
         }
-        if (raw.language() == null || !LANGUAGES.contains(raw.language().trim().toUpperCase(Locale.ROOT))) {
-            return "language 必须是 SQL / CYPHER，收到 " + raw.language();
+        if (raw.language() == null || raw.language().isBlank()) {
+            return "缺少 language";
         }
         if (!Boolean.TRUE.equals(raw.readOnly())) {
             return "readOnly 必须为 true（平台只做只读查询）";

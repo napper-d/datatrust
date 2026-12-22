@@ -2,22 +2,28 @@ package com.example.datatrust.executor.neo4j;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import com.example.datatrust.catalog.EngineProfile;
+import com.example.datatrust.catalog.EngineProfileRepository;
+import com.example.datatrust.config.EnvPlaceholders;
 import com.example.datatrust.config.ExecutorProperties;
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.QueryExecutionException;
-import com.example.datatrust.executor.spi.QueryLanguage;
 import com.example.datatrust.executor.spi.QueryRequest;
 import com.example.datatrust.suite.SuiteYamlParser;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.neo4j.driver.AuthTokens;
 import org.neo4j.driver.Driver;
 import org.neo4j.driver.GraphDatabase;
+import org.springframework.mock.env.MockEnvironment;
 import org.testcontainers.containers.Neo4jContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -28,12 +34,29 @@ class Neo4jExecutorTest {
     static final Neo4jContainer<?> GRAPH = new Neo4jContainer<>("neo4j:5.26-community").withRandomPassword();
     static final ExecutorProperties DEFAULTS = new ExecutorProperties(30000, 2);
     static Driver driver;
+    static Neo4jConnections connections;
     static Neo4jQueryExecutor executor;
+    static Neo4jSchemaIntrospector introspector;
 
     @BeforeAll
-    static void seed() {
+    static void seed() throws Exception {
         driver = GraphDatabase.driver(GRAPH.getBoltUrl(), AuthTokens.basic("neo4j", GRAPH.getAdminPassword()));
-        executor = new Neo4jQueryExecutor(driver, DEFAULTS);
+        var json = new ObjectMapper();
+        var profile = new EngineProfile();
+        profile.setName("neo4j");
+        profile.setType("NEO4J");
+        profile.setLanguage("CYPHER");
+        profile.setEnabled(true);
+        profile.setConfig(json.writeValueAsString(Map.of(
+                "uri", GRAPH.getBoltUrl(),
+                "username", "neo4j",
+                "passwordRef", "${NEO4J_PASSWORD}")));
+        var repo = mock(EngineProfileRepository.class);
+        when(repo.findByName("neo4j")).thenReturn(Optional.of(profile));
+        connections = new Neo4jConnections(repo, json,
+                new EnvPlaceholders(new MockEnvironment().withProperty("NEO4J_PASSWORD", GRAPH.getAdminPassword())));
+        executor = new Neo4jQueryExecutor(connections, DEFAULTS);
+        introspector = new Neo4jSchemaIntrospector(connections, DEFAULTS, "neo4j");
         try (var session = driver.session()) {
             session.run("""
                     CREATE (:Person {name:'A', person_id:'p1'})-[:ACTED_IN {ordering:'2'}]->
@@ -44,11 +67,12 @@ class Neo4jExecutorTest {
 
     @AfterAll
     static void close() {
+        if (connections != null) connections.close();
         if (driver != null) driver.close();
     }
 
     private QueryRequest request(String body, int limit) {
-        return new QueryRequest("test", EngineType.NEO4J, QueryLanguage.CYPHER, body, Map.of("n", 3), 0, limit);
+        return new QueryRequest("test", "neo4j", "CYPHER", body, Map.of("n", 3), 0, limit);
     }
 
     @Test
@@ -87,7 +111,7 @@ class Neo4jExecutorTest {
 
     @Test
     void introspectsBothNodesAndRelationships() {
-        var schema = new Neo4jSchemaIntrospector(driver, DEFAULTS).introspect();
+        var schema = introspector.introspect();
         assertThat(schema).extracting(t -> t.name()).contains("node:Person", "node:Entity", "rel:ACTED_IN");
         assertThat(schema.stream().filter(t -> t.name().equals("node:Entity")).findFirst().orElseThrow().columns())
                 .extracting(c -> c.name()).containsExactly("entity_id", "year");
@@ -101,8 +125,8 @@ class Neo4jExecutorTest {
         for (var item : suite.cases()) {
             for (var impl : item.implementations()) {
                 if (!"neo4j".equals(impl.engine())) continue;
-                var result = executor.execute(new QueryRequest(item.queryId(), EngineType.NEO4J,
-                        QueryLanguage.CYPHER, Files.readString(pack.resolve(impl.file())), item.params(), 0, 0));
+                var result = executor.execute(new QueryRequest(item.queryId(), "neo4j",
+                        "CYPHER", Files.readString(pack.resolve(impl.file())), item.params(), 0, 0));
                 assertThat(result.columns()).as(item.queryId()).containsExactlyElementsOf(item.output());
                 assertThat(result.evidenceSource()).isEqualTo("LIVE");
                 if (item.queryId().equals("B01")) assertThat(result.rows().getFirst()).containsExactly(2008L, 1L);

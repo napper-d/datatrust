@@ -24,13 +24,6 @@ spring:
     locations: classpath:db/migration
     baseline-on-migrate: false
 
-  # Neo4j 只读目标库。默认值与 docker/docker-compose.yml 保持一致。
-  neo4j:
-    uri: ${DATATRUST_NEO4J_URI:bolt://localhost:7687}
-    authentication:
-      username: ${DATATRUST_NEO4J_USER:neo4j}
-      password: ${DATATRUST_NEO4J_PASSWORD:datatrust123}
-
   # 本地默认使用内嵌 ActiveMQ（vm://），无需额外容器。
   # docker compose 环境用 DATATRUST_BROKER_URL=tcp://localhost:61616 覆盖。
   activemq:

@@ -1,7 +1,7 @@
 package com.example.datatrust.assertion;
 
 import com.example.datatrust.config.ExecutorProperties;
-import com.example.datatrust.executor.postgres.PostgresConnections;
+import com.example.datatrust.executor.jdbc.JdbcConnections;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Connection;
@@ -31,10 +31,10 @@ import org.springframework.stereotype.Component;
 @Component
 public class AssertionExecutor {
 
-    private final PostgresConnections connections;
+    private final JdbcConnections connections;
     private final ExecutorProperties defaults;
 
-    public AssertionExecutor(PostgresConnections connections, ExecutorProperties defaults) {
+    public AssertionExecutor(JdbcConnections connections, ExecutorProperties defaults) {
         this.connections = connections;
         this.defaults = defaults;
     }
@@ -64,13 +64,28 @@ public class AssertionExecutor {
         if (rules.isEmpty()) {
             return List.of();
         }
-        try {
-            return connections.read("assertions", defaults.defaultTimeoutMs(),
-                    connection -> runAll(connection, rules));
-        } catch (RuntimeException unavailable) {
-            String reason = message(unavailable);
-            return rules.stream().map(rule -> skipped(rule, reason)).toList();
+        var groups = new LinkedHashMap<String, List<Rule>>();
+        for (Rule rule : rules) {
+            groups.computeIfAbsent(rule.engine(), ignored -> new ArrayList<>()).add(rule);
         }
+        Map<String, RuleOutcome> outcomes = new LinkedHashMap<>();
+        for (var entry : groups.entrySet()) {
+            String engine = entry.getKey();
+            List<Rule> group = entry.getValue();
+            try {
+                List<RuleOutcome> groupOutcomes = connections.read(engine, "assertions",
+                        defaults.defaultTimeoutMs(), connection -> runAll(connection, group));
+                for (RuleOutcome outcome : groupOutcomes) {
+                    outcomes.put(outcome.rule().id(), outcome);
+                }
+            } catch (RuntimeException unavailable) {
+                String reason = message(unavailable);
+                for (Rule rule : group) {
+                    outcomes.put(rule.id(), skipped(rule, reason));
+                }
+            }
+        }
+        return rules.stream().map(rule -> outcomes.get(rule.id())).toList();
     }
 
     private List<RuleOutcome> runAll(Connection connection, List<Rule> rules) throws SQLException {
@@ -187,7 +202,7 @@ public class AssertionExecutor {
         actual.put("value", "—");
         Map<String, Object> evidence = baseEvidence(rule, null);
         evidence.put("reason", reason);
-        evidence.put("message", rule.id() + " 未执行（规范库不可达）：" + reason);
+        evidence.put("message", rule.id() + " 未执行（引擎 " + rule.engine() + " 不可达）：" + reason);
         return new RuleOutcome(rule, "SKIPPED", 0, 0, null, threshold(rule), actual, evidence);
     }
 
@@ -203,7 +218,7 @@ public class AssertionExecutor {
     private Map<String, Object> baseEvidence(Rule rule, StatementSpec spec) {
         Map<String, Object> evidence = new LinkedHashMap<>();
         evidence.put("scope", "sample");
-        evidence.put("engine", "postgres");
+        evidence.put("engine", rule.engine());
         evidence.put("ruleType", rule.type().name());
         evidence.put("threshold", threshold(rule));
         Rule.Params params = rule.params();

@@ -1,6 +1,5 @@
 package com.example.datatrust.testsupport;
 
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.QueryExecutionException;
 import com.example.datatrust.executor.spi.QueryExecutor;
 import com.example.datatrust.executor.spi.QueryRequest;
@@ -17,12 +16,12 @@ import java.util.Map;
  */
 public class FakeQueryExecutor implements QueryExecutor {
 
-    private final EngineType engineType;
+    private final String engineType;
     private final Map<String, QueryResult> results = new LinkedHashMap<>();
     private final Map<String, RuntimeException> failures = new LinkedHashMap<>();
     private final List<QueryRequest> requests = new ArrayList<>();
 
-    public FakeQueryExecutor(EngineType engineType) {
+    public FakeQueryExecutor(String engineType) {
         this.engineType = engineType;
     }
 
@@ -37,7 +36,7 @@ public class FakeQueryExecutor implements QueryExecutor {
     }
 
     @Override
-    public EngineType engineType() {
+    public String engineType() {
         return engineType;
     }
 

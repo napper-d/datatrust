@@ -1,15 +1,13 @@
 package com.example.datatrust.executor.neo4j;
 
 import com.example.datatrust.config.ExecutorProperties;
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.QueryExecutionException;
 import com.example.datatrust.executor.spi.QueryExecutor;
-import com.example.datatrust.executor.spi.QueryLanguage;
+import com.example.datatrust.executor.spi.QueryParameters;
 import com.example.datatrust.executor.spi.QueryRequest;
 import com.example.datatrust.executor.spi.QueryResult;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.neo4j.driver.AccessMode;
@@ -22,25 +20,32 @@ import org.neo4j.driver.exceptions.ServiceUnavailableException;
 import org.neo4j.driver.summary.QueryType;
 import org.springframework.stereotype.Component;
 
+/**
+ * Neo4j 执行器：连接参数按 {@code request.engine()} 从 {@code engine_profile} 读取。
+ *
+ * <p>Cypher 中的 {@code $name} 参数若在 YAML 中缺省（可选筛选），统一补 {@code null}，
+ * 不再按 caseId 硬编码参数名。
+ */
 @Component
 public class Neo4jQueryExecutor implements QueryExecutor {
-    private final Driver driver;
+    private final Neo4jConnections connections;
     private final ExecutorProperties defaults;
 
-    public Neo4jQueryExecutor(Driver driver, ExecutorProperties defaults) {
-        this.driver = driver;
+    public Neo4jQueryExecutor(Neo4jConnections connections, ExecutorProperties defaults) {
+        this.connections = connections;
         this.defaults = defaults;
     }
 
     @Override
-    public EngineType engineType() {
-        return EngineType.NEO4J;
+    public String engineType() {
+        return "NEO4J";
     }
 
     @Override
     public QueryResult execute(QueryRequest request) {
-        if (request.engine() != engineType() || request.language() != QueryLanguage.CYPHER) {
-            throw new QueryExecutionException(request.caseId(), engineType(), "Expected Neo4j Cypher", null);
+        String engine = request.engine() == null ? "" : request.engine().trim().toLowerCase();
+        if (!"CYPHER".equalsIgnoreCase(request.language().trim())) {
+            throw new QueryExecutionException(request.caseId(), engine, "Expected Neo4j Cypher", null);
         }
         int limit = request.maxRows() > 0 ? request.maxRows() : defaults.maxRows();
         int timeout = request.timeoutMs() > 0 ? request.timeoutMs() : defaults.defaultTimeoutMs();
@@ -50,52 +55,39 @@ public class Neo4jQueryExecutor implements QueryExecutor {
         long start = System.nanoTime();
         // Use the database parser instead of scanning for keywords in strings/comments.
         // Never commit a query transaction, including on truncation and exceptions.
-        try (var session = driver.session(sessionConfig); var tx = session.beginTransaction(config)) {
-            var params = parameters(request);
-            var plan = tx.run("EXPLAIN\n" + request.body(), params).consume();
-            if (plan.queryType() != QueryType.READ_ONLY) {
-                throw new IllegalArgumentException("Only read-only Cypher is allowed");
+        try {
+            Driver driver = connections.driver(engine);
+            try (var session = driver.session(sessionConfig); var tx = session.beginTransaction(config)) {
+                Map<String, Object> params = QueryParameters.cypher(request.body(), request.parameters());
+                var plan = tx.run("EXPLAIN\n" + request.body(), params).consume();
+                if (plan.queryType() != QueryType.READ_ONLY) {
+                    throw new IllegalArgumentException("Only read-only Cypher is allowed");
+                }
+                var result = tx.run(request.body(), params);
+                var columns = result.keys();
+                var rows = new ArrayList<List<Object>>();
+                while (rows.size() < limit && result.hasNext()) {
+                    var row = result.next();
+                    rows.add(row.values().stream().map(v -> GraphNormalizer.cell(v.asObject())).toList());
+                }
+                boolean truncated = result.hasNext();
+                tx.rollback();
+                return new QueryResult(columns, rows, (System.nanoTime() - start) / 1_000_000, truncated);
             }
-            var result = tx.run(request.body(), params);
-            var columns = result.keys();
-            var rows = new ArrayList<List<Object>>();
-            while (rows.size() < limit && result.hasNext()) {
-                var row = result.next();
-                rows.add(row.values().stream().map(v -> GraphNormalizer.cell(v.asObject())).toList());
-            }
-            boolean truncated = result.hasNext();
-            tx.rollback();
-            return new QueryResult(columns, rows, (System.nanoTime() - start) / 1_000_000, truncated);
+        } catch (QueryExecutionException ex) {
+            throw ex;
         } catch (RuntimeException ex) {
-            throw failure(request.caseId(), ex);
+            throw failure(request.caseId(), engine, ex);
         }
     }
 
-    private static Map<String, Object> parameters(QueryRequest request) {
-        var params = new HashMap<>(request.parameters());
-        // Optional filters in movie-dw are omitted in YAML, while Cypher requires a bound null.
-        switch (request.caseId()) {
-            case "B06", "B07" -> {
-                params.putIfAbsent("person_id", null);
-                params.putIfAbsent("person_name", null);
-            }
-            case "B08", "B09", "S03" -> params.putIfAbsent("genre_id", null);
-            case "S01" -> {
-                params.putIfAbsent("entity_id", null);
-                params.putIfAbsent("tconst", null);
-            }
-            default -> { }
-        }
-        return params;
-    }
-
-    static QueryExecutionException failure(String caseId, RuntimeException ex) {
+    static QueryExecutionException failure(String caseId, String engine, RuntimeException ex) {
         String code = switch (ex) {
             case AuthenticationException ignored -> "NEO4J_AUTH";
             case ServiceUnavailableException ignored -> "NEO4J_CONNECTION";
             case Neo4jException driverError -> driverError.code();
             default -> "NEO4J_QUERY";
         };
-        return new QueryExecutionException(caseId, EngineType.NEO4J, code + ": " + ex.getMessage(), ex);
+        return new QueryExecutionException(caseId, engine, code + ": " + ex.getMessage(), ex);
     }
 }

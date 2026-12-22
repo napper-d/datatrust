@@ -198,7 +198,7 @@ class SuiteAndRunApiTest {
                 .andExpect(jsonPath("$[*].name", hasItem("postgres")))
                 .andExpect(jsonPath("$[*].name", hasItem("hive")))
                 .andExpect(jsonPath("$[*].name", hasItem("neo4j")))
-                .andExpect(jsonPath("$[*].type", hasItem("POSTGRES")))
+                .andExpect(jsonPath("$[*].type", hasItem("JDBC")))
                 .andExpect(jsonPath("$[*].enabled", hasItem(true)));
     }
 

@@ -1,18 +1,21 @@
-package com.example.datatrust.executor.postgres;
+package com.example.datatrust.executor.jdbc;
 
 import com.example.datatrust.executor.spi.ColumnSchema;
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.SchemaIntrospector;
 import com.example.datatrust.executor.spi.TableSchema;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.TreeMap;
-import org.springframework.stereotype.Component;
 
-/** 一次读取当前 schema 的普通表和分区表，保留字段顺序和复合主键的声明顺序。 */
-@Component
-public final class PostgresSchemaIntrospector implements SchemaIntrospector {
+/**
+ * 通用 JDBC 结构自省（PostgreSQL 元数据查询）。
+ *
+ * <p>只按引擎名读取对应 {@code engine_profile} 的连接；不是 Spring Bean，调用方显式传入
+ * 要自省的引擎名。
+ */
+public final class JdbcSchemaIntrospector implements SchemaIntrospector {
+
     private static final String SCHEMA = """
             SELECT c.relname, a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod) AS type_name,
                    NOT a.attnotnull AS nullable, array_position(pk.conkey, a.attnum) AS pk_position
@@ -26,20 +29,22 @@ public final class PostgresSchemaIntrospector implements SchemaIntrospector {
             ORDER BY c.relname, a.attnum
             """;
 
-    private final PostgresConnections connections;
+    private final JdbcConnections connections;
+    private final String engineName;
 
-    PostgresSchemaIntrospector(PostgresConnections connections) {
+    public JdbcSchemaIntrospector(JdbcConnections connections, String engineName) {
         this.connections = connections;
+        this.engineName = engineName;
     }
 
     @Override
-    public EngineType engineType() {
-        return EngineType.POSTGRES;
+    public String engineType() {
+        return "JDBC";
     }
 
     @Override
     public List<TableSchema> introspect() {
-        return connections.read("schema", 0, connection -> {
+        return connections.read(engineName, "schema", 0, connection -> {
             var columns = new LinkedHashMap<String, List<ColumnSchema>>();
             var primaryKeys = new LinkedHashMap<String, TreeMap<Integer, String>>();
             try (var statement = connection.prepareStatement(SCHEMA); var result = statement.executeQuery()) {

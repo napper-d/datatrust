@@ -6,10 +6,11 @@ import static org.mockito.Mockito.when;
 
 import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
+import com.example.datatrust.config.EnvPlaceholders;
 import com.example.datatrust.config.ExecutorProperties;
 import com.example.datatrust.config.PackLocator;
 import com.example.datatrust.config.PackProperties;
-import com.example.datatrust.executor.postgres.PostgresConnections;
+import com.example.datatrust.executor.jdbc.JdbcConnections;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import java.nio.file.Path;
@@ -29,7 +30,7 @@ import org.springframework.core.env.StandardEnvironment;
 class AssertionSampleIT {
 
     private final Path pack = Path.of("../packs/movie-dw");
-    private PostgresConnections connections;
+    private JdbcConnections connections;
 
     @BeforeAll
     void openSample() throws Exception {
@@ -37,6 +38,10 @@ class AssertionSampleIT {
                 .readTree(pack.resolve("engines/postgres.yaml").toFile()).required("engine");
         var json = new ObjectMapper();
         var profile = new EngineProfile();
+        profile.setName("postgres");
+        profile.setType("JDBC");
+        profile.setLanguage("SQL");
+        profile.setEnabled(true);
         profile.setConfig(json.writeValueAsString(Map.of(
                 "url", config.required("url").asText(),
                 "username", config.required("username").asText(),
@@ -45,7 +50,7 @@ class AssertionSampleIT {
                 "maxRows", config.required("maxRows").asInt())));
         var profiles = mock(EngineProfileRepository.class);
         when(profiles.findByName("postgres")).thenReturn(Optional.of(profile));
-        connections = new PostgresConnections(profiles, json, new StandardEnvironment(),
+        connections = new JdbcConnections(profiles, json, new EnvPlaceholders(new StandardEnvironment()),
                 new ExecutorProperties(60_000, 10_000));
     }
 

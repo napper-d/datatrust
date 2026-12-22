@@ -5,8 +5,6 @@ import com.example.datatrust.catalog.EngineProfileRepository;
 import com.example.datatrust.compare.CompareOptions;
 import com.example.datatrust.compare.NullPolicy;
 import com.example.datatrust.config.PackLocator;
-import com.example.datatrust.executor.spi.EngineType;
-import com.example.datatrust.executor.spi.QueryLanguage;
 import com.example.datatrust.executor.spi.QueryRequest;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -51,11 +49,16 @@ public class CasePlanner {
 
     public CasePlan plan(TestSuite suite, QueryCase queryCase, String engine) {
         String normalizedEngine = normalizeEngine(engine);
-        EngineType engineType = engineType(normalizedEngine);
         Path packDir = packDir(suite);
 
         JsonNode definition = readJson(queryCase.getDefinition(), "用例 " + queryCase.getQueryId());
         JsonNode implementation = findImplementation(definition, queryCase.getQueryId(), normalizedEngine);
+        EngineProfile profile = engines.findByName(normalizedEngine)
+                .filter(EngineProfile::isEnabled)
+                .orElseThrow(() -> new CasePlanningException("引擎 " + normalizedEngine
+                        + " 未注册或已禁用：检查 packs/*/engines/" + normalizedEngine + ".yaml 是否已导入"));
+        String engineType = normalizeType(profile.getType(), normalizedEngine);
+        String language = language(implementation, profile, normalizedEngine);
 
         String relativeFile = implementation.path("file").asText("");
         if (relativeFile.isBlank()) {
@@ -68,12 +71,11 @@ public class CasePlanner {
         verifyOutputColumns(queryCase, definition, golden);
 
         Map<String, Object> params = toMap(definition.path("params"));
-        EngineLimits limits = limits(normalizedEngine, suite);
-        QueryLanguage language = language(implementation, normalizedEngine);
+        EngineLimits limits = limits(profile, suite, normalizedEngine);
 
         QueryRequest request = new QueryRequest(
                 queryCase.getQueryId(),
-                engineType,
+                normalizedEngine,
                 language,
                 body,
                 params,
@@ -198,20 +200,17 @@ public class CasePlanner {
     // 取值
     // ------------------------------------------------------------------
 
-    private EngineLimits limits(String engine, TestSuite suite) {
+    private EngineLimits limits(EngineProfile profile, TestSuite suite, String engine) {
         JsonNode defaults = readJson(suite.getDefinition(), "套件 " + suite.getName()).path("defaults");
         int timeoutMs = defaults.path("timeoutMs").asInt(DEFAULT_TIMEOUT_MS);
         int maxRows = defaults.path("maxRows").asInt(DEFAULT_MAX_ROWS);
 
-        EngineProfile profile = engines.findByName(engine).orElse(null);
-        if (profile != null) {
-            JsonNode config = readJson(profile.getConfig(), "引擎 " + engine);
-            if (config.path("timeoutMs").isNumber()) {
-                timeoutMs = config.path("timeoutMs").asInt(timeoutMs);
-            }
-            if (config.path("maxRows").isNumber()) {
-                maxRows = config.path("maxRows").asInt(maxRows);
-            }
+        JsonNode config = readJson(profile.getConfig(), "引擎 " + engine);
+        if (config.path("timeoutMs").isNumber()) {
+            timeoutMs = config.path("timeoutMs").asInt(timeoutMs);
+        }
+        if (config.path("maxRows").isNumber()) {
+            maxRows = config.path("maxRows").asInt(maxRows);
         }
         return new EngineLimits(timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS,
                 maxRows > 0 ? maxRows : DEFAULT_MAX_ROWS);
@@ -225,13 +224,19 @@ public class CasePlanner {
                 defaults.path("mapByColumnName").asBoolean(true), NullPolicy.NULL_EQUALS_NULL);
     }
 
-    private static QueryLanguage language(JsonNode implementation, String engine) {
-        String raw = implementation.path("language").asText("SQL").trim().toUpperCase(Locale.ROOT);
-        return switch (raw) {
-            case "CYPHER" -> QueryLanguage.CYPHER;
-            case "SQL" -> QueryLanguage.SQL;
-            default -> throw new CasePlanningException("引擎 " + engine + " 的 language 非法：" + raw);
-        };
+    private static String language(JsonNode implementation, EngineProfile profile, String engine) {
+        String profileLanguage = profile.getLanguage() == null
+                ? ""
+                : profile.getLanguage().trim().toUpperCase(Locale.ROOT);
+        if (profileLanguage.isBlank()) {
+            throw new CasePlanningException("引擎 " + engine + " 的 language 为空");
+        }
+        String declared = implementation.path("language").asText("").trim();
+        if (!declared.isBlank() && !declared.equalsIgnoreCase(profileLanguage)) {
+            throw new CasePlanningException("引擎 " + engine + " 的 language 声明不一致：suite.yaml="
+                    + declared + "，engine.yaml=" + profileLanguage);
+        }
+        return profileLanguage;
     }
 
     private static String normalizeEngine(String engine) {
@@ -241,13 +246,11 @@ public class CasePlanner {
         return engine.trim().toLowerCase(Locale.ROOT);
     }
 
-    private static EngineType engineType(String engine) {
-        return switch (engine) {
-            case "postgres" -> EngineType.POSTGRES;
-            case "hive" -> EngineType.HIVE;
-            case "neo4j" -> EngineType.NEO4J;
-            default -> throw new CasePlanningException("未知引擎：" + engine);
-        };
+    private static String normalizeType(String type, String engine) {
+        if (type == null || type.isBlank()) {
+            throw new CasePlanningException("引擎 " + engine + " 的 type 为空");
+        }
+        return type.trim().toUpperCase(Locale.ROOT);
     }
 
     private Map<String, Object> toMap(JsonNode node) {

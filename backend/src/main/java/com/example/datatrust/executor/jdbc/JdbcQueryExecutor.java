@@ -1,16 +1,16 @@
-package com.example.datatrust.executor.postgres;
+package com.example.datatrust.executor.jdbc;
 
 import com.example.datatrust.config.ExecutorProperties;
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.QueryExecutionException;
 import com.example.datatrust.executor.spi.QueryExecutor;
-import com.example.datatrust.executor.spi.QueryLanguage;
+import com.example.datatrust.executor.spi.QueryParameters;
 import com.example.datatrust.executor.spi.QueryRequest;
 import com.example.datatrust.executor.spi.QueryResult;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import org.springframework.jdbc.core.PreparedStatementCallback;
@@ -18,42 +18,54 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.stereotype.Component;
 
+/**
+ * 通用 JDBC 查询执行器（{@code type: JDBC}）。
+ *
+ * <p>不绑定任何具体引擎名或数据库产品：连接参数全部来自目标 {@code engine_profile}。
+ * 查询文件里的命名参数按 {@code :name} 绑定，未在参数表中给出的可选参数统一补 {@code null}。
+ * 只接受单条 SELECT / WITH 查询；PostgreSQL 由连接层强制只读事务，其它数据库依赖连接只读标记。
+ */
 @Component
-public final class PostgresQueryExecutor implements QueryExecutor {
+public final class JdbcQueryExecutor implements QueryExecutor {
+
     private static final Pattern QUERY = Pattern.compile(
             "(?is)\\A(?:\\s+|--[^\\r\\n]*|/\\*.*?\\*/)*(?:SELECT|WITH)\\b");
-    private final PostgresConnections connections;
+
+    private final JdbcConnections connections;
     private final ExecutorProperties defaults;
 
-    PostgresQueryExecutor(PostgresConnections connections, ExecutorProperties defaults) {
+    public JdbcQueryExecutor(JdbcConnections connections, ExecutorProperties defaults) {
         this.connections = connections;
         this.defaults = defaults;
     }
 
     @Override
-    public EngineType engineType() {
-        return EngineType.POSTGRES;
+    public String engineType() {
+        return "JDBC";
     }
 
     @Override
     public QueryResult execute(QueryRequest request) {
         long start = System.nanoTime();
-        if (request.engine() != engineType() || request.language() != QueryLanguage.SQL) {
-            throw new QueryExecutionException(request.caseId(), engineType(), "需要 PostgreSQL SQL 请求", null);
+        if (!"SQL".equalsIgnoreCase(request.language().trim())) {
+            throw new QueryExecutionException(request.caseId(), request.engine(),
+                    "JDBC 执行器只支持 SQL 请求，收到 " + request.language(), null);
         }
         String sql = request.body().strip();
         if (sql.endsWith(";")) {
             sql = sql.substring(0, sql.length() - 1);
         }
-        // 仅接收 pack 中的单条查询。数据库只读事务还会拒绝 WITH 中的写操作。
+        // 仅接收 pack 中的单条查询。PostgreSQL 只读事务还会拒绝 WITH 中的写操作。
         if (!QUERY.matcher(sql).find() || sql.contains(";")) {
-            throw new QueryExecutionException(request.caseId(), engineType(), "只允许单条 SELECT 或 WITH 查询", null);
+            throw new QueryExecutionException(request.caseId(), request.engine(),
+                    "只允许单条 SELECT 或 WITH 查询", null);
         }
         int max = request.maxRows() > 0 ? request.maxRows() : defaults.maxRows();
         String query = sql;
-        return connections.read(request.caseId(), request.timeoutMs(), connection -> {
+        Map<String, Object> parameters = QueryParameters.sql(query, request.parameters());
+        return connections.read(request.engine(), request.caseId(), request.timeoutMs(), connection -> {
             var jdbc = new NamedParameterJdbcTemplate(new SingleConnectionDataSource(connection, true));
-            return jdbc.execute(query, request.parameters(), (PreparedStatementCallback<QueryResult>)
+            return jdbc.execute(query, parameters, (PreparedStatementCallback<QueryResult>)
                     statement -> collect(statement, max, start));
         });
     }

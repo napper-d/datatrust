@@ -11,8 +11,8 @@ import java.util.Objects;
  * <p>契约 v0.1：字段只增不改；新增字段必须提供默认值。
  *
  * @param caseId     用例编号，例如 {@code B01}
- * @param engine     目标引擎
- * @param language   查询语言
+ * @param engine     目标引擎名（{@code engine_profile.name}，例如 {@code postgres}）
+ * @param language   查询语言（字符串，例如 {@code SQL} / {@code CYPHER}）
  * @param body       查询正文（SQL 或 Cypher）
  * @param parameters 绑定参数，值允许为 {@code null}
  * @param timeoutMs  超时时间，毫秒
@@ -20,8 +20,8 @@ import java.util.Objects;
  */
 public record QueryRequest(
         String caseId,
-        EngineType engine,
-        QueryLanguage language,
+        String engine,
+        String language,
         String body,
         Map<String, Object> parameters,
         int timeoutMs,

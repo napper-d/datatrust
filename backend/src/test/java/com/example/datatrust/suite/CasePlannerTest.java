@@ -9,8 +9,6 @@ import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
 import com.example.datatrust.config.PackLocator;
 import com.example.datatrust.config.PackProperties;
-import com.example.datatrust.executor.spi.EngineType;
-import com.example.datatrust.executor.spi.QueryLanguage;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -77,6 +75,8 @@ class CasePlannerTest {
         EngineProfile profile = new EngineProfile();
         profile.setId(5L);
         profile.setName("postgres");
+        profile.setType("JDBC");
+        profile.setLanguage("SQL");
         profile.setConfig("{\"timeoutMs\":1234,\"maxRows\":99}");
         when(engines.findByName("postgres")).thenReturn(Optional.of(profile));
 
@@ -101,8 +101,8 @@ class CasePlannerTest {
 
         assertThat(plan.caseId()).isEqualTo("B01");
         assertThat(plan.queryCaseId()).isEqualTo(7L);
-        assertThat(plan.engineType()).isEqualTo(EngineType.POSTGRES);
-        assertThat(plan.request().language()).isEqualTo(QueryLanguage.SQL);
+        assertThat(plan.engineType()).isEqualTo("JDBC");
+        assertThat(plan.request().language()).isEqualTo("SQL");
         assertThat(plan.request().body()).contains("select 1 as year");
         assertThat(plan.request().parameters()).containsEntry("year_from", 1900);
         assertThat(plan.request().timeoutMs()).isEqualTo(1234);

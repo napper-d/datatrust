@@ -7,7 +7,8 @@ import java.util.List;
  */
 public interface SchemaIntrospector {
 
-    EngineType engineType();
+    /** 该自省器对应的引擎类型（大写字符串，与 {@code engine_profile.type} 对应）。 */
+    String engineType();
 
     List<TableSchema> introspect();
 }

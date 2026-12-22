@@ -5,15 +5,15 @@ import com.example.datatrust.compare.ComparisonInput;
 import com.example.datatrust.compare.ComparisonOutcome;
 import com.example.datatrust.compare.KeyedComparisonEngine;
 import com.example.datatrust.executor.fixture.FixtureMissingException;
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.EvidenceSource;
 import com.example.datatrust.executor.spi.QueryExecutionException;
 import com.example.datatrust.executor.spi.QueryExecutor;
 import com.example.datatrust.executor.spi.QueryResult;
 import com.example.datatrust.web.ApiException;
 import com.example.datatrust.web.ErrorCode;
-import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,7 +40,7 @@ public class CaseRunner {
     private final CasePlanner planner;
     private final ResultRecorder recorder;
     private final ObjectProvider<ComparisonEngine> comparison;
-    private final Map<EngineType, QueryExecutor> executors = new EnumMap<>(EngineType.class);
+    private final Map<String, QueryExecutor> executors = new HashMap<>();
 
     public CaseRunner(
             TestRunRepository runs,
@@ -57,10 +57,11 @@ public class CaseRunner {
         this.recorder = recorder;
         this.comparison = comparison;
         for (QueryExecutor executor : executorBeans) {
-            QueryExecutor previous = executors.putIfAbsent(executor.engineType(), executor);
+            String type = normalizeType(executor.engineType());
+            QueryExecutor previous = executors.putIfAbsent(type, executor);
             if (previous != null) {
-                log.warn("引擎 {} 有多个执行器，使用 {}，忽略 {}",
-                        executor.engineType(),
+                log.warn("引擎类型 {} 有多个执行器，使用 {}，忽略 {}",
+                        type,
                         previous.getClass().getSimpleName(),
                         executor.getClass().getSimpleName());
             }
@@ -90,7 +91,7 @@ public class CaseRunner {
             return error(run, queryCase, normalizedEngine, ex.getMessage());
         }
 
-        QueryExecutor executor = executors.get(plan.engineType());
+        QueryExecutor executor = executors.get(normalizeType(plan.engineType()));
         if (executor == null) {
             return error(run, queryCase, normalizedEngine,
                     "没有可用的 " + normalizedEngine + " 执行器（尚未交付或未注册为 Spring Bean）");
@@ -147,6 +148,10 @@ public class CaseRunner {
                 saved.getElapsedMs(),
                 saved.getEvidenceSource(),
                 outcome.pass() ? null : "结果与 golden 不一致");
+    }
+
+    private static String normalizeType(String type) {
+        return type == null ? "" : type.trim().toUpperCase(Locale.ROOT);
     }
 
     private CaseOutcome error(TestRun run, QueryCase queryCase, String engine, String message) {

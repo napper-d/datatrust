@@ -5,9 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.example.datatrust.config.PackLocator;
 import com.example.datatrust.config.PackProperties;
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.QueryExecutionException;
-import com.example.datatrust.executor.spi.QueryLanguage;
 import com.example.datatrust.executor.spi.QueryRequest;
 import com.example.datatrust.executor.spi.QueryResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -38,7 +36,7 @@ class FixtureQueryExecutorTest {
     }
 
     private static QueryRequest hiveRequest(String sql) {
-        return new QueryRequest("B01", EngineType.HIVE, QueryLanguage.SQL, sql, Map.of(), 60_000, 10_000);
+        return new QueryRequest("B01", "hive", "SQL", sql, Map.of(), 60_000, 10_000);
     }
 
     private void writeFixture(String caseId, String sql, String source, String queryHash, String rowsJson) throws IOException {

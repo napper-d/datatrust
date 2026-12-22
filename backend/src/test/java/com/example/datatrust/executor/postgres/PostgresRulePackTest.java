@@ -2,8 +2,7 @@ package com.example.datatrust.executor.postgres;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.example.datatrust.executor.spi.EngineType;
-import com.example.datatrust.executor.spi.QueryLanguage;
+import com.example.datatrust.executor.jdbc.JdbcQueryExecutor;
 import com.example.datatrust.executor.spi.QueryRequest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
@@ -36,7 +35,7 @@ class PostgresRulePackTest {
         }
 
         /** 每种检查都返回总行数及关注的行数。NULL_RATE 的分子是空值数，不能直接当作违规数。 */
-        Measurement measure(PostgresQueryExecutor executor, String fixture) {
+        Measurement measure(JdbcQueryExecutor executor, String fixture) {
             String table = table();
             String column = target.contains(".") ? identifier(target.substring(target.indexOf('.') + 1)) : null;
             String expression;
@@ -71,7 +70,7 @@ class PostgresRulePackTest {
                 default -> throw new IllegalArgumentException("未知规则：" + type);
             }
             String sql = fixture + "SELECT count(*), " + expression + " FROM " + table + " t";
-            var result = executor.execute(new QueryRequest(id, EngineType.POSTGRES, QueryLanguage.SQL,
+            var result = executor.execute(new QueryRequest(id, "postgres", "SQL",
                     sql, bindings, 0, 1));
             var row = result.rows().getFirst();
             return new Measurement(((Number) row.get(0)).longValue(), ((Number) row.get(1)).longValue());

@@ -6,9 +6,9 @@ package com.example.datatrust.executor.spi;
 public class QueryExecutionException extends RuntimeException {
 
     private final String caseId;
-    private final EngineType engine;
+    private final String engine;
 
-    public QueryExecutionException(String caseId, EngineType engine, String message, Throwable cause) {
+    public QueryExecutionException(String caseId, String engine, String message, Throwable cause) {
         super("case=" + caseId + ", engine=" + engine + ": " + message, cause);
         this.caseId = caseId;
         this.engine = engine;
@@ -18,7 +18,7 @@ public class QueryExecutionException extends RuntimeException {
         return caseId;
     }
 
-    public EngineType engine() {
+    public String engine() {
         return engine;
     }
 }

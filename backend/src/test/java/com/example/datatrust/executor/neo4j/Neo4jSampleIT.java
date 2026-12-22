@@ -3,15 +3,19 @@ package com.example.datatrust.executor.neo4j;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
+import com.example.datatrust.catalog.EngineProfile;
+import com.example.datatrust.catalog.EngineProfileRepository;
 import com.example.datatrust.compare.ValueEquality;
 import com.example.datatrust.suite.CasePlanner;
 import com.example.datatrust.suite.QueryCaseRepository;
 import com.example.datatrust.suite.SuiteImportService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -54,15 +58,14 @@ class Neo4jSampleIT {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
-        registry.add("spring.neo4j.uri", GRAPH::getBoltUrl);
-        registry.add("spring.neo4j.authentication.username", () -> "neo4j");
-        registry.add("spring.neo4j.authentication.password", GRAPH::getAdminPassword);
     }
 
     @Autowired SuiteImportService suites;
     @Autowired QueryCaseRepository cases;
     @Autowired CasePlanner planner;
     @Autowired Neo4jQueryExecutor executor;
+    @Autowired EngineProfileRepository engineProfiles;
+    @Autowired ObjectMapper json;
 
     private static Neo4jContainer<?> sampleGraph() {
         var graph = new Neo4jContainer<>("neo4j:5.26-community").withRandomPassword()
@@ -78,7 +81,14 @@ class Neo4jSampleIT {
     }
 
     @TestFactory
-    List<DynamicTest> compareAllQueries() {
+    List<DynamicTest> compareAllQueries() throws Exception {
+        var profile = engineProfiles.findByName("neo4j").orElseThrow();
+        profile.setConfig(json.writeValueAsString(Map.of(
+                "uri", GRAPH.getBoltUrl(),
+                "username", "neo4j",
+                "passwordRef", GRAPH.getAdminPassword(),
+                "dataset", "movie_dw")));
+        engineProfiles.save(profile);
         var suite = suites.require(suites.importPack("movie-dw").suiteId());
         var tests = new ArrayList<DynamicTest>();
         for (var item : cases.findBySuiteIdOrderByQueryIdAsc(suite.getId())) {

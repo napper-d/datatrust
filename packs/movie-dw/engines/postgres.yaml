@@ -1,6 +1,6 @@
 engine:
   name: postgres
-  type: POSTGRES
+  type: JDBC
   language: SQL
   dialect: postgres
   dataset: movie_dw_sample

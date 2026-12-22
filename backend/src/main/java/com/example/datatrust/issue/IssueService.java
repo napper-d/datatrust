@@ -1,5 +1,6 @@
 package com.example.datatrust.issue;
 
+import com.example.datatrust.catalog.EngineProfileRepository;
 import com.example.datatrust.suite.QueryCaseRepository;
 import com.example.datatrust.suite.TestRun;
 import com.example.datatrust.suite.TestRunRepository;
@@ -27,12 +28,12 @@ import org.springframework.transaction.annotation.Transactional;
 public class IssueService {
 
     private static final Set<String> SEVERITIES = Set.of("HIGH", "MEDIUM", "LOW");
-    private static final Set<String> ENGINES = Set.of("postgres", "hive", "neo4j");
 
     private final IssueRepository issues;
     private final IssueEventRepository events;
     private final QueryCaseRepository cases;
     private final TestRunRepository runs;
+    private final EngineProfileRepository engines;
     private final ObjectMapper json;
 
     public IssueService(
@@ -40,11 +41,13 @@ public class IssueService {
             IssueEventRepository events,
             QueryCaseRepository cases,
             TestRunRepository runs,
+            EngineProfileRepository engines,
             ObjectMapper json) {
         this.issues = issues;
         this.events = events;
         this.cases = cases;
         this.runs = runs;
+        this.engines = engines;
         this.json = json;
     }
 
@@ -186,15 +189,15 @@ public class IssueService {
         return normalized;
     }
 
-    private static String normalizeEngine(String raw) {
+    private String normalizeEngine(String raw) {
         String engine = trimToNull(raw);
         if (engine == null) {
             return null;
         }
         String normalized = engine.toLowerCase(Locale.ROOT);
-        if (!ENGINES.contains(normalized)) {
+        if (engines.findByName(normalized).isEmpty()) {
             throw new ApiException(ErrorCode.INVALID_REQUEST,
-                    "engine 只能是 postgres / hive / neo4j，收到：" + raw, Map.of("engine", raw));
+                    "未知引擎：" + raw + "（先导入 engines/*.yaml）", Map.of("engine", raw));
         }
         return normalized;
     }

@@ -19,7 +19,6 @@ import com.example.datatrust.compare.RowDiff;
 import com.example.datatrust.config.PackLocator;
 import com.example.datatrust.config.PackProperties;
 import com.example.datatrust.executor.fixture.FixtureMissingException;
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.QueryExecutionException;
 import com.example.datatrust.executor.spi.QueryExecutor;
 import com.example.datatrust.executor.spi.QueryResult;
@@ -89,6 +88,8 @@ class CaseRunnerTest {
         EngineProfile profile = new EngineProfile();
         profile.setId(5L);
         profile.setName("postgres");
+        profile.setType("JDBC");
+        profile.setLanguage("SQL");
         profile.setConfig("{}");
         when(engines.findByName("postgres")).thenReturn(Optional.of(profile));
 
@@ -152,7 +153,7 @@ class CaseRunnerTest {
                 """);
         var result = new QueryResult(List.of("entity_count", "year"),
                 List.of(List.of(148, 2001), List.of(120, 2000)), 2L, false);
-        var outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", result)),
+        var outcome = runner(executors(new FakeQueryExecutor("JDBC").respond("B01", result)),
                 new ComparisonEngineImpl()).run(1L, "B01", "postgres");
         assertThat(outcome.status()).isEqualTo("FAIL");
         var saved = captured();
@@ -168,14 +169,14 @@ class CaseRunnerTest {
     void rejectsReorderedColumnsInStrictMode() {
         suite.setDefinition("{\"source\":\"packs/movie-dw\",\"defaults\":{\"mapByColumnName\":false}}");
         var result = new QueryResult(List.of("entity_count", "year"), List.of(List.of(1, 1900)), 1L, false);
-        var outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", result)),
+        var outcome = runner(executors(new FakeQueryExecutor("JDBC").respond("B01", result)),
                 new ComparisonEngineImpl()).run(1L, "B01", "postgres");
         assertThat(outcome.status()).isEqualTo("ERROR");
     }
 
     @Test
     void writesPassEvidenceWithEveryRequiredField() {
-        CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())),
+        CaseOutcome outcome = runner(executors(new FakeQueryExecutor("JDBC").respond("B01", goldenRows())),
                 alwaysPass()).run(1L, "B01", "postgres");
 
         assertThat(outcome.status()).isEqualTo("PASS");
@@ -197,7 +198,7 @@ class CaseRunnerTest {
                 new Diff(List.of(new RowDiff(List.of(1901, 2), 1)), List.of(),
                         List.of(new FieldDiff(0, "entity_count", 1, 2)), 1, 1), 1L);
 
-        CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())),
+        CaseOutcome outcome = runner(executors(new FakeQueryExecutor("JDBC").respond("B01", goldenRows())),
                 mismatch).run(1L, "B01", "postgres");
 
         assertThat(outcome.status()).isEqualTo("FAIL");
@@ -211,7 +212,7 @@ class CaseRunnerTest {
         QueryResult recorded = new QueryResult(
                 List.of("year", "entity_count"), List.of(List.of(1900, 1)), 1L, false, "RECORDED");
 
-        runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", recorded)), alwaysPass())
+        runner(executors(new FakeQueryExecutor("JDBC").respond("B01", recorded)), alwaysPass())
                 .run(1L, "B01", "postgres");
 
         assertThat(captured().getEvidenceSource()).isEqualTo("RECORDED");
@@ -221,7 +222,7 @@ class CaseRunnerTest {
     void recordsErrorWhenTheImplementationFileIsMissing() throws IOException {
         Files.delete(root.resolve("movie-dw/queries/postgres/B01.sql"));
 
-        CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES)), alwaysPass())
+        CaseOutcome outcome = runner(executors(new FakeQueryExecutor("JDBC")), alwaysPass())
                 .run(1L, "B01", "postgres");
 
         assertThat(outcome.status()).isEqualTo("ERROR");
@@ -240,8 +241,8 @@ class CaseRunnerTest {
 
     @Test
     void recordsErrorWhenExecutionFails() {
-        FakeQueryExecutor failing = new FakeQueryExecutor(EngineType.POSTGRES)
-                .fail("B01", new QueryExecutionException("B01", EngineType.POSTGRES, "timeout", null));
+        FakeQueryExecutor failing = new FakeQueryExecutor("JDBC")
+                .fail("B01", new QueryExecutionException("B01", "postgres", "timeout", null));
 
         CaseOutcome outcome = runner(executors(failing), alwaysPass()).run(1L, "B01", "postgres");
 
@@ -251,7 +252,7 @@ class CaseRunnerTest {
 
     @Test
     void recordsErrorWhenTheComparisonEngineIsNotDeliveredYet() {
-        CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())),
+        CaseOutcome outcome = runner(executors(new FakeQueryExecutor("JDBC").respond("B01", goldenRows())),
                 null).run(1L, "B01", "postgres");
 
         assertThat(outcome.status()).isEqualTo("ERROR");
@@ -260,8 +261,8 @@ class CaseRunnerTest {
 
     @Test
     void recordsSkippedWhenTheRecordedFixtureIsMissing() {
-        FakeQueryExecutor missing = new FakeQueryExecutor(EngineType.POSTGRES)
-                .fail("B01", new FixtureMissingException("B01", EngineType.POSTGRES, "no recorded fixture"));
+        FakeQueryExecutor missing = new FakeQueryExecutor("JDBC")
+                .fail("B01", new FixtureMissingException("B01", "postgres", "no recorded fixture"));
 
         CaseOutcome outcome = runner(executors(missing), alwaysPass()).run(1L, "B01", "postgres");
 
@@ -278,7 +279,7 @@ class CaseRunnerTest {
         when(results.findByRunIdAndQueryCaseIdAndEngineProfileId(eq(1L), eq(7L), eq(5L)))
                 .thenReturn(Optional.of(existing));
 
-        runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())), alwaysPass())
+        runner(executors(new FakeQueryExecutor("JDBC").respond("B01", goldenRows())), alwaysPass())
                 .run(1L, "B01", "postgres");
 
         assertThat(captured().getId()).isEqualTo(99L);

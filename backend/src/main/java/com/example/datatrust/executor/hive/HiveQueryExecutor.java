@@ -2,9 +2,9 @@ package com.example.datatrust.executor.hive;
 
 import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
+import com.example.datatrust.config.EnvPlaceholders;
 import com.example.datatrust.config.ExecutorProperties;
 import com.example.datatrust.executor.fixture.FixtureQueryExecutor;
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.EvidenceSource;
 import com.example.datatrust.executor.spi.QueryExecutionException;
 import com.example.datatrust.executor.spi.QueryExecutor;
@@ -31,8 +31,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -62,14 +60,12 @@ import org.springframework.stereotype.Component;
 public class HiveQueryExecutor implements QueryExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(HiveQueryExecutor.class);
-    static final String ENGINE_NAME = "hive";
-    private static final Pattern ENV_PLACEHOLDER =
-            Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]*)(?::([^}]*))?}");
 
     private final EngineProfileRepository engines;
     private final ObjectMapper json;
     private final ExecutorProperties defaults;
     private final FixtureQueryExecutor fixtures;
+    private final EnvPlaceholders placeholders;
     private final ConnectionOpener connectionOpener;
     private final ScheduledExecutorService timeoutScheduler =
             Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -83,8 +79,9 @@ public class HiveQueryExecutor implements QueryExecutor {
             EngineProfileRepository engines,
             ObjectMapper json,
             ExecutorProperties defaults,
-            FixtureQueryExecutor fixtures) {
-        this(engines, json, defaults, fixtures, HiveQueryExecutor::openJdbc);
+            FixtureQueryExecutor fixtures,
+            EnvPlaceholders placeholders) {
+        this(engines, json, defaults, fixtures, HiveQueryExecutor::openJdbc, placeholders);
     }
 
     /** 测试用：注入一个假的 Connection 打开器，不连真实 Hive。 */
@@ -93,36 +90,43 @@ public class HiveQueryExecutor implements QueryExecutor {
             ObjectMapper json,
             ExecutorProperties defaults,
             FixtureQueryExecutor fixtures,
-            ConnectionOpener connectionOpener) {
+            ConnectionOpener connectionOpener,
+            EnvPlaceholders placeholders) {
         this.engines = engines;
         this.json = json;
         this.defaults = defaults;
         this.fixtures = fixtures;
+        this.placeholders = placeholders;
         this.connectionOpener = connectionOpener;
     }
 
     @Override
-    public EngineType engineType() {
-        return EngineType.HIVE;
+    public String engineType() {
+        return "HIVE";
     }
 
     @Override
     public QueryResult execute(QueryRequest request) {
-        if (request.engine() != EngineType.HIVE) {
-            throw new QueryExecutionException(request.caseId(), EngineType.HIVE,
-                    "HiveQueryExecutor 只处理 HIVE 请求，收到 " + request.engine(), null);
+        String engineName = request.engine() == null
+                ? ""
+                : request.engine().trim().toLowerCase(Locale.ROOT);
+        if (!"SQL".equalsIgnoreCase(request.language().trim())) {
+            throw new QueryExecutionException(request.caseId(), engineName,
+                    "HiveQueryExecutor 只支持 SQL 请求，收到 " + request.language(), null);
         }
-        EngineProfile profile = engines.findByName(ENGINE_NAME).orElseThrow(() ->
-                new QueryExecutionException(request.caseId(), EngineType.HIVE,
-                        "引擎 hive 尚未注册：检查 packs/*/engines/hive.yaml 是否已导入", null));
-        Settings settings = Settings.load(profile, json, defaults, request);
+        EngineProfile profile = engines.findByName(engineName)
+                .filter(EngineProfile::isEnabled)
+                .orElseThrow(() -> new QueryExecutionException(request.caseId(), engineName,
+                        "引擎 " + engineName + " 尚未注册：检查 packs/*/engines/" + engineName + ".yaml 是否已导入",
+                        null));
+        Settings settings = Settings.load(profile, json, defaults, request, placeholders);
 
         if ("fixture".equals(settings.demoMode())) {
             return fixtures.execute(request);
         }
         if (!"live".equals(settings.demoMode())) {
-            throw new QueryExecutionException(request.caseId(), EngineType.HIVE,
-                    "hive.yaml 的 demoMode 只能是 live 或 fixture，收到：" + settings.demoMode(), null);
+            throw new QueryExecutionException(request.caseId(), engineName,
+                    "引擎 " + engineName + ".yaml 的 demoMode 只能是 live 或 fixture，收到：" + settings.demoMode(), null);
         }
 
         String rendered;
@@ -131,12 +135,12 @@ public class HiveQueryExecutor implements QueryExecutor {
             rendered = HiveSql.render(request.body(), request.parameters());
             safeSql = HiveSql.readOnlySingleStatement(rendered);
         } catch (IllegalArgumentException ex) {
-            throw new QueryExecutionException(request.caseId(), EngineType.HIVE, ex.getMessage(), ex);
+            throw new QueryExecutionException(request.caseId(), engineName, ex.getMessage(), ex);
         }
-        return runOnHive(request, settings, safeSql);
+        return runOnHive(request, engineName, settings, safeSql);
     }
 
-    private QueryResult runOnHive(QueryRequest request, Settings settings, String sql) {
+    private QueryResult runOnHive(QueryRequest request, String engineName, Settings settings, String sql) {
         long startedAt = System.nanoTime();
         AtomicBoolean timedOut = new AtomicBoolean(false);
         ScheduledFuture<?> timeoutTask = null;
@@ -194,12 +198,12 @@ public class HiveQueryExecutor implements QueryExecutor {
             String message = timedOut.get()
                     ? "Hive 查询超时（" + settings.timeoutMs() + " ms）：" + ex.getMessage()
                     : "Hive 查询失败：" + ex.getMessage();
-            throw new QueryExecutionException(request.caseId(), EngineType.HIVE, message, ex);
+            throw new QueryExecutionException(request.caseId(), engineName, message, ex);
         } catch (RuntimeException ex) {
             if (ex instanceof QueryExecutionException queryError) {
                 throw queryError;
             }
-            throw new QueryExecutionException(request.caseId(), EngineType.HIVE,
+            throw new QueryExecutionException(request.caseId(), engineName,
                     "Hive 查询执行异常：" + ex.getClass().getSimpleName() + ": " + ex.getMessage(), ex);
         } finally {
             if (timeoutTask != null) {
@@ -261,36 +265,22 @@ public class HiveQueryExecutor implements QueryExecutor {
         return DriverManager.getConnection(settings.url(), properties);
     }
 
-    static String resolvePasswordRef(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return "";
-        }
-        Matcher matcher = ENV_PLACEHOLDER.matcher(raw);
-        StringBuilder resolved = new StringBuilder(raw.length());
-        while (matcher.find()) {
-            String value = System.getenv(matcher.group(1));
-            if (value == null) {
-                value = matcher.group(2) == null ? "" : matcher.group(2);
-            }
-            matcher.appendReplacement(resolved, Matcher.quoteReplacement(value));
-        }
-        matcher.appendTail(resolved);
-        return resolved.toString();
-    }
-
-    record Settings(String url, String username, String password, int timeoutMs, int maxRows, String demoMode) {
+    record Settings(String url, String username, String password, String dataset,
+                    int timeoutMs, int maxRows, String demoMode) {
 
         /** request 可为 null（结构自省只需连接参数）。 */
-        static Settings load(EngineProfile profile, ObjectMapper json, ExecutorProperties defaults, QueryRequest request) {
+        static Settings load(EngineProfile profile, ObjectMapper json, ExecutorProperties defaults,
+                             QueryRequest request, EnvPlaceholders placeholders) {
+            String engineName = profile.getName() == null ? "hive" : profile.getName();
             JsonNode config;
             try {
                 config = json.readTree(profile.getConfig());
             } catch (JsonProcessingException ex) {
-                throw new IllegalStateException("引擎 hive 的配置不是合法 JSON", ex);
+                throw new IllegalStateException("引擎 " + engineName + " 的配置不是合法 JSON", ex);
             }
-            String url = config.path("url").asText("");
+            String url = placeholders.resolve(config.path("url").asText("")).trim();
             if (url.isBlank()) {
-                throw new IllegalStateException("引擎 hive 的配置缺少 url");
+                throw new IllegalStateException("引擎 " + engineName + " 的配置缺少 url");
             }
             int configTimeout = config.path("timeoutMs").isNumber()
                     ? config.path("timeoutMs").asInt() : defaults.defaultTimeoutMs();
@@ -299,9 +289,10 @@ public class HiveQueryExecutor implements QueryExecutor {
             int timeoutMs = request != null && request.timeoutMs() > 0 ? request.timeoutMs() : configTimeout;
             int maxRows = request != null && request.maxRows() > 0 ? request.maxRows() : configMaxRows;
             String demoMode = config.path("demoMode").asText("live").trim().toLowerCase(Locale.ROOT);
-            String username = config.path("username").asText("");
-            String password = resolvePasswordRef(config.path("passwordRef").asText(""));
-            return new Settings(url, username, password,
+            String username = placeholders.resolve(config.path("username").asText("")).trim();
+            String password = placeholders.resolve(config.path("passwordRef").asText(""));
+            String dataset = config.path("dataset").asText("").trim();
+            return new Settings(url, username, password, dataset,
                     timeoutMs > 0 ? timeoutMs : 60_000,
                     maxRows > 0 ? maxRows : 10_000,
                     demoMode.isBlank() ? "live" : demoMode);

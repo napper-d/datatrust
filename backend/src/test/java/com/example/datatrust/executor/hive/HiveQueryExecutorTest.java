@@ -13,11 +13,10 @@ import static org.mockito.Mockito.when;
 
 import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
+import com.example.datatrust.config.EnvPlaceholders;
 import com.example.datatrust.config.ExecutorProperties;
 import com.example.datatrust.executor.fixture.FixtureQueryExecutor;
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.QueryExecutionException;
-import com.example.datatrust.executor.spi.QueryLanguage;
 import com.example.datatrust.executor.spi.QueryRequest;
 import com.example.datatrust.executor.spi.QueryResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -34,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.mock.env.MockEnvironment;
 
 /**
  * Hive 执行器：JDBC 结果映射、行数截断、证据来源、只读保护、超时、fixture 模式。
@@ -64,11 +64,12 @@ class HiveQueryExecutorTest {
     }
 
     private HiveQueryExecutor executor(HiveQueryExecutor.ConnectionOpener opener) {
-        return new HiveQueryExecutor(engines, json, defaults, fixtures, opener);
+        return new HiveQueryExecutor(engines, json, defaults, fixtures, opener,
+                new EnvPlaceholders(new MockEnvironment()));
     }
 
     private static QueryRequest request(String sql, int maxRows, int timeoutMs) {
-        return new QueryRequest("B01", EngineType.HIVE, QueryLanguage.SQL, sql,
+        return new QueryRequest("B01", "hive", "SQL", sql,
                 Map.of("year_from", 1900, "year_to", 2030), timeoutMs, maxRows);
     }
 
@@ -195,9 +196,10 @@ class HiveQueryExecutorTest {
 
     @Test
     void passwordRefResolvesEnvironmentDefaultsWithoutLeakingIntoTheCallSite() {
-        assertThat(HiveQueryExecutor.resolvePasswordRef("${HIVE_PASSWORD_NOT_SET_ANYWHERE:}")).isEmpty();
-        assertThat(HiveQueryExecutor.resolvePasswordRef("${HIVE_PASSWORD_NOT_SET_ANYWHERE:fallback}"))
+        var placeholders = new EnvPlaceholders(new MockEnvironment());
+        assertThat(placeholders.resolve("${HIVE_PASSWORD_NOT_SET_ANYWHERE:}")).isEmpty();
+        assertThat(placeholders.resolve("${HIVE_PASSWORD_NOT_SET_ANYWHERE:fallback}"))
                 .isEqualTo("fallback");
-        assertThat(HiveQueryExecutor.resolvePasswordRef("plain-secret")).isEqualTo("plain-secret");
+        assertThat(placeholders.resolve("plain-secret")).isEqualTo("plain-secret");
     }
 }

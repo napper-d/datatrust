@@ -1,6 +1,5 @@
 package com.example.datatrust.executor.fixture;
 
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.QueryExecutionException;
 
 /**
@@ -11,7 +10,7 @@ import com.example.datatrust.executor.spi.QueryExecutionException;
  */
 public class FixtureMissingException extends QueryExecutionException {
 
-    public FixtureMissingException(String caseId, EngineType engine, String message) {
+    public FixtureMissingException(String caseId, String engine, String message) {
         super(caseId, engine, message, null);
     }
 }

@@ -1,7 +1,6 @@
 package com.example.datatrust.executor.fixture;
 
 import com.example.datatrust.config.PackLocator;
-import com.example.datatrust.executor.spi.EngineType;
 import com.example.datatrust.executor.spi.EvidenceSource;
 import com.example.datatrust.executor.spi.QueryExecutionException;
 import com.example.datatrust.executor.spi.QueryExecutor;
@@ -44,13 +43,13 @@ public class FixtureQueryExecutor implements QueryExecutor {
     }
 
     @Override
-    public EngineType engineType() {
-        return EngineType.FIXTURE;
+    public String engineType() {
+        return "FIXTURE";
     }
 
     @Override
     public QueryResult execute(QueryRequest request) {
-        String engine = request.engine().name().toLowerCase(Locale.ROOT);
+        String engine = request.engine().trim().toLowerCase(Locale.ROOT);
         Path file = fixtureFile(request.caseId(), engine);
         if (!Files.isRegularFile(file)) {
             throw new FixtureMissingException(request.caseId(), request.engine(),
