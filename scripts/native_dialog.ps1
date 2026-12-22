@@ -10,10 +10,12 @@ param(
 # Directory mode uses the modern Explorer-style IFileOpenDialog (FOS_PICKFOLDERS);
 # File mode uses WinForms OpenFileDialog. The result is written to OutFile as UTF-8:
 # "SELECTED\n<path>" or "CANCELLED", so the backend never depends on console code pages.
+#
+# Windows PowerShell 5.1 is DPI-unaware: on scaled displays (125% / 150% / 200%) Windows
+# would bitmap-stretch the dialog and make it blurry. Declaring per-monitor-v2 DPI
+# awareness before any window is created keeps the dialog crisp.
 
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
 
 $folderPickerSource = @'
 using System;
@@ -21,6 +23,42 @@ using System.Runtime.InteropServices;
 
 namespace DataTrustNative
 {
+    public static class DpiAwareness
+    {
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [DllImport("shcore.dll")]
+        private static extern int SetProcessDpiAwareness(int value);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetProcessDPIAware();
+
+        public static string Enable()
+        {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4 (Windows 10 1703+)
+            try
+            {
+                if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return "per-monitor-v2";
+            }
+            catch (EntryPointNotFoundException) { }
+            catch (DllNotFoundException) { }
+            try
+            {
+                if (SetProcessDpiAwareness(2) == 0) return "per-monitor"; // PROCESS_PER_MONITOR_DPI_AWARE
+            }
+            catch (EntryPointNotFoundException) { }
+            catch (DllNotFoundException) { }
+            try
+            {
+                if (SetProcessDPIAware()) return "system";
+            }
+            catch (EntryPointNotFoundException) { }
+            catch (DllNotFoundException) { }
+            return "none";
+        }
+    }
+
     [ComImport]
     [Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
     internal class FileOpenDialog
@@ -147,6 +185,12 @@ namespace DataTrustNative
 }
 '@
 
+# Declare DPI awareness and compile the interop types before any window exists.
+Add-Type -TypeDefinition $folderPickerSource -Language CSharp
+[DataTrustNative.DpiAwareness]::Enable() | Out-Null
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
 $owner = New-Object System.Windows.Forms.Form
 $owner.TopMost = $true
 $owner.StartPosition = 'CenterScreen'
@@ -160,7 +204,6 @@ try {
     $owner.Show()
     $owner.Activate()
     if ($Mode -eq 'Directory') {
-        Add-Type -TypeDefinition $folderPickerSource -Language CSharp
         $selected = [DataTrustNative.FolderPicker]::Pick($Title, $InitialDir, $owner.Handle)
         if ($selected) {
             $result = "SELECTED`n" + $selected
