@@ -1,36 +1,50 @@
-# docker/hive — Hive/Spark 装载（M3）
+# docker/hive · Hive/Spark 抽样库装载
 
-> Owner：M3 ｜ 状态：**脚本已交付；本机 Docker Desktop 已可用，但 `apache/spark:3.5.1` 镜像从当前镜像源拉取返回 403，`datatrust-spark` 容器与装载脚本尚未实测**。
-> 现有 compose 的 `spark` 服务（`--profile hive`）由 M1 在本机验证过 HiveServer2 冒烟（见
-> [docs/engine-hive.md](../../docs/engine-hive.md)）。本目录的脚本是在该服务之上补的**抽样库装载**。
-> 2026-12-18 的 Hive live 验证走的是本机 PySpark HiveThriftServer2（B01 `LIVE`、120 行；SchemaIntrospector 10 表），不是 Docker `datatrust-spark`。
+> Owner：M3 · 2026-12-22 更新
+> 状态：**已在本机 Docker Desktop 实测通过**。`docker compose --profile hive up -d spark` 启动的 `datatrust-spark` 装载 sample 后，运行 #13 的 10 条 Hive 查询全部 `LIVE` / `PASS`。
 
 ## 为什么需要它
 
-DataTrust 验收的 golden 是 `20261202-sample`，对应 `movie_dw_sample` 数据；
+DataTrust 验收的 golden 来自 `20261202-sample`，对应 `movie_dw_sample` 抽样数据。
 `packs/movie-dw/engines/hive.yaml` 指向 `jdbc:hive2://localhost:10000/movie_dw`。
-`datatrust-spark` 容器刚启动时是空库，需要把 ETL R3 的 sample Parquet 放进去建表。
+`datatrust-spark` 容器刚启动时是空库，需要把 sample Parquet 放进去并注册 10 张外部表。
 
-**不要拿全量 `movie_dw` 跑验收**（计数类 golden 会全部 mismatch）；只用
-`warehouse/distributed/data/sample_dw/movie_dw.db`（10 张表，约 54 MB，未入本仓库）。
+**不要拿全量 `movie_dw` 跑验收**（计数类 golden 会全部 mismatch）；只用 sample 数据（10 张表，约 48 MB，未入本仓库）。
 
 ## 文件
 
 | 文件 | 内容 |
 |---|---|
 | `01_create_tables.sql` | Hive/Spark 兼容外部表 DDL，来自 ETL R3 `warehouse/distributed/ddl/01_create_tables.sql`；`__DATA_ROOT__` 为数据根占位 |
-| `load_sample.ps1` | 把本地 sample Parquet 复制进 `datatrust-spark`，替换 DDL 路径、生成显式 `ADD PARTITION`、`beeline` 执行并打印行数冒烟 |
+| `load_sample.ps1` | 把 sample Parquet 复制到 `datatrust-spark`，替换 DDL 路径、生成显式 `ADD PARTITION`，用容器内 `beeline` 执行并打印行数冒烟 |
 
-## 用法（Windows PowerShell 7）
+## 数据从哪来
+
+sample Parquet 是生成物，不在任何仓库里。ETL 仓库的 `sample.sqlite` 可以重新导出它（只读 `sample.sqlite`，不改 ETL 仓库）：
 
 ```powershell
-# 1. 起 Spark Thrift Server（约 1 分钟，M1 已验证）
-docker compose -f docker/docker-compose.yml --profile hive up -d spark
-docker ps --filter name=datatrust-spark
+$env:ETL_REPO = 'D:\path\to\amazon-movie-warehouse'
+$etlPy = Join-Path $env:ETL_REPO '.venv\Scripts\python.exe'   # 或任意装了 pyarrow 的 python
+& $etlPy -X utf8 -B (Join-Path $env:ETL_REPO 'warehouse\distributed\load\export_parquet.py') `
+  --source (Join-Path $env:ETL_REPO 'data\sample.sqlite') `
+  --output (Join-Path $env:ETL_REPO 'warehouse\distributed\data\sample_dw\movie_dw.db')
+```
 
-# 2. 装 sample（ParquetDir 指向 ETL 项目的 sample_dw，不要全量）
-pwsh docker/hive/load_sample.ps1 `
-  -ParquetDir 'C:\dev\amazon-movie-warehouse\warehouse\distributed\data\sample_dw\movie_dw.db'
+输出 10 张表：`genre_dim`、`product`、`review`、`entity`、`entity_product`、`product_genre`、`entity_genre`、`person`、`person_alias`、`entity_person`。
+`review` 有 171 个月分区、`product` 有 7 个 `v8_class` 分区，共 178 个 `ADD PARTITION`。
+`scripts/bootstrap_demo.ps1` 会在需要时自动完成这一步。
+
+## 用法（Windows PowerShell）
+
+```powershell
+# 1. 起 Spark Thrift Server（约 40–60 秒；--profile hive）
+docker compose -f docker/docker-compose.yml --profile hive up -d spark
+# 等健康检查通过
+docker inspect -f '{{.State.Health.Status}}' datatrust-spark
+
+# 2. 装载 sample（ParquetDir 指向 sample_dw，不要用全量）
+powershell -ExecutionPolicy Bypass -File docker/hive/load_sample.ps1 `
+  -ParquetDir "$env:ETL_REPO\warehouse\distributed\data\sample_dw\movie_dw.db"
 
 # 3. 冒烟（也可以直接 beeline）
 docker exec datatrust-spark /opt/spark/bin/beeline `
@@ -38,15 +52,11 @@ docker exec datatrust-spark /opt/spark/bin/beeline `
   -e "SELECT COUNT(*) AS n FROM movie_dw.entity;"
 ```
 
-预期行数（sample）：`entity = 5,000`、`review = 63,740`（与 `scripts/load_sample_pg.py` 的
-PG sample 口径一致；完整 10 表行数见 ETL `warehouse/distributed/quality/counts.json` 的 sample 版）。
+预期行数（sample）：`entity = 5,000`、`review = 63,740`（与 `scripts/load_sample_pg.py` 的 PG sample 口径一致；脚本第 4 步会打印）。
 
 ## 说明与限制
 
-- `datatrust-spark` 的 `/tmp/spark-warehouse` 目前**没有挂 volume**：`docker compose down`/重建
-  容器后需要重跑本脚本；已写入的 DDL 是幂等的（先 `DROP TABLE IF EXISTS` 再建），可以重复执行。
-- `load_sample.ps1` 假定容器内有 `/opt/spark/bin/beeline`（`apache/spark:3.5.1` 镜像自带）。
-- 本机 Docker 已可用，但镜像拉取受限，**未实际运行过本脚本**；有意声明的未验证项，不冒充已测。
-  在正常 Docker Desktop 机器上首次运行，若 `beeline` 的参数或 `docker cp .` 语义有差异，
-  按报错微调脚本即可（DDL 本身来自 ETL 已验证版本）。
-- 数据只导入 `movie_dw`（hive.yaml 的 database）；不修改 ETL 项目任何文件。
+- `/tmp/spark-warehouse` 挂在命名卷 `datatrust_sparkdata` 上：`docker compose down` 后重新 `up` 不用重装；`docker compose down -v` 会清空，需要重跑 `load_sample.ps1`。
+- `load_sample.ps1` 以默认库（不带 `/movie_dw`）连接 HiveServer2 执行 DDL（先建库再建表）；`docker cp` 后用 root `chown` 给 `spark(185)`，否则重跑时 `rm -rf` 会 Permission denied。
+- 数据只导入 `movie_dw`（`hive.yaml` 的 database）；不修改 ETL 项目任何文件。
+- 如果现场没有启动 Spark：把 `packs/movie-dw/engines/hive.yaml` 的 `demoMode` 改为 `fixture` 可回放 `fixtures/recorded/`（证据为 `RECORDED`，Gate 最多 `WARN`）。

@@ -72,6 +72,10 @@ services:
     ports:
       - "${SPARK_THRIFT_PORT:-10000}:10000"
       - "${SPARK_UI_PORT:-4040}:4040"
+    volumes:
+      # /tmp/spark-warehouse 里是 Spark 内置 catalog 的 metastore_db 与外部表 Parquet，
+      # 挂到命名卷后 docker compose 重建容器不会把已装载的抽样库清空。
+      - sparkdata:/tmp/spark-warehouse
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/10000'"]
       interval: 10s
@@ -110,3 +114,4 @@ volumes:
   pgdata:
   neo4jdata:
   activemqdata:
+  sparkdata:

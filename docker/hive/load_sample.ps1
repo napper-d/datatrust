@@ -17,7 +17,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$ParquetDir,
     [string]$Container = 'datatrust-spark',
-    [string]$JdbcUrl = 'jdbc:hive2://localhost:10000/movie_dw',
+    [string]$JdbcUrl = 'jdbc:hive2://localhost:10000',
     [string]$ContainerRoot = '/tmp/spark-warehouse/movie_dw.db'
 )
 
@@ -32,10 +32,14 @@ $tables = @('genre_dim', 'product', 'review', 'entity', 'entity_product', 'produ
 foreach ($t in $tables) { if (-not (Test-Path -LiteralPath (Join-Path $ParquetDir $t) -PathType Container)) { throw "ParquetDir 缺少表目录：$t" } }
 
 Write-Host "[1/4] 复制 Parquet 到容器 $Container`:$ContainerRoot ..."
-docker exec $Container sh -lc "rm -rf '$ContainerRoot' && mkdir -p /tmp/spark-warehouse"
+docker exec -u root $Container sh -lc "rm -rf '$ContainerRoot' && mkdir -p /tmp/spark-warehouse"
 if ($LASTEXITCODE -ne 0) { throw '准备容器目录失败' }
 docker cp (Join-Path $ParquetDir '.') "${Container}:$ContainerRoot"
 if ($LASTEXITCODE -ne 0) { throw 'docker cp Parquet 失败' }
+# docker cp 落到容器里的文件属主是 root；Spark Thrift Server 以 spark(185) 运行，
+# 不 chown 的话下一次重跑 rm -rf 会 Permission denied。
+docker exec -u root $Container chown -R spark:spark /tmp/spark-warehouse
+if ($LASTEXITCODE -ne 0) { throw '修正容器目录属主失败' }
 
 Write-Host '[2/4] 生成 Hive DDL（替换 __DATA_ROOT__，附带显式 ADD PARTITION）...'
 $ddlPath = Join-Path $PSScriptRoot '01_create_tables.sql'

@@ -49,7 +49,11 @@ public final class PostgresConnections {
         settings.setPoolName("datatrust-postgres-query");
         settings.setJdbcUrl(url);
         settings.setUsername(user);
-        settings.setPassword(environment.getRequiredProperty("POSTGRES_PASSWORD"));
+        String password = environment.getProperty("POSTGRES_PASSWORD");
+        if (password == null || password.isBlank()) {
+            password = environment.getRequiredProperty("datatrust.target.postgres-password");
+        }
+        settings.setPassword(password);
         settings.setReadOnly(true);
         settings.setAutoCommit(false);
         settings.setMinimumIdle(0);

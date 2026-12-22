@@ -1,8 +1,8 @@
 # Hive / Spark 引擎说明
 
-> Owner：M3 ｜ 更新：2026-12-18 ｜ 状态：**执行器 / 10 条 SQL / recorded fixtures 已交付**；
-> fixture 回放证据来自真实 Spark 3.5.10 执行（见 §5）；HiveServer2 live 路径已用本机 PySpark
-> `HiveThriftServer2` 对 **B01** 实测通过（`LIVE`, 120 行），Docker compose 的 `datatrust-spark` 未跑。
+> Owner：M3 ｜ 更新：2026-12-22 ｜ 状态：**执行器 / 10 条 SQL / recorded fixtures 已交付；Docker `datatrust-spark` + sample 装载已实测**
+> fixture 回放证据来自真实 Spark 3.5.10 执行（见 §5）；HiveServer2 live 路径已用本机 PySpark 验证 B01，
+> 2026-12-22 起 Docker compose 的 `datatrust-spark` 装载 sample 后，真实运行 #13 的 10 条 Hive 查询全部 `LIVE` / `PASS`。
 > 关联：[tasks/m3.md](tasks/m3.md)、[orchestration.md](orchestration.md)、[ADR-0004](decisions/ADR-0004-hive-fixture.md)
 
 ## 1. 连接与配置
@@ -84,12 +84,10 @@ Hive SQL 使用 `{name}` 占位符（与 ETL R3 Spark SQL 一致），由 `HiveQ
 | recorded fixtures 落盘（带 recordedAt/engineVersion/queryHash） | ✅ 10 个，`packs/movie-dw/fixtures/recorded/{B01..B11}-hive.json` |
 | `FixtureQueryExecutor` 回放 → `RECORDED`，hash/元数据校验 | ✅ 单测 + fixture 资产测试 |
 | Java `HiveQueryExecutor` 的 SQL 渲染/截断/只读/超时/fixture 分派 | ✅ 单测（JDBC 用 Mockito 替身） |
-| **`jdbc:hive2://localhost:10000` live 端到端**（Java → HiveServer2 → movie_dw） | ✅ 本机 PySpark 3.5.10 `HiveThriftServer2` 实测：B01 `evidence=LIVE`、120 行；`HiveSchemaIntrospector` 列出 10 表。**Docker `datatrust-spark` 未跑** |
-| `docker/hive/load_sample.ps1` + DDL 装 sample 到 `datatrust-spark` | ❌ 未实测（脚本已交付，见该目录 README） |
+| **`jdbc:hive2://localhost:10000` live 端到端**（Java → HiveServer2 → movie_dw） | ✅ 本机 PySpark 3.5.10 `HiveThriftServer2` 验证 B01；2026-12-22 Docker `datatrust-spark`（Spark 3.5.1）+ sample 装载后，真实运行 #13 的 10 条 Hive 查询全部 `LIVE` / `PASS` |
+| `docker/hive/load_sample.ps1` + DDL 装 sample 到 `datatrust-spark` | ✅ 2026-12-22 实测通过（10 张表 / 178 分区；`entity=5000`、`review=63740`） |
 
-> 结论口径：**「10 条 SQL 在真实 Spark 上 golden match、录制了真实 fixture」已验证；
-> 「Java HiveQueryExecutor → HiveServer2 live」已对 B01 验证；「Docker compose datatrust-spark +
-> load_sample.ps1」未验证。** 其余 9 条 SQL 的 live 未逐条跑（RECORDED 已逐条验证）。
+> 结论口径：**10 条 SQL 在真实 Spark 上 golden match、录制了真实 fixture、Docker `datatrust-spark` 上 10 条 live 全部通过**均已验证。
 
 ## 5. 真实录制过程（可复核）
 
@@ -132,7 +130,7 @@ DDL + 本地 Hive catalog 完成上述 10 条录制。
 ## 7. 演示策略与证据来源
 
 1. **默认 live**：`--profile hive` 起单机 Spark，后端连 `jdbc:hive2://localhost:10000/movie_dw`；
-   需要先按 `docker/hive/README.md` 装载 sample（已验证过的脚本是 `load_sample.ps1` 的 DDL/分区口径）。
+   用 `powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>` 一键起容器并装载 sample（或按 `docker/hive/README.md` 分步执行）。
 2. **离线回放**：把 `packs/movie-dw/engines/hive.yaml` 的 `demoMode` 改为 `fixture`
    （或运行时覆盖配置），`HiveQueryExecutor` 委托 `FixtureQueryExecutor` 回放 10 个 recorded JSON。
 3. 不承诺现场性能对比；`elapsedMs` 在 fixture 中只是录制时耗时。
@@ -162,12 +160,13 @@ recorded fixture 回放（RECORDED / 缺失 → FixtureMissingException / dev �
 
 - [x] `HiveQueryExecutor` live 连本机 PySpark `HiveThriftServer2`（localhost:10000），B01 返回 `LIVE`/120 行；
   `HiveSchemaIntrospector` 通过真实 JDBC metadata 列出 10 张表（2026-12-18）。
-- [ ] 起 Docker `datatrust-spark` 容器，跑 `docker/hive/load_sample.ps1`（当前网络镜像源拉 `apache/spark:3.5.1` 返回 403，
-  未在真实 Docker 上执行；DDL 本身沿用 ETL 已验证版本）。
+- [x] 起 Docker `datatrust-spark` 容器，跑 `docker/hive/load_sample.ps1`（2026-12-22 本机镜像已有
+  `apache/spark:3.5.1`；compose 的 `spark` 服务挂命名卷 `datatrust_sparkdata:/tmp/spark-warehouse`）。
 - [x] ~~Hive JDBC standalone 4.0.1~~：4.0.1 的 StAX service 条目指向不存在的 provider，已换
   **3.1.3 standalone**（service 条目与类名一致）；切换后 Spring 上下文正常、全量测试通过（合并 `main` 后为 207 tests）。
-  **3.1.3 与 Spark 3.5.1 Thrift Server 的 live 兼容性仍未实测**。
-- [ ] `docker/hive/load_sample.ps1` 的 `docker cp .` 与 beeline 参数在真 Docker 上复核（同因未跑）。
+  2026-12-22 已与 Docker `datatrust-spark`（Spark 3.5.1 Thrift Server）实测 10 条 live 通过。
+- [x] `docker/hive/load_sample.ps1` 的 `docker cp .` 与 beeline 参数在真 Docker 上复核（2026-12-22）：
+  已修两处问题——beeline 连接不带 `/movie_dw`（先建库再建表）、`docker cp` 后 root `chown spark:spark`（否则重跑时 `rm -rf` Permission denied）。
 
 ## 相关
 

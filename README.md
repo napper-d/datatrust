@@ -12,23 +12,38 @@ DataTrust 把 ETL 项目里的 `bench` 从“脚本 + 文件”升级为“服�
 
 ## 快速开始
 
-### 1. 启动基础设施
+### 1. 启动基础设施并装载抽样数据
+
+验收需要三套**同源抽样数据**（`20261202-sample`），它们不在 Git 里。一条命令（需要 Docker Desktop、Python 3 和 ETL 仓库检出）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 `
+  -EtlRepo 'D:\path\to\amazon-movie-warehouse'
+```
+
+`bootstrap_demo.ps1` 会启动 `postgres` / `neo4j` / `activemq`，装载 `movie_dw_sample`、Neo4j 抽样图和单机 Spark 的 `movie_dw` 抽样表（`--profile hive`）。只起基础设施时：
 
 ```bash
 docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq
+docker compose -f docker/docker-compose.yml --profile hive up -d spark
 ```
 
 | 服务 | 地址 | 凭据 |
 |---|---|---|
-| PostgreSQL（元数据 + `movie_dw`） | `localhost:5432` | `datatrust` / `datatrust` |
-| Neo4j | `http://localhost:7474` | `neo4j` / `datatrust123` |
+| PostgreSQL（元数据 `datatrust` + 验收库 `movie_dw_sample`） | `localhost:5432` | `datatrust` / `datatrust` |
+| Neo4j（抽样图） | `http://localhost:7474` | `neo4j` / `datatrust123` |
 | ActiveMQ 控制台 | `http://localhost:8161` | `admin` / `admin` |
+| Spark Thrift Server（Hive 方言） | `jdbc:hive2://localhost:10000/movie_dw` | 无认证 |
+
+数据装载细节见 [`docker/README.md`](docker/README.md)、[`docker/hive/README.md`](docker/hive/README.md)、[`docker/neo4j/README.md`](docker/neo4j/README.md)。
 
 ### 2. 启动后端
 
 ```bash
 mvn -f backend/pom.xml spring-boot:run
 ```
+
+默认值已经和 Compose 对齐（元数据库 `datatrust/datatrust`、目标 PostgreSQL 密码 `datatrust`、Neo4j `neo4j/datatrust123`）；其他环境用 `DATATRUST_*` 与 `POSTGRES_PASSWORD` / `NEO4J_PASSWORD` 环境变量覆盖。
 
 - API：<http://localhost:8080/api>
 - Swagger UI：<http://localhost:8080/swagger-ui.html>
@@ -123,7 +138,7 @@ datatrust/
 
 ## 当前状态
 
-> 更新：2026-12-21（M2、M3、M4 均已合入 `main`；A1 断言执行器、A3 覆盖页接入真实接口、启动修复已完成）
+> 更新：2026-12-22（Docker/抽样数据一键 bootstrap 修复；三引擎全 LIVE 运行 #13：33/33 PASS、24/24 断言 PASS、Gate PASS）
 
 - [x] 目录骨架、Maven、Spring Boot、Flyway（V1–V5，14 张表）
 - [x] `QueryExecutor` SPI + 三个深度块端口（`ComparisonEngine` / `RunOrchestrator` / `LineageService`）
@@ -139,6 +154,7 @@ datatrust/
 - [x] **JMS 异步编排**（`JmsRunOrchestrator`：幂等、部分失败、重试/DLQ、取消、进度）+ Hive 执行器（live/fixture 双轨）+ 10 条 Hive 查询 + 10 个 recorded fixture + observation 导入/查询（M3，PR #3 已合入）
 - [x] 24 条断言的通用执行器（`assertion/`：`RulePackLoader` → `AssertionExecutor` → `AssertionService`，运行收尾按「断言 → 同步问题台账 → 判 Gate」执行，`scope: sample`）
 - [x] 覆盖与影响页接入真实 `/api/lineage/*`（覆盖矩阵、节点影响链、Mermaid 导出）
+- [x] 可复现的 Docker 抽样数据环境：`scripts/bootstrap_demo.ps1`（PG `movie_dw_sample` + Neo4j 抽样图 + Spark sample 表，全部由 compose 管理；`sparkdata` 命名卷持久化）
 - [ ] 报告渲染（JSON + Markdown）与 `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）
 
 范围与“明确不做”清单见 `../DataTrust-项目设计.md`。

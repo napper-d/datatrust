@@ -1,6 +1,6 @@
 # 运行手册
 
-> Owner：M3 ｜ 更新：2026-12-11
+> Owner：M3 ｜ 更新：2026-12-22
 
 ## 1. 前置条件
 
@@ -10,19 +10,22 @@
 | Maven | 3.9+ | `mvn -v` |
 | Node | 20+ | `node -v` |
 | Docker | 24+ | `docker --version` |
+| Python | 3.x | `python --version`（`load_sample_pg.py` 只用标准库） |
 
 ## 2. 首次启动
 
-```bash
-# 1) 基础设施
-docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq
+```powershell
+# 1) 一条命令起 compose 基础设施并装载三套同源抽样数据
+#    （需要 ETL 仓库检出：data/sample.sqlite 与 warehouse/graph/output/sample/）
+powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 `
+  -EtlRepo 'D:\path\to\amazon-movie-warehouse'
 
 # 2) 等待健康
 docker compose -f docker/docker-compose.yml ps
 
-# 3) 后端（连容器 ActiveMQ；默认内嵌 broker 可省略这两行）
-export DATATRUST_BROKER_URL=tcp://localhost:61616
-export DATATRUST_BROKER_IN_MEMORY=false
+# 3) 后端（默认值已与 compose 对齐；需要容器 ActiveMQ 时再设下面两行）
+# export DATATRUST_BROKER_URL=tcp://localhost:61616
+# export DATATRUST_BROKER_IN_MEMORY=false
 mvn -f backend/pom.xml spring-boot:run
 
 # 4) 前端（另开终端）
@@ -31,25 +34,38 @@ npm install
 npm run dev
 ```
 
+`bootstrap_demo.ps1` 依次完成：起 `postgres`/`neo4j`/`activemq` → 用 `scripts/load_sample_pg.py` 建
+`movie_dw_sample` → 用 `docker/neo4j/load_sample.ps1` 把抽样图导入 compose 管理的 `datatrust-neo4j`
+→ `--profile hive` 起 `datatrust-spark`、按需从 `sample.sqlite` 导出 sample Parquet（放在本仓库
+`tmp/sample_dw/`，已 gitignore）→ 用 `docker/hive/load_sample.ps1` 注册 10 张表与 178 个分区。
+所有容器与数据卷（含 `datatrust_sparkdata`）都由 compose 管理，**不要再手工 `docker run` 独立容器**。
+
 首次启动时 Flyway 会自动执行 `V1`–`V5` 五个迁移（基线 / 验收模型 / 4 态问题 / 证据来源 / 结果实际行）。
 
 ### 2.1 目标库数据
 
-`movie_dw` 的数据**不在本仓库**。仓库只保留契约、golden 与回放数据。
+`movie_dw` 的数据**不在本仓库**。仓库只保留契约、golden 与回放数据。验收要求三套引擎数据**同源**（`20261202-sample`）：
 
-#### 两个库，别搞混
-
-| 库 | 内容 | 用途 | 怎么来 |
+| 引擎 | 验收数据 | 容器 / 卷 | 装载脚本 |
 |---|---|---|---|
-| `movie_dw` | 全量（product 253,059 / review 1,916,021） | **只能展示** | 从交付包装载，手工 |
-| `movie_dw_sample` | 抽样（product 10,228 / review 63,740） | **验收运行必须连它** | `scripts/load_sample_pg.py` |
+| PostgreSQL | `movie_dw_sample`（product 10,228 / review 63,740） | `datatrust-postgres` | `scripts/load_sample_pg.py` |
+| Neo4j | 抽样图（94,790 节点 / 141,163 关系） | `datatrust-neo4j` / `datatrust_neo4jdata` | `docker/neo4j/load_sample.ps1` |
+| Spark / Hive | `movie_dw`（10 张表 / 178 分区；entity 5,000 / review 63,740） | `datatrust-spark` / `datatrust_sparkdata` | `docker/hive/load_sample.ps1` |
 
-19 份 golden 全部是 `20261202-sample`，从 `sample.sqlite` 生成。**golden 和被测数据必须同源**，
-否则 B01 这类计数查询会全部误报不一致。
+> 全量 `movie_dw`（product 253,059 / review 1,916,021）只用于展示，不能跑验收（计数类 golden 会全部误报）。
+> 19 份 golden 全部是 `20261202-sample`，从 `sample.sqlite` 生成；**golden 和被测数据必须同源**。
 
-`packs/movie-dw/engines/postgres.yaml` 指向的是 `movie_dw_sample`，不是全量库。
+#### 一键装载（推荐）
 
-#### 建 `movie_dw_sample`（一条命令）
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo 'D:\path\to\amazon-movie-warehouse'
+```
+
+也可以分步执行，或加 `-SkipPostgres` / `-SkipNeo4j` / `-SkipSpark` 只装某一个引擎；细节见
+[`docker/README.md`](../docker/README.md)、[`docker/hive/README.md`](../docker/hive/README.md)、
+[`docker/neo4j/README.md`](../docker/neo4j/README.md)。
+
+#### 单独建 PostgreSQL `movie_dw_sample`
 
 ```bash
 python scripts/load_sample_pg.py --sqlite "../数据存储与管理/final/data/sample.sqlite"
@@ -62,8 +78,8 @@ python scripts/load_sample_pg.py --sqlite "../数据存储与管理/final/data/s
 - 重复执行会重建整库，不会产生重复数据。
 - 已用 golden 反验：B01（基础表）、B02/B08/B11（三张派生表）逐行一致。
 
-> `docker/initdb/01-databases.sql` 只建 `movie_dw`。`movie_dw_sample` 由上面的脚本创建，
-> 所以新环境第一次跑之前必须先执行它。
+> `docker/initdb/01-databases.sql` 只建全量 `movie_dw`。`movie_dw_sample`、Neo4j 抽样图、Spark sample 表
+> 都不在镜像里，也不进 Git；由上面的脚本装载。
 
 #### 数据源
 
@@ -71,6 +87,8 @@ python scripts/load_sample_pg.py --sqlite "../数据存储与管理/final/data/s
 |---|---|---|---|
 | 交付包 `电影数据集.sqlite` | 2.29 GiB | 组员云盘（见 ETL 项目 `data/DOWNLOAD.md`） | 全量基线 |
 | 抽样库 `sample.sqlite` | 104 MiB | 不在任何仓库里（`*.sqlite` 被忽略）；在 ETL 项目本地 `data/sample.sqlite`，或向 R1 要 | golden 与验收 |
+| 抽样图 CSV | — | ETL `warehouse/graph/output/sample/`（不入库） | Neo4j 装载 |
+| 抽样 Parquet | — | 由 ETL `export_parquet.py` 从 `sample.sqlite` 导出到本仓库 `tmp/sample_dw/`（不入库） | Spark/Hive 装载 |
 
 > **注意**：交付包是**全量**，不是抽样。用交付包建出来的库是 `movie_dw`（253,059 商品），
 > 不能拿去跑验收。验收只需要上面那份 104 MiB 的 `sample.sqlite`，不需要下载 2.29 GiB。
@@ -134,14 +152,14 @@ curl -s -X POST "http://localhost:8080/api/suites/import" | jq .
 # 2) 套件列表：期望 1 条
 curl -s "http://localhost:8080/api/suites" | jq .
 
-# 3) 触发运行：期望 202，返回体里 status=FAILED
+# 3) 触发运行：返回 202 + Location: /api/runs/{id}，由 JMS 编排器异步执行
 curl -s -i -X POST "http://localhost:8080/api/runs" \
   -H "Content-Type: application/json" -d '{}'
 
-# 4) 查运行：期望 progress.state=FAILED，counts 全 0
+# 4) 查运行：轮询直到 progress.state 变为 SUCCESS（或 FAILED/CANCELLED）
 curl -s "http://localhost:8080/api/runs/1" | jq .
 
-# 5) Gate 评估：期望 decision=BLOCK，reasons 含 CASE_NOT_EXECUTED
+# 5) Gate 评估：按真实结果与问题台账判定 PASS / WARN / BLOCK
 curl -s -X POST "http://localhost:8080/api/gates/evaluate" \
   -H "Content-Type: application/json" -d '{"runId":1}' | jq .
 
@@ -149,7 +167,9 @@ curl -s -X POST "http://localhost:8080/api/gates/evaluate" \
 curl -s "http://localhost:8080/api/runs/999999" | jq .
 ```
 
-> **`status=FAILED` 与 `decision=BLOCK` 都是预期行为**，不是 bug：M3 的 `RunOrchestrator` 还没交付，兜底编排器不会执行任何查询，并把原因写进 `test_run.summary`。没有结果就没有证据，Gate 必须阻断。M3 一接入真实实现，这个兜底会自动失效（`OrchestratorAutoConfiguration`）。
+> 三套引擎与抽样数据都就绪时，运行完成后 `GET /api/runs/{id}/results` 应为 33 条全部 `PASS`、证据 `LIVE`，
+> `GET /api/runs/{id}/assertions` 为 24 条全部 `PASS`，Gate 为 `PASS`（2026-12-22 运行 #13 实测）。
+> 若某个引擎未启动或数据未装载，对应实现会记为 `ERROR`/`FAIL`，Gate 阻断；不会伪造通过。
 >
 > Gate 评估会顺带同步问题台账：失败结果自动建单，通过后自动关闭，回归后自动重开。想验证这条链路，可以按 `docs/contracts.md` §9.5 的规则手工插入一条 `test_result` 再评估。
 >
@@ -189,6 +209,8 @@ npm run dev
 | `DATATRUST_EXECUTOR_TIMEOUT_MS` | `60000` | 查询超时 |
 | `DATATRUST_EXECUTOR_MAX_ROWS` | `10000` | 行数上限 |
 | `DATATRUST_PACKS_ROOT` | `../packs` | pack 根目录 |
+| `POSTGRES_PASSWORD` | `datatrust`（回退到 `datatrust.target.postgres-password`） | 目标库 PostgreSQL 密码；未设置时用 `application.yml` 的本地默认值，与 compose 一致 |
+| `NEO4J_PASSWORD` | `datatrust123` | 仅 compose 的 `NEO4J_AUTH` 使用；后端连 Neo4j 用上面的 `DATATRUST_NEO4J_*`，两端应保持一致 |
 | `SERVER_PORT` | `8080` | 后端端口 |
 
 ## 5. 常用命令
@@ -222,12 +244,14 @@ cd frontend && npm run build
 |---|---|---|
 | `Connection refused: 5432` | PG 未启动/端口冲突 | `docker compose ps`；改 `.env` 端口 |
 | Flyway 校验失败 | 改了已执行迁移 | 本地 `down -v` 重建；不要改历史迁移 |
-| `movie_dw` 不存在 | initdb 只在首次执行 | 手动 `CREATE DATABASE movie_dw;` |
+| `movie_dw` / `movie_dw_sample` 不存在 | initdb 只在首次执行，抽样库需脚本装载 | `powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>` |
+| 运行结果里某引擎 `ERROR`/`FAIL` | 对应容器未起或数据未装载 | `docker compose ps`；按 `docker/README.md` 重跑对应装载步骤 |
 | ActiveMQ 连不上 | broker-url 错/容器未起 | 检查 `DATATRUST_BROKER_URL` |
-| Neo4j 认证失败 | 密码不一致 | 看 `NEO4J_AUTH` 与 `NEO4J_PASSWORD` |
+| Neo4j 认证失败 | 密码不一致 | 看 `NEO4J_AUTH` / `NEO4J_PASSWORD` 与 `DATATRUST_NEO4J_PASSWORD` |
 | Swagger 404 | 路径大小写 | 用 `/swagger-ui.html` |
 | 测试卡住 | Testcontainers 拉镜像慢 | 先 `docker pull`；或跳过集成测试 |
 | 端口 8080 占用 | 其他进程 | `SERVER_PORT=8081` |
+| Hive 重跑 `load_sample.ps1` 报 `Permission denied` | 容器内 Parquet 属主是 root | 脚本已修复：`docker cp` 后 `chown spark:spark`；确保使用最新脚本 |
 
 ## 7. 演示前清单
 

@@ -1,6 +1,6 @@
 # 共享说明 · 仓库现状与接入点
 
-> Owner：M1 ｜ 最后更新：2026-12-21 ｜ 对应 `main` @ `7555bd3`（A1 断言执行器 + A3 覆盖页接入之后）
+> Owner：M1 ｜ 最后更新：2026-12-22 ｜ 对应 `main` @ 环境可复现性修复之后（三引擎全 LIVE 运行 #13 已通过）
 > 这篇只回答一件事：**现在仓库里什么已经能用、怎么接、什么还是空的**。
 > 任务分配看 [tasks/](tasks/)，接口定义看 [contracts.md](contracts.md)，跑起来看 [runbook.md](runbook.md)。
 
@@ -10,6 +10,7 @@
 契约包（`packs/<id>/`）有就绪检查接口和界面：左侧数据集按钮会告诉你文件该放哪、现在差什么。
 M2（比较引擎 + PostgreSQL + 24 条规则）、M3（JMS 编排 + Hive 执行器 + fixture 回放 + observation）、M4（Neo4j + 血缘）均已合入 `main`（PR #2 / PR #3 / `bb83af6`）。
 24 条断言的通用执行器已接入运行收尾（A1，`f50a708`：`scope: sample`，`movie_dw_sample` 上 24 条全部 PASS）；覆盖页已接真实 `/api/lineage/*`（A3，`7555bd3`）。
+**2026-12-22 环境修复**：所有容器（`postgres` / `neo4j` / `activemq` / `spark`）统一由 compose 管理，抽样数据用 `scripts/bootstrap_demo.ps1` 一键装载；本机真实运行 #13 首次三引擎全 `LIVE` 全绿：33/33 实现 `PASS`（PG 11 / Neo4j 12 / Hive 10）、24/24 断言 `PASS`、Gate `PASS`（score 100）。
 仍为空的是：报告渲染（`report/` 只有实体与 README）；`GateService` 仍用默认策略、未读 `gate.yaml`（均已拍板延后）。
 Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `fixture` 可离线回放 recorded fixture，但按 Gate 策略 RECORDED 证据最多 `WARN`。
 
@@ -140,10 +141,16 @@ M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据�
 - Flyway V1–V5 已应用，14 张表（V5 只给 `test_result` 加了 `actual` 列）。
 - `engine_profile` 在启动时从 `packs/*/engines/*.yaml` 幂等 upsert（`postgres` / `hive` / `neo4j`），
   不需要再手工插行；密码只存 `${ENV}` 占位符，明文不入库。`GET /api/engines` 可核对。
-- 目标库：验收运行必须连**抽样库** `movie_dw_sample`（与 golden 的 `20261202-sample` 对齐）。
-  本机 `movie_dw` 是全量数据，只能用于展示，不能用来跑验收，否则 33 个实现会因数据范围不同全部误报。
-  `movie_dw_sample` 用 `python scripts/load_sample_pg.py --sqlite <sample.sqlite>` 一条命令建好；
-  `packs/movie-dw/engines/postgres.yaml` 已指向它。
+- 目标库：验收运行必须连**抽样数据**（与 golden 的 `20261202-sample` 对齐）。
+  - PostgreSQL：`movie_dw_sample`（product 10,228 / review 63,740），`packs/movie-dw/engines/postgres.yaml` 已指向它；
+    目标库密码优先取环境变量 `POSTGRES_PASSWORD`，未设置时回退到 `application.yml` 的默认值 `datatrust`。
+  - Neo4j：compose 管理的 `datatrust-neo4j`（卷 `datatrust_neo4jdata`）内是抽样图（94,790 节点 / 141,163 关系），
+    由 `docker/neo4j/load_sample.ps1` 导入；后端连接用 `DATATRUST_NEO4J_*`（默认与 compose 一致）。
+  - Spark/Hive：compose 的 `datatrust-spark`（卷 `datatrust_sparkdata`）内是 sample 表（10 张表 / 178 分区），
+    由 `docker/hive/load_sample.ps1` 装载。
+  - 一条命令重建三套数据：`powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>`；
+    细节见 [`docker/README.md`](../docker/README.md) 与 [`runbook.md`](runbook.md) §2。
+  - 本机 `movie_dw` 是全量数据，只能用于展示，不能用来跑验收，否则 33 个实现会因数据范围不同全部误报。
 - `test_suite=1`、`query_case=17`、`engine_profile=3` 是导入后的正常基线。
   运行 / 结果 / 问题 / Gate 表在空库上应为空；本地若跑过演示种子，按下面的顺序清理。
 - 表之间没有级联删除。手工清理顺序：
@@ -153,21 +160,15 @@ M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据�
 
 | 命令 | 结果 |
 |---|---|
-| `mvn -B -f backend/pom.xml test` | 220 tests, 0 failures, 0 errors, 0 skipped（`main@7555bd3`，Docker + Testcontainers + 内嵌 ActiveMQ，2026-12-21；不设 `POSTGRES_PASSWORD`/`DATATRUST_DB_PASSWORD`，避免 `SuiteAndRunApiTest` 真实运行拖慢） |
+| `mvn -B -f backend/pom.xml test` | 220 tests, 0 failures, 0 errors, 0 skipped（2026-12-22 环境修复后回归；不设 `POSTGRES_PASSWORD`/`DATATRUST_DB_PASSWORD`，避免 `SuiteAndRunApiTest` 真实运行拖慢） |
 | `cd frontend && npm run build` | 44 modules，built |
 | `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12）/ 19 golden / 10 recorded fixtures / 0 dev |
+| `powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>` | exit 0；PG `movie_dw_sample`、Neo4j 抽样图、Spark sample 表全部装载成功；ETL 仓库工作区保持 clean |
+| 真实运行 #13（三引擎全 `LIVE`） | `RUN SUCCESS 17/17`；33/33 `PASS`（PG 11 / Neo4j 12 / Hive 10）；24/24 断言 `PASS`；Gate `PASS`，BLOCKER 0 / WARNING 0，score 100 |
 
-浏览器冒烟（临时种子数据，验证后已从库里删除）：运行列表与抽屉、差异页、证据页、
-发现页、覆盖页都能渲染真实数据；`PATCH /api/issues/{id}` 把 `OPEN` 推到 `FIXING`
-并写 `issue_event`；`POST /api/gates/evaluate` 返回 `BLOCK`，自动建单，理由包含
-「B02 on postgres 结果与 golden 不一致」「还有 30 项实现没有执行结果」。
-
-**未验证**：真实三引擎端到端全绿运行（PG 抽样库已反验 golden；Neo4j 现场容器仍是全量图、与抽样 golden 不匹配；
-Hive live 仅用本机 PySpark HiveServer2 验了 B01 + 元数据，Docker `datatrust-spark` + `load_sample.ps1` 未实测）、
-报告 / 证据包导出（未实现）。
-已用真实运行验证：本机元数据库跑了一次运行（17 用例 / 33 实现），收尾写入 24 条断言全部 PASS（`movie_dw_sample`），
-PG 11 条查询 11 PASS，Neo4j 全量图对抽样 golden 记 FAIL，Hive 未启动记 ERROR，Gate 为 `BLOCK`；
-`AssertionSampleIT` 单独跑通 24 条规则；覆盖页的矩阵、节点详情、表影响链与 Mermaid 导出在浏览器中实测通过。
+**已验证**：真实三引擎端到端全绿运行（上述运行 #13）；`AssertionSampleIT` 单独跑通 24 条规则；
+覆盖页的矩阵、节点详情、表影响链与 Mermaid 导出在浏览器中实测通过。
+**未验证 / 未实现**：报告导出（A2 未实现）；`GateService` 读取 `gate.yaml`（A5 未实现）；其他环境（非本机）按 `runbook.md` 从零复现由用户全流程测试确认。
 比较层、JMS 编排、fixture 回放、血缘分析已有测试覆盖（见 `docs/testing.md` 与 `docs/ai4se/`）。
 
 `GET /api/runs/{id}/diff` 的组装有端到端测试（`SuiteAndRunApiTest.diffViewPutsGoldenAndEngineRowsSideBySide`）：

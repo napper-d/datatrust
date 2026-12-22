@@ -93,3 +93,7 @@ datatrust:
     max-rows: ${DATATRUST_EXECUTOR_MAX_ROWS:10000}
   packs:
     root: ${DATATRUST_PACKS_ROOT:../packs}
+  # 目标库 PostgreSQL 密码：优先取同名环境变量 POSTGRES_PASSWORD，
+  # 未设置时回退到这里的本地默认值（与 docker/docker-compose.yml 一致）。
+  target:
+    postgres-password: ${POSTGRES_PASSWORD:datatrust}

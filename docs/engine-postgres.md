@@ -8,7 +8,7 @@
 - 元数据库：`datatrust`（可写，Flyway 管理）
 - 驱动：`org.postgresql:postgresql`
 - 连接串示例：`jdbc:postgresql://localhost:5432/movie_dw_sample`
-- 数据库密码由后端进程环境变量 `POSTGRES_PASSWORD` 提供。引擎连接池首次执行时创建，修改配置后重启后端。
+- 数据库密码优先取后端进程环境变量 `POSTGRES_PASSWORD`；未设置时回退到 `application.yml` 的 `datatrust.target.postgres-password`（默认 `datatrust`，与 compose 一致）。引擎连接池首次执行时创建，修改配置后重启后端。
 - 团队独立建库见 `runbook.md` §2.1。装载脚本会重建目标库，请勿对已有 Amazon Movies 库执行。
 
 ### 只读验收默认抽样库
