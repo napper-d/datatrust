@@ -1,0 +1,2893 @@
+commit dc840f203be4d93ee185bba90f16a942cb4c3a1c
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Tue Dec 22 18:02:48 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Tue Dec 22 18:02:48 2026 +0800
+
+    feat(p0): 引擎配置化与通用 JDBC 执行器
+    
+    - 去掉 EngineType / QueryLanguage 枚举与引擎名、类型、语言白名单；engine.yaml 的
+      type / language 改为自由字符串，执行器按 engine_profile 的 type 匹配
+    - 新增 JdbcConnections / JdbcQueryExecutor / JdbcSchemaIntrospector 替换 Postgres
+      专用实现：连接参数（url / username / passwordRef）全部来自 engine_profile，
+      每个 JDBC 引擎独立只读连接池；PostgreSQL 仍强制只读事务与语句超时
+    - 新增 Neo4jConnections 按 profile 懒建 Driver，删除 spring.neo4j.* 全局配置与
+      Neo4jAutoConfiguration；Hive 去掉固定 ENGINE_NAME 与 DATABASE
+    - 新增 EnvPlaceholders 统一 ${ENV:default} 凭据解析；QueryParameters 通用扫描
+      SQL 的 :param 与 Cypher 的 $param，缺失的可选参数统一补 null
+    - rules.yaml 支持可选 engine（默认 postgres），AssertionExecutor 按引擎分组执行；
+      IssueService 的引擎校验改为查询 engine_profile
+    - PackLocator / EngineRegistry 忽略 _ 前缀模板目录
+    - 同步更新受影响测试，新增自定义 type 引擎注册用例；mvn test 221 通过
+---
+ .../example/datatrust/DataTrustApplication.java    |   5 +-
+ .../datatrust/assertion/AssertionExecutor.java     |  37 +++--
+ .../java/com/example/datatrust/assertion/Rule.java |  14 +-
+ .../datatrust/assertion/RulePackLoader.java        |   4 +
+ .../example/datatrust/catalog/EngineRegistry.java  |  11 +-
+ .../example/datatrust/config/EnvPlaceholders.java  |  66 ++++++++
+ .../com/example/datatrust/config/PackLocator.java  |   1 +
+ .../executor/fixture/FixtureMissingException.java  |   3 +-
+ .../executor/fixture/FixtureQueryExecutor.java     |   7 +-
+ .../datatrust/executor/hive/HiveQueryExecutor.java |  91 +++++-----
+ .../executor/hive/HiveSchemaIntrospector.java      |  51 ++++--
+ .../datatrust/executor/jdbc/JdbcConnections.java   | 145 ++++++++++++++++
+ .../JdbcQueryExecutor.java}                        |  40 +++--
+ .../JdbcSchemaIntrospector.java}                   |  27 +--
+ .../datatrust/executor/neo4j/Neo4jConnections.java |  74 +++++++++
+ .../executor/neo4j/Neo4jQueryExecutor.java         |  84 +++++-----
+ .../executor/neo4j/Neo4jSchemaIntrospector.java    |  75 +++++----
+ .../executor/postgres/PostgresConnections.java     | 108 ------------
+ .../example/datatrust/executor/spi/EngineType.java |  11 --
+ .../executor/spi/QueryExecutionException.java      |   6 +-
+ .../datatrust/executor/spi/QueryExecutor.java      |  11 +-
+ .../datatrust/executor/spi/QueryLanguage.java      |   9 -
+ .../datatrust/executor/spi/QueryParameters.java    | 184 +++++++++++++++++++++
+ .../datatrust/executor/spi/QueryRequest.java       |   8 +-
+ .../datatrust/executor/spi/SchemaIntrospector.java |   3 +-
+ .../com/example/datatrust/issue/IssueService.java  |  11 +-
+ .../java/com/example/datatrust/suite/CasePlan.java |   3 +-
+ .../com/example/datatrust/suite/CasePlanner.java   |  63 +++----
+ .../com/example/datatrust/suite/CaseRunner.java    |  19 ++-
+ backend/src/main/resources/application.yml         |   7 -
+ .../datatrust/assertion/AssertionExecutorTest.java |  15 +-
+ .../datatrust/assertion/AssertionSampleIT.java     |  11 +-
+ .../datatrust/catalog/EngineRegistryTest.java      |  26 ++-
+ .../executor/fixture/FixtureQueryExecutorTest.java |   4 +-
+ .../executor/fixture/RecordedHiveFixturesTest.java |   4 +-
+ .../executor/hive/HiveQueryExecutorTest.java       |  16 +-
+ .../executor/neo4j/Neo4jExecutorTest.java          |  40 ++++-
+ .../executor/neo4j/Neo4jQueryExecutorTest.java     |  12 +-
+ .../datatrust/executor/neo4j/Neo4jSampleIT.java    |  18 +-
+ .../executor/postgres/PostgresExecutorTest.java    |  28 ++--
+ .../executor/postgres/PostgresRulePackTest.java    |   7 +-
+ .../executor/postgres/PostgresSampleIT.java        |  24 ++-
+ .../example/datatrust/suite/CasePlannerTest.java   |   8 +-
+ .../example/datatrust/suite/CaseRunnerTest.java    |  27 +--
+ .../datatrust/testsupport/FakeQueryExecutor.java   |   7 +-
+ .../example/datatrust/web/SuiteAndRunApiTest.java  |   2 +-
+ packs/movie-dw/engines/neo4j.yaml                  |   6 +-
+ packs/movie-dw/engines/postgres.yaml               |   2 +-
+ 48 files changed, 953 insertions(+), 482 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/DataTrustApplication.java b/backend/src/main/java/com/example/datatrust/DataTrustApplication.java
+index fcc0f8b..5062acd 100644
+--- a/backend/src/main/java/com/example/datatrust/DataTrustApplication.java
++++ b/backend/src/main/java/com/example/datatrust/DataTrustApplication.java
+@@ -2,9 +2,12 @@ package com.example.datatrust;
+ 
+ import org.springframework.boot.SpringApplication;
+ import org.springframework.boot.autoconfigure.SpringBootApplication;
++import org.springframework.boot.autoconfigure.neo4j.Neo4jAutoConfiguration;
+ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
+ 
+-@SpringBootApplication
++// Neo4j 连接由 executor/neo4j/Neo4jConnections 按 engine_profile 懒创建，
++// 不使用 Spring Boot 的全局 spring.neo4j.* 自动配置。
++@SpringBootApplication(exclude = Neo4jAutoConfiguration.class)
+ @ConfigurationPropertiesScan
+ public class DataTrustApplication {
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/assertion/AssertionExecutor.java b/backend/src/main/java/com/example/datatrust/assertion/AssertionExecutor.java
+index 2a2ec9d..e035b90 100644
+--- a/backend/src/main/java/com/example/datatrust/assertion/AssertionExecutor.java
++++ b/backend/src/main/java/com/example/datatrust/assertion/AssertionExecutor.java
+@@ -1,7 +1,7 @@
+ package com.example.datatrust.assertion;
+ 
+ import com.example.datatrust.config.ExecutorProperties;
+-import com.example.datatrust.executor.postgres.PostgresConnections;
++import com.example.datatrust.executor.jdbc.JdbcConnections;
+ import java.math.BigDecimal;
+ import java.math.RoundingMode;
+ import java.sql.Connection;
+@@ -31,10 +31,10 @@ import org.springframework.stereotype.Component;
+ @Component
+ public class AssertionExecutor {
+ 
+-    private final PostgresConnections connections;
++    private final JdbcConnections connections;
+     private final ExecutorProperties defaults;
+ 
+-    public AssertionExecutor(PostgresConnections connections, ExecutorProperties defaults) {
++    public AssertionExecutor(JdbcConnections connections, ExecutorProperties defaults) {
+         this.connections = connections;
+         this.defaults = defaults;
+     }
+@@ -64,13 +64,28 @@ public class AssertionExecutor {
+         if (rules.isEmpty()) {
+             return List.of();
+         }
+-        try {
+-            return connections.read("assertions", defaults.defaultTimeoutMs(),
+-                    connection -> runAll(connection, rules));
+-        } catch (RuntimeException unavailable) {
+-            String reason = message(unavailable);
+-            return rules.stream().map(rule -> skipped(rule, reason)).toList();
++        var groups = new LinkedHashMap<String, List<Rule>>();
++        for (Rule rule : rules) {
++            groups.computeIfAbsent(rule.engine(), ignored -> new ArrayList<>()).add(rule);
++        }
++        Map<String, RuleOutcome> outcomes = new LinkedHashMap<>();
++        for (var entry : groups.entrySet()) {
++            String engine = entry.getKey();
++            List<Rule> group = entry.getValue();
++            try {
++                List<RuleOutcome> groupOutcomes = connections.read(engine, "assertions",
++                        defaults.defaultTimeoutMs(), connection -> runAll(connection, group));
++                for (RuleOutcome outcome : groupOutcomes) {
++                    outcomes.put(outcome.rule().id(), outcome);
++                }
++            } catch (RuntimeException unavailable) {
++                String reason = message(unavailable);
++                for (Rule rule : group) {
++                    outcomes.put(rule.id(), skipped(rule, reason));
++                }
++            }
+         }
++        return rules.stream().map(rule -> outcomes.get(rule.id())).toList();
+     }
+ 
+     private List<RuleOutcome> runAll(Connection connection, List<Rule> rules) throws SQLException {
+@@ -187,7 +202,7 @@ public class AssertionExecutor {
+         actual.put("value", "—");
+         Map<String, Object> evidence = baseEvidence(rule, null);
+         evidence.put("reason", reason);
+-        evidence.put("message", rule.id() + " 未执行（规范库不可达）：" + reason);
++        evidence.put("message", rule.id() + " 未执行（引擎 " + rule.engine() + " 不可达）：" + reason);
+         return new RuleOutcome(rule, "SKIPPED", 0, 0, null, threshold(rule), actual, evidence);
+     }
+ 
+@@ -203,7 +218,7 @@ public class AssertionExecutor {
+     private Map<String, Object> baseEvidence(Rule rule, StatementSpec spec) {
+         Map<String, Object> evidence = new LinkedHashMap<>();
+         evidence.put("scope", "sample");
+-        evidence.put("engine", "postgres");
++        evidence.put("engine", rule.engine());
+         evidence.put("ruleType", rule.type().name());
+         evidence.put("threshold", threshold(rule));
+         Rule.Params params = rule.params();
+diff --git a/backend/src/main/java/com/example/datatrust/assertion/Rule.java b/backend/src/main/java/com/example/datatrust/assertion/Rule.java
+index e95e5f0..14f8e58 100644
+--- a/backend/src/main/java/com/example/datatrust/assertion/Rule.java
++++ b/backend/src/main/java/com/example/datatrust/assertion/Rule.java
+@@ -2,13 +2,25 @@ package com.example.datatrust.assertion;
+ 
+ import java.math.BigDecimal;
+ import java.util.List;
++import java.util.Locale;
+ 
+ /**
+  * 一条数据断言规则，对应 {@code packs/{packId}/rules.yaml} 的 {@code rules[]}。
+  *
+  * <p>四种规则共用同一组可选参数，由 {@link RulePackLoader} 按类型校验必填项。
++ * {@code engine} 可选，默认 {@code postgres}；规则在对应引擎的 JDBC 连接上执行。
+  */
+-public record Rule(String id, RuleType type, String target, Params params, String severity) {
++public record Rule(String id, RuleType type, String target, Params params, String severity, String engine) {
++
++    public Rule(String id, RuleType type, String target, Params params, String severity) {
++        this(id, type, target, params, severity, "postgres");
++    }
++
++    public Rule {
++        engine = (engine == null || engine.isBlank())
++                ? "postgres"
++                : engine.trim().toLowerCase(Locale.ROOT);
++    }
+ 
+     public record Params(
+             List<String> columns,
+diff --git a/backend/src/main/java/com/example/datatrust/assertion/RulePackLoader.java b/backend/src/main/java/com/example/datatrust/assertion/RulePackLoader.java
+index d8d77a5..9ae633f 100644
+--- a/backend/src/main/java/com/example/datatrust/assertion/RulePackLoader.java
++++ b/backend/src/main/java/com/example/datatrust/assertion/RulePackLoader.java
+@@ -26,6 +26,7 @@ public class RulePackLoader {
+ 
+     private static final Pattern IDENTIFIER = Pattern.compile("[a-z][a-z0-9_]*");
+     private static final Pattern RULE_ID = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
++    private static final Pattern ENGINE_NAME = Pattern.compile("[a-z0-9][a-z0-9_-]*");
+     private static final Set<String> SEVERITIES = Set.of("CRITICAL", "HIGH", "MEDIUM", "LOW");
+     private static final BigDecimal ONE = BigDecimal.ONE;
+ 
+@@ -77,6 +78,9 @@ public class RulePackLoader {
+         if (rule.severity() == null || !SEVERITIES.contains(rule.severity())) {
+             throw new IllegalStateException("规则 " + rule.id() + " 的 severity 必须是 " + SEVERITIES);
+         }
++        if (rule.engine() == null || !ENGINE_NAME.matcher(rule.engine()).matches()) {
++            throw new IllegalStateException("规则 " + rule.id() + " 的 engine 非法：" + rule.engine());
++        }
+         if (rule.params() == null) {
+             throw new IllegalStateException("规则 " + rule.id() + " 缺少 params");
+         }
+diff --git a/backend/src/main/java/com/example/datatrust/catalog/EngineRegistry.java b/backend/src/main/java/com/example/datatrust/catalog/EngineRegistry.java
+index e64abe9..5aa4716 100644
+--- a/backend/src/main/java/com/example/datatrust/catalog/EngineRegistry.java
++++ b/backend/src/main/java/com/example/datatrust/catalog/EngineRegistry.java
+@@ -38,8 +38,6 @@ public class EngineRegistry implements ApplicationRunner {
+     private static final Logger log = LoggerFactory.getLogger(EngineRegistry.class);
+     private static final String SUITE_FILE = "suite.yaml";
+     private static final String ENGINES_DIR = "engines";
+-    private static final Set<String> TYPES = Set.of("POSTGRES", "HIVE", "NEO4J");
+-    private static final Set<String> LANGUAGES = Set.of("SQL", "CYPHER");
+ 
+     private final PackLocator packs;
+     private final EngineProfileRepository engines;
+@@ -116,6 +114,7 @@ public class EngineRegistry implements ApplicationRunner {
+             try (Stream<Path> children = Files.list(root)) {
+                 children
+                         .filter(Files::isDirectory)
++                        .filter(dir -> !dir.getFileName().toString().startsWith("_"))
+                         .filter(dir -> Files.isRegularFile(dir.resolve(SUITE_FILE)))
+                         .map(dir -> dir.toAbsolutePath().normalize())
+                         .sorted(Comparator.comparing(Path::toString))
+@@ -160,11 +159,11 @@ public class EngineRegistry implements ApplicationRunner {
+         if (raw.name() == null || raw.name().isBlank()) {
+             return "缺少 name";
+         }
+-        if (raw.type() == null || !TYPES.contains(raw.type().trim().toUpperCase(Locale.ROOT))) {
+-            return "type 必须是 POSTGRES / HIVE / NEO4J，收到 " + raw.type();
++        if (raw.type() == null || raw.type().isBlank()) {
++            return "缺少 type";
+         }
+-        if (raw.language() == null || !LANGUAGES.contains(raw.language().trim().toUpperCase(Locale.ROOT))) {
+-            return "language 必须是 SQL / CYPHER，收到 " + raw.language();
++        if (raw.language() == null || raw.language().isBlank()) {
++            return "缺少 language";
+         }
+         if (!Boolean.TRUE.equals(raw.readOnly())) {
+             return "readOnly 必须为 true（平台只做只读查询）";
+diff --git a/backend/src/main/java/com/example/datatrust/config/EnvPlaceholders.java b/backend/src/main/java/com/example/datatrust/config/EnvPlaceholders.java
+new file mode 100644
+index 0000000..a185911
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/config/EnvPlaceholders.java
+@@ -0,0 +1,66 @@
++package com.example.datatrust.config;
++
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++import org.springframework.core.env.Environment;
++import org.springframework.stereotype.Component;
++
++/**
++ * 统一解析引擎配置里的 {@code ${ENV:default}} 占位符。
++ *
++ * <p>凭据只以占位符形式写进 pack 的 {@code engines/*.yaml}，运行时从环境变量 / Spring Environment
++ * 取值，不落库。规则：
++ * <ol>
++ *   <li>先查 {@code Environment} 中的同名属性（环境变量、系统属性、测试用的 MockEnvironment 都算）；</li>
++ *   <li>没有值时使用占位符里显式写的默认值（例如 {@code ${HIVE_PASSWORD:}} → 空串）；</li>
++ *   <li>仍未命中时保留历史兼容：{@code POSTGRES_PASSWORD} 回退到 {@code datatrust.target.postgres-password}
++ *       （application.yml 里默认 {@code datatrust}，与本地 docker compose 一致）；</li>
++ *   <li>其它情况返回空串。</li>
++ * </ol>
++ *
++ * <p>没有任何占位符的明文值原样返回，方便本地临时调试。
++ */
++@Component
++public class EnvPlaceholders {
++
++    private static final Pattern PLACEHOLDER =
++            Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]*)(?::([^}]*))?}");
++
++    private final Environment environment;
++
++    public EnvPlaceholders(Environment environment) {
++        this.environment = environment;
++    }
++
++    /** 解析整段字符串中的所有占位符；null / 空白返回空串。 */
++    public String resolve(String raw) {
++        if (raw == null || raw.isBlank()) {
++            return "";
++        }
++        Matcher matcher = PLACEHOLDER.matcher(raw);
++        StringBuilder resolved = new StringBuilder(raw.length());
++        while (matcher.find()) {
++            String value = lookup(matcher.group(1), matcher.group(2));
++            matcher.appendReplacement(resolved, Matcher.quoteReplacement(value));
++        }
++        matcher.appendTail(resolved);
++        return resolved.toString();
++    }
++
++    private String lookup(String name, String explicitDefault) {
++        String value = environment.getProperty(name);
++        if (value != null && !value.isBlank()) {
++            return value;
++        }
++        if (explicitDefault != null) {
++            return explicitDefault;
++        }
++        if ("POSTGRES_PASSWORD".equals(name)) {
++            String legacy = environment.getProperty("datatrust.target.postgres-password");
++            if (legacy != null) {
++                return legacy;
++            }
++        }
++        return "";
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/config/PackLocator.java b/backend/src/main/java/com/example/datatrust/config/PackLocator.java
+index 26e77f9..4619357 100644
+--- a/backend/src/main/java/com/example/datatrust/config/PackLocator.java
++++ b/backend/src/main/java/com/example/datatrust/config/PackLocator.java
+@@ -94,6 +94,7 @@ public class PackLocator {
+             }
+             try (var stream = Files.list(root)) {
+                 stream.filter(Files::isDirectory)
++                        .filter(dir -> !dir.getFileName().toString().startsWith("_"))
+                         .filter(dir -> Files.isRegularFile(dir.resolve(SUITE_FILE)))
+                         .map(dir -> dir.getFileName().toString())
+                         .sorted()
+diff --git a/backend/src/main/java/com/example/datatrust/executor/fixture/FixtureMissingException.java b/backend/src/main/java/com/example/datatrust/executor/fixture/FixtureMissingException.java
+index f58bc06..33593b9 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/fixture/FixtureMissingException.java
++++ b/backend/src/main/java/com/example/datatrust/executor/fixture/FixtureMissingException.java
+@@ -1,6 +1,5 @@
+ package com.example.datatrust.executor.fixture;
+ 
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+ 
+ /**
+@@ -11,7 +10,7 @@ import com.example.datatrust.executor.spi.QueryExecutionException;
+  */
+ public class FixtureMissingException extends QueryExecutionException {
+ 
+-    public FixtureMissingException(String caseId, EngineType engine, String message) {
++    public FixtureMissingException(String caseId, String engine, String message) {
+         super(caseId, engine, message, null);
+     }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/executor/fixture/FixtureQueryExecutor.java b/backend/src/main/java/com/example/datatrust/executor/fixture/FixtureQueryExecutor.java
+index 57cc39e..a354fe1 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/fixture/FixtureQueryExecutor.java
++++ b/backend/src/main/java/com/example/datatrust/executor/fixture/FixtureQueryExecutor.java
+@@ -1,7 +1,6 @@
+ package com.example.datatrust.executor.fixture;
+ 
+ import com.example.datatrust.config.PackLocator;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.EvidenceSource;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+ import com.example.datatrust.executor.spi.QueryExecutor;
+@@ -44,13 +43,13 @@ public class FixtureQueryExecutor implements QueryExecutor {
+     }
+ 
+     @Override
+-    public EngineType engineType() {
+-        return EngineType.FIXTURE;
++    public String engineType() {
++        return "FIXTURE";
+     }
+ 
+     @Override
+     public QueryResult execute(QueryRequest request) {
+-        String engine = request.engine().name().toLowerCase(Locale.ROOT);
++        String engine = request.engine().trim().toLowerCase(Locale.ROOT);
+         Path file = fixtureFile(request.caseId(), engine);
+         if (!Files.isRegularFile(file)) {
+             throw new FixtureMissingException(request.caseId(), request.engine(),
+diff --git a/backend/src/main/java/com/example/datatrust/executor/hive/HiveQueryExecutor.java b/backend/src/main/java/com/example/datatrust/executor/hive/HiveQueryExecutor.java
+index 21f0809..8d252d5 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/hive/HiveQueryExecutor.java
++++ b/backend/src/main/java/com/example/datatrust/executor/hive/HiveQueryExecutor.java
+@@ -2,9 +2,9 @@ package com.example.datatrust.executor.hive;
+ 
+ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.EnvPlaceholders;
+ import com.example.datatrust.config.ExecutorProperties;
+ import com.example.datatrust.executor.fixture.FixtureQueryExecutor;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.EvidenceSource;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+ import com.example.datatrust.executor.spi.QueryExecutor;
+@@ -31,8 +31,6 @@ import java.util.concurrent.ScheduledExecutorService;
+ import java.util.concurrent.ScheduledFuture;
+ import java.util.concurrent.TimeUnit;
+ import java.util.concurrent.atomic.AtomicBoolean;
+-import java.util.regex.Matcher;
+-import java.util.regex.Pattern;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+ import org.springframework.beans.factory.annotation.Autowired;
+@@ -62,14 +60,12 @@ import org.springframework.stereotype.Component;
+ public class HiveQueryExecutor implements QueryExecutor {
+ 
+     private static final Logger log = LoggerFactory.getLogger(HiveQueryExecutor.class);
+-    static final String ENGINE_NAME = "hive";
+-    private static final Pattern ENV_PLACEHOLDER =
+-            Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]*)(?::([^}]*))?}");
+ 
+     private final EngineProfileRepository engines;
+     private final ObjectMapper json;
+     private final ExecutorProperties defaults;
+     private final FixtureQueryExecutor fixtures;
++    private final EnvPlaceholders placeholders;
+     private final ConnectionOpener connectionOpener;
+     private final ScheduledExecutorService timeoutScheduler =
+             Executors.newSingleThreadScheduledExecutor(runnable -> {
+@@ -83,8 +79,9 @@ public class HiveQueryExecutor implements QueryExecutor {
+             EngineProfileRepository engines,
+             ObjectMapper json,
+             ExecutorProperties defaults,
+-            FixtureQueryExecutor fixtures) {
+-        this(engines, json, defaults, fixtures, HiveQueryExecutor::openJdbc);
++            FixtureQueryExecutor fixtures,
++            EnvPlaceholders placeholders) {
++        this(engines, json, defaults, fixtures, HiveQueryExecutor::openJdbc, placeholders);
+     }
+ 
+     /** 测试用：注入一个假的 Connection 打开器，不连真实 Hive。 */
+@@ -93,36 +90,43 @@ public class HiveQueryExecutor implements QueryExecutor {
+             ObjectMapper json,
+             ExecutorProperties defaults,
+             FixtureQueryExecutor fixtures,
+-            ConnectionOpener connectionOpener) {
++            ConnectionOpener connectionOpener,
++            EnvPlaceholders placeholders) {
+         this.engines = engines;
+         this.json = json;
+         this.defaults = defaults;
+         this.fixtures = fixtures;
++        this.placeholders = placeholders;
+         this.connectionOpener = connectionOpener;
+     }
+ 
+     @Override
+-    public EngineType engineType() {
+-        return EngineType.HIVE;
++    public String engineType() {
++        return "HIVE";
+     }
+ 
+     @Override
+     public QueryResult execute(QueryRequest request) {
+-        if (request.engine() != EngineType.HIVE) {
+-            throw new QueryExecutionException(request.caseId(), EngineType.HIVE,
+-                    "HiveQueryExecutor 只处理 HIVE 请求，收到 " + request.engine(), null);
++        String engineName = request.engine() == null
++                ? ""
++                : request.engine().trim().toLowerCase(Locale.ROOT);
++        if (!"SQL".equalsIgnoreCase(request.language().trim())) {
++            throw new QueryExecutionException(request.caseId(), engineName,
++                    "HiveQueryExecutor 只支持 SQL 请求，收到 " + request.language(), null);
+         }
+-        EngineProfile profile = engines.findByName(ENGINE_NAME).orElseThrow(() ->
+-                new QueryExecutionException(request.caseId(), EngineType.HIVE,
+-                        "引擎 hive 尚未注册：检查 packs/*/engines/hive.yaml 是否已导入", null));
+-        Settings settings = Settings.load(profile, json, defaults, request);
++        EngineProfile profile = engines.findByName(engineName)
++                .filter(EngineProfile::isEnabled)
++                .orElseThrow(() -> new QueryExecutionException(request.caseId(), engineName,
++                        "引擎 " + engineName + " 尚未注册：检查 packs/*/engines/" + engineName + ".yaml 是否已导入",
++                        null));
++        Settings settings = Settings.load(profile, json, defaults, request, placeholders);
+ 
+         if ("fixture".equals(settings.demoMode())) {
+             return fixtures.execute(request);
+         }
+         if (!"live".equals(settings.demoMode())) {
+-            throw new QueryExecutionException(request.caseId(), EngineType.HIVE,
+-                    "hive.yaml 的 demoMode 只能是 live 或 fixture，收到：" + settings.demoMode(), null);
++            throw new QueryExecutionException(request.caseId(), engineName,
++                    "引擎 " + engineName + ".yaml 的 demoMode 只能是 live 或 fixture，收到：" + settings.demoMode(), null);
+         }
+ 
+         String rendered;
+@@ -131,12 +135,12 @@ public class HiveQueryExecutor implements QueryExecutor {
+             rendered = HiveSql.render(request.body(), request.parameters());
+             safeSql = HiveSql.readOnlySingleStatement(rendered);
+         } catch (IllegalArgumentException ex) {
+-            throw new QueryExecutionException(request.caseId(), EngineType.HIVE, ex.getMessage(), ex);
++            throw new QueryExecutionException(request.caseId(), engineName, ex.getMessage(), ex);
+         }
+-        return runOnHive(request, settings, safeSql);
++        return runOnHive(request, engineName, settings, safeSql);
+     }
+ 
+-    private QueryResult runOnHive(QueryRequest request, Settings settings, String sql) {
++    private QueryResult runOnHive(QueryRequest request, String engineName, Settings settings, String sql) {
+         long startedAt = System.nanoTime();
+         AtomicBoolean timedOut = new AtomicBoolean(false);
+         ScheduledFuture<?> timeoutTask = null;
+@@ -194,12 +198,12 @@ public class HiveQueryExecutor implements QueryExecutor {
+             String message = timedOut.get()
+                     ? "Hive 查询超时（" + settings.timeoutMs() + " ms）：" + ex.getMessage()
+                     : "Hive 查询失败：" + ex.getMessage();
+-            throw new QueryExecutionException(request.caseId(), EngineType.HIVE, message, ex);
++            throw new QueryExecutionException(request.caseId(), engineName, message, ex);
+         } catch (RuntimeException ex) {
+             if (ex instanceof QueryExecutionException queryError) {
+                 throw queryError;
+             }
+-            throw new QueryExecutionException(request.caseId(), EngineType.HIVE,
++            throw new QueryExecutionException(request.caseId(), engineName,
+                     "Hive 查询执行异常：" + ex.getClass().getSimpleName() + ": " + ex.getMessage(), ex);
+         } finally {
+             if (timeoutTask != null) {
+@@ -261,36 +265,22 @@ public class HiveQueryExecutor implements QueryExecutor {
+         return DriverManager.getConnection(settings.url(), properties);
+     }
+ 
+-    static String resolvePasswordRef(String raw) {
+-        if (raw == null || raw.isBlank()) {
+-            return "";
+-        }
+-        Matcher matcher = ENV_PLACEHOLDER.matcher(raw);
+-        StringBuilder resolved = new StringBuilder(raw.length());
+-        while (matcher.find()) {
+-            String value = System.getenv(matcher.group(1));
+-            if (value == null) {
+-                value = matcher.group(2) == null ? "" : matcher.group(2);
+-            }
+-            matcher.appendReplacement(resolved, Matcher.quoteReplacement(value));
+-        }
+-        matcher.appendTail(resolved);
+-        return resolved.toString();
+-    }
+-
+-    record Settings(String url, String username, String password, int timeoutMs, int maxRows, String demoMode) {
++    record Settings(String url, String username, String password, String dataset,
++                    int timeoutMs, int maxRows, String demoMode) {
+ 
+         /** request 可为 null（结构自省只需连接参数）。 */
+-        static Settings load(EngineProfile profile, ObjectMapper json, ExecutorProperties defaults, QueryRequest request) {
++        static Settings load(EngineProfile profile, ObjectMapper json, ExecutorProperties defaults,
++                             QueryRequest request, EnvPlaceholders placeholders) {
++            String engineName = profile.getName() == null ? "hive" : profile.getName();
+             JsonNode config;
+             try {
+                 config = json.readTree(profile.getConfig());
+             } catch (JsonProcessingException ex) {
+-                throw new IllegalStateException("引擎 hive 的配置不是合法 JSON", ex);
++                throw new IllegalStateException("引擎 " + engineName + " 的配置不是合法 JSON", ex);
+             }
+-            String url = config.path("url").asText("");
++            String url = placeholders.resolve(config.path("url").asText("")).trim();
+             if (url.isBlank()) {
+-                throw new IllegalStateException("引擎 hive 的配置缺少 url");
++                throw new IllegalStateException("引擎 " + engineName + " 的配置缺少 url");
+             }
+             int configTimeout = config.path("timeoutMs").isNumber()
+                     ? config.path("timeoutMs").asInt() : defaults.defaultTimeoutMs();
+@@ -299,9 +289,10 @@ public class HiveQueryExecutor implements QueryExecutor {
+             int timeoutMs = request != null && request.timeoutMs() > 0 ? request.timeoutMs() : configTimeout;
+             int maxRows = request != null && request.maxRows() > 0 ? request.maxRows() : configMaxRows;
+             String demoMode = config.path("demoMode").asText("live").trim().toLowerCase(Locale.ROOT);
+-            String username = config.path("username").asText("");
+-            String password = resolvePasswordRef(config.path("passwordRef").asText(""));
+-            return new Settings(url, username, password,
++            String username = placeholders.resolve(config.path("username").asText("")).trim();
++            String password = placeholders.resolve(config.path("passwordRef").asText(""));
++            String dataset = config.path("dataset").asText("").trim();
++            return new Settings(url, username, password, dataset,
+                     timeoutMs > 0 ? timeoutMs : 60_000,
+                     maxRows > 0 ? maxRows : 10_000,
+                     demoMode.isBlank() ? "live" : demoMode);
+diff --git a/backend/src/main/java/com/example/datatrust/executor/hive/HiveSchemaIntrospector.java b/backend/src/main/java/com/example/datatrust/executor/hive/HiveSchemaIntrospector.java
+index c7f8219..8df6fa1 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/hive/HiveSchemaIntrospector.java
++++ b/backend/src/main/java/com/example/datatrust/executor/hive/HiveSchemaIntrospector.java
+@@ -2,9 +2,9 @@ package com.example.datatrust.executor.hive;
+ 
+ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.EnvPlaceholders;
+ import com.example.datatrust.config.ExecutorProperties;
+ import com.example.datatrust.executor.spi.ColumnSchema;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+ import com.example.datatrust.executor.spi.SchemaIntrospector;
+ import com.example.datatrust.executor.spi.TableSchema;
+@@ -15,57 +15,72 @@ import java.sql.ResultSet;
+ import java.sql.SQLException;
+ import java.util.ArrayList;
+ import java.util.List;
+-import org.springframework.stereotype.Component;
++import java.util.Locale;
+ 
+ /**
+- * Hive / Spark 结构自省：列出 {@code movie_dw} 下的表、字段与类型。
++ * Hive / Spark 结构自省：列出指定引擎配置中 {@code dataset} 库下的表、字段与类型。
+  *
+  * <p>走 JDBC {@link DatabaseMetaData} 的 getTables / getColumns；Hive 没有主键元数据，
+  * primaryKey 返回空列表（与 Hive 外部表的事实一致，不猜主键）。
+  */
+-@Component
+-public class HiveSchemaIntrospector implements SchemaIntrospector {
+-
+-    private static final String DATABASE = "movie_dw";
++public final class HiveSchemaIntrospector implements SchemaIntrospector {
+ 
+     private final EngineProfileRepository engines;
+     private final ObjectMapper json;
+     private final ExecutorProperties defaults;
++    private final EnvPlaceholders placeholders;
++    private final String engineName;
+ 
+-    public HiveSchemaIntrospector(EngineProfileRepository engines, ObjectMapper json, ExecutorProperties defaults) {
++    public HiveSchemaIntrospector(
++            EngineProfileRepository engines,
++            ObjectMapper json,
++            ExecutorProperties defaults,
++            EnvPlaceholders placeholders,
++            String engineName) {
+         this.engines = engines;
+         this.json = json;
+         this.defaults = defaults;
++        this.placeholders = placeholders;
++        this.engineName = engineName == null ? "hive" : engineName.trim().toLowerCase(Locale.ROOT);
+     }
+ 
+     @Override
+-    public EngineType engineType() {
+-        return EngineType.HIVE;
++    public String engineType() {
++        return "HIVE";
+     }
+ 
+     @Override
+     public List<TableSchema> introspect() {
+-        EngineProfile profile = engines.findByName(HiveQueryExecutor.ENGINE_NAME).orElseThrow(() ->
+-                new QueryExecutionException("schema", EngineType.HIVE, "引擎 hive 尚未注册", null));
+-        HiveQueryExecutor.Settings settings = HiveQueryExecutor.Settings.load(profile, json, defaults, null);
++        EngineProfile profile = engines.findByName(engineName)
++                .filter(EngineProfile::isEnabled)
++                .orElseThrow(() -> new QueryExecutionException("schema", engineName,
++                        "引擎 " + engineName + " 尚未注册", null));
++        HiveQueryExecutor.Settings settings =
++                HiveQueryExecutor.Settings.load(profile, json, defaults, null, placeholders);
++        String database = settings.dataset();
++        if (database.isBlank()) {
++            throw new QueryExecutionException("schema", engineName,
++                    "引擎 " + engineName + " 的配置缺少 dataset", null);
++        }
+         List<TableSchema> tables = new ArrayList<>();
+         try (Connection connection = HiveQueryExecutor.openJdbc(settings);
+              ResultSet tableRows = connection.getMetaData()
+-                     .getTables(null, DATABASE, "%", new String[] {"TABLE"})) {
++                     .getTables(null, database, "%", new String[] {"TABLE"})) {
+             while (tableRows.next()) {
+                 String tableName = tableRows.getString("TABLE_NAME");
+-                tables.add(new TableSchema(tableName, columns(connection, tableName), List.of()));
++                tables.add(new TableSchema(tableName, columns(connection, database, tableName), List.of()));
+             }
+             return List.copyOf(tables);
+         } catch (SQLException ex) {
+-            throw new QueryExecutionException("schema", EngineType.HIVE,
++            throw new QueryExecutionException("schema", engineName,
+                     "Hive 结构自省失败：" + ex.getMessage(), ex);
+         }
+     }
+ 
+-    private static List<ColumnSchema> columns(Connection connection, String tableName) throws SQLException {
++    private static List<ColumnSchema> columns(Connection connection, String database, String tableName)
++            throws SQLException {
+         List<ColumnSchema> columns = new ArrayList<>();
+-        try (ResultSet rows = connection.getMetaData().getColumns(null, DATABASE, tableName, "%")) {
++        try (ResultSet rows = connection.getMetaData().getColumns(null, database, tableName, "%")) {
+             while (rows.next()) {
+                 String name = rows.getString("COLUMN_NAME");
+                 String type = rows.getString("TYPE_NAME");
+diff --git a/backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcConnections.java b/backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcConnections.java
+new file mode 100644
+index 0000000..6160d2c
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcConnections.java
+@@ -0,0 +1,145 @@
++package com.example.datatrust.executor.jdbc;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.EnvPlaceholders;
++import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.spi.QueryExecutionException;
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.zaxxer.hikari.HikariConfig;
++import com.zaxxer.hikari.HikariDataSource;
++import jakarta.annotation.PreDestroy;
++import java.sql.Connection;
++import java.sql.SQLException;
++import java.util.HashMap;
++import java.util.Locale;
++import java.util.Map;
++import org.springframework.stereotype.Component;
++
++/**
++ * 通用 JDBC 连接池：每个 {@code engine_profile} 一个独立的只读 Hikari 池。
++ *
++ * <p>连接参数全部来自 {@code engine_profile.config}（由 pack 的 {@code engines/*.yaml} 注册）：
++ * url / username / passwordRef，占位符统一由 {@link EnvPlaceholders} 解析。
++ * PostgreSQL 连接额外设置事务级只读与 {@code statement_timeout}；其它 JDBC 数据库依赖
++ * Hikari 的 readOnly 标记与驱动自身能力（只读 SQL 校验仍由执行器负责）。
++ */
++@Component
++public final class JdbcConnections {
++
++    private final EngineProfileRepository profiles;
++    private final ObjectMapper json;
++    private final EnvPlaceholders placeholders;
++    private final ExecutorProperties defaults;
++    private final Map<String, Pool> pools = new HashMap<>();
++
++    public JdbcConnections(
++            EngineProfileRepository profiles,
++            ObjectMapper json,
++            EnvPlaceholders placeholders,
++            ExecutorProperties defaults) {
++        this.profiles = profiles;
++        this.json = json;
++        this.placeholders = placeholders;
++        this.defaults = defaults;
++    }
++
++    private synchronized Pool pool(String engineName) throws SQLException, JsonProcessingException {
++        String key = normalize(engineName);
++        Pool existing = pools.get(key);
++        if (existing != null) {
++            return existing;
++        }
++        EngineProfile profile = profiles.findByName(key)
++                .filter(EngineProfile::isEnabled)
++                .orElseThrow(() -> new SQLException("引擎 " + key + " 未注册或已禁用"));
++        JsonNode config = json.readTree(profile.getConfig());
++        String url = placeholders.resolve(config.path("url").asText("")).trim();
++        String user = placeholders.resolve(config.path("username").asText("")).trim();
++        String passwordRef = config.path("passwordRef").asText("");
++        if (!url.startsWith("jdbc:") || user.isBlank()) {
++            throw new SQLException("请检查引擎 " + key + " 的 url、username、passwordRef");
++        }
++        String password = placeholders.resolve(passwordRef);
++        var settings = new HikariConfig();
++        settings.setPoolName("datatrust-jdbc-" + key);
++        settings.setJdbcUrl(url);
++        settings.setUsername(user);
++        settings.setPassword(password);
++        settings.setReadOnly(true);
++        settings.setAutoCommit(false);
++        settings.setMinimumIdle(0);
++        settings.setMaximumPoolSize(4);
++        settings.setConnectionTimeout(10_000);
++        Pool created = new Pool(new HikariDataSource(settings), url.startsWith("jdbc:postgresql:"));
++        pools.put(key, created);
++        return created;
++    }
++
++    @FunctionalInterface
++    public interface Read<T> {
++        T run(Connection connection) throws SQLException;
++    }
++
++    public <T> T read(String engine, String caseId, int timeoutMs, Read<T> operation) {
++        String key = normalize(engine);
++        int limit = timeoutMs > 0 ? timeoutMs : defaults.defaultTimeoutMs();
++        Pool target = null;
++        try {
++            target = pool(key);
++            try (Connection connection = target.dataSource().getConnection()) {
++                try {
++                    if (target.postgres()) {
++                        // 使用事务级设置，毫秒级超时不会泄漏到下一位连接使用者。
++                        try (var statement = connection.createStatement()) {
++                            statement.execute("SET TRANSACTION READ ONLY");
++                            statement.execute("SET LOCAL statement_timeout = " + limit);
++                        }
++                    }
++                    return operation.run(connection);
++                } finally {
++                    connection.rollback();
++                }
++            }
++        } catch (QueryExecutionException ex) {
++            throw ex;
++        } catch (Exception failure) {
++            Throwable cause = failure;
++            while (cause.getCause() != null && !(cause instanceof SQLException)) {
++                cause = cause.getCause();
++            }
++            boolean postgres = target == null || target.postgres();
++            String message = postgres
++                    ? "PostgreSQL 查询失败，请检查连接、参数和引擎配置"
++                    : "JDBC 查询失败，请检查连接、参数和引擎配置";
++            if (cause instanceof SQLException sql) {
++                if (sql.getSQLState() != null) {
++                    message = switch (sql.getSQLState()) {
++                        case "57014" -> "语句超时或取消（" + limit + " ms）";
++                        case "25006" -> "只读事务禁止写入";
++                        default -> (postgres ? "PostgreSQL 错误 SQLState=" : "JDBC 错误 SQLState=")
++                                + sql.getSQLState();
++                    };
++                } else if (sql.getMessage() != null && !sql.getMessage().isBlank()) {
++                    message = sql.getMessage();
++                }
++            }
++            throw new QueryExecutionException(caseId, key, message, failure);
++        }
++    }
++
++    @PreDestroy
++    public synchronized void close() {
++        pools.values().forEach(pool -> pool.dataSource().close());
++        pools.clear();
++    }
++
++    private static String normalize(String engine) {
++        return engine == null ? "" : engine.trim().toLowerCase(Locale.ROOT);
++    }
++
++    private record Pool(HikariDataSource dataSource, boolean postgres) {
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresQueryExecutor.java b/backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcQueryExecutor.java
+similarity index 66%
+rename from backend/src/main/java/com/example/datatrust/executor/postgres/PostgresQueryExecutor.java
+rename to backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcQueryExecutor.java
+index c9c7d70..293264e 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresQueryExecutor.java
++++ b/backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcQueryExecutor.java
+@@ -1,16 +1,16 @@
+-package com.example.datatrust.executor.postgres;
++package com.example.datatrust.executor.jdbc;
+ 
+ import com.example.datatrust.config.ExecutorProperties;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+ import com.example.datatrust.executor.spi.QueryExecutor;
+-import com.example.datatrust.executor.spi.QueryLanguage;
++import com.example.datatrust.executor.spi.QueryParameters;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import com.example.datatrust.executor.spi.QueryResult;
+ import java.sql.PreparedStatement;
+ import java.sql.SQLException;
+ import java.util.ArrayList;
+ import java.util.List;
++import java.util.Map;
+ import java.util.concurrent.TimeUnit;
+ import java.util.regex.Pattern;
+ import org.springframework.jdbc.core.PreparedStatementCallback;
+@@ -18,42 +18,54 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+ import org.springframework.stereotype.Component;
+ 
++/**
++ * 通用 JDBC 查询执行器（{@code type: JDBC}）。
++ *
++ * <p>不绑定任何具体引擎名或数据库产品：连接参数全部来自目标 {@code engine_profile}。
++ * 查询文件里的命名参数按 {@code :name} 绑定，未在参数表中给出的可选参数统一补 {@code null}。
++ * 只接受单条 SELECT / WITH 查询；PostgreSQL 由连接层强制只读事务，其它数据库依赖连接只读标记。
++ */
+ @Component
+-public final class PostgresQueryExecutor implements QueryExecutor {
++public final class JdbcQueryExecutor implements QueryExecutor {
++
+     private static final Pattern QUERY = Pattern.compile(
+             "(?is)\\A(?:\\s+|--[^\\r\\n]*|/\\*.*?\\*/)*(?:SELECT|WITH)\\b");
+-    private final PostgresConnections connections;
++
++    private final JdbcConnections connections;
+     private final ExecutorProperties defaults;
+ 
+-    PostgresQueryExecutor(PostgresConnections connections, ExecutorProperties defaults) {
++    public JdbcQueryExecutor(JdbcConnections connections, ExecutorProperties defaults) {
+         this.connections = connections;
+         this.defaults = defaults;
+     }
+ 
+     @Override
+-    public EngineType engineType() {
+-        return EngineType.POSTGRES;
++    public String engineType() {
++        return "JDBC";
+     }
+ 
+     @Override
+     public QueryResult execute(QueryRequest request) {
+         long start = System.nanoTime();
+-        if (request.engine() != engineType() || request.language() != QueryLanguage.SQL) {
+-            throw new QueryExecutionException(request.caseId(), engineType(), "需要 PostgreSQL SQL 请求", null);
++        if (!"SQL".equalsIgnoreCase(request.language().trim())) {
++            throw new QueryExecutionException(request.caseId(), request.engine(),
++                    "JDBC 执行器只支持 SQL 请求，收到 " + request.language(), null);
+         }
+         String sql = request.body().strip();
+         if (sql.endsWith(";")) {
+             sql = sql.substring(0, sql.length() - 1);
+         }
+-        // 仅接收 pack 中的单条查询。数据库只读事务还会拒绝 WITH 中的写操作。
++        // 仅接收 pack 中的单条查询。PostgreSQL 只读事务还会拒绝 WITH 中的写操作。
+         if (!QUERY.matcher(sql).find() || sql.contains(";")) {
+-            throw new QueryExecutionException(request.caseId(), engineType(), "只允许单条 SELECT 或 WITH 查询", null);
++            throw new QueryExecutionException(request.caseId(), request.engine(),
++                    "只允许单条 SELECT 或 WITH 查询", null);
+         }
+         int max = request.maxRows() > 0 ? request.maxRows() : defaults.maxRows();
+         String query = sql;
+-        return connections.read(request.caseId(), request.timeoutMs(), connection -> {
++        Map<String, Object> parameters = QueryParameters.sql(query, request.parameters());
++        return connections.read(request.engine(), request.caseId(), request.timeoutMs(), connection -> {
+             var jdbc = new NamedParameterJdbcTemplate(new SingleConnectionDataSource(connection, true));
+-            return jdbc.execute(query, request.parameters(), (PreparedStatementCallback<QueryResult>)
++            return jdbc.execute(query, parameters, (PreparedStatementCallback<QueryResult>)
+                     statement -> collect(statement, max, start));
+         });
+     }
+diff --git a/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresSchemaIntrospector.java b/backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcSchemaIntrospector.java
+similarity index 78%
+rename from backend/src/main/java/com/example/datatrust/executor/postgres/PostgresSchemaIntrospector.java
+rename to backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcSchemaIntrospector.java
+index 4ad3c1f..c5a0f40 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresSchemaIntrospector.java
++++ b/backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcSchemaIntrospector.java
+@@ -1,18 +1,21 @@
+-package com.example.datatrust.executor.postgres;
++package com.example.datatrust.executor.jdbc;
+ 
+ import com.example.datatrust.executor.spi.ColumnSchema;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.SchemaIntrospector;
+ import com.example.datatrust.executor.spi.TableSchema;
+ import java.util.ArrayList;
+ import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.TreeMap;
+-import org.springframework.stereotype.Component;
+ 
+-/** 一次读取当前 schema 的普通表和分区表，保留字段顺序和复合主键的声明顺序。 */
+-@Component
+-public final class PostgresSchemaIntrospector implements SchemaIntrospector {
++/**
++ * 通用 JDBC 结构自省（PostgreSQL 元数据查询）。
++ *
++ * <p>只按引擎名读取对应 {@code engine_profile} 的连接；不是 Spring Bean，调用方显式传入
++ * 要自省的引擎名。
++ */
++public final class JdbcSchemaIntrospector implements SchemaIntrospector {
++
+     private static final String SCHEMA = """
+             SELECT c.relname, a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod) AS type_name,
+                    NOT a.attnotnull AS nullable, array_position(pk.conkey, a.attnum) AS pk_position
+@@ -26,20 +29,22 @@ public final class PostgresSchemaIntrospector implements SchemaIntrospector {
+             ORDER BY c.relname, a.attnum
+             """;
+ 
+-    private final PostgresConnections connections;
++    private final JdbcConnections connections;
++    private final String engineName;
+ 
+-    PostgresSchemaIntrospector(PostgresConnections connections) {
++    public JdbcSchemaIntrospector(JdbcConnections connections, String engineName) {
+         this.connections = connections;
++        this.engineName = engineName;
+     }
+ 
+     @Override
+-    public EngineType engineType() {
+-        return EngineType.POSTGRES;
++    public String engineType() {
++        return "JDBC";
+     }
+ 
+     @Override
+     public List<TableSchema> introspect() {
+-        return connections.read("schema", 0, connection -> {
++        return connections.read(engineName, "schema", 0, connection -> {
+             var columns = new LinkedHashMap<String, List<ColumnSchema>>();
+             var primaryKeys = new LinkedHashMap<String, TreeMap<Integer, String>>();
+             try (var statement = connection.prepareStatement(SCHEMA); var result = statement.executeQuery()) {
+diff --git a/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jConnections.java b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jConnections.java
+new file mode 100644
+index 0000000..3366bb3
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jConnections.java
+@@ -0,0 +1,74 @@
++package com.example.datatrust.executor.neo4j;
++
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.EnvPlaceholders;
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import jakarta.annotation.PreDestroy;
++import java.util.HashMap;
++import java.util.Locale;
++import java.util.Map;
++import org.neo4j.driver.AuthTokens;
++import org.neo4j.driver.Driver;
++import org.neo4j.driver.GraphDatabase;
++import org.springframework.stereotype.Component;
++
++/**
++ * 按 {@code engine_profile} 懒创建并缓存 Neo4j {@link Driver}。
++ *
++ * <p>连接参数来自 pack 的 {@code engines/*.yaml}：uri / username / passwordRef。
++ * 不再依赖 {@code spring.neo4j.*} 全局配置，因此同一进程可以配置多个图引擎。
++ */
++@Component
++public final class Neo4jConnections {
++
++    private final EngineProfileRepository profiles;
++    private final ObjectMapper json;
++    private final EnvPlaceholders placeholders;
++    private final Map<String, Driver> drivers = new HashMap<>();
++
++    public Neo4jConnections(EngineProfileRepository profiles, ObjectMapper json, EnvPlaceholders placeholders) {
++        this.profiles = profiles;
++        this.json = json;
++        this.placeholders = placeholders;
++    }
++
++    public synchronized Driver driver(String engineName) {
++        String key = normalize(engineName);
++        Driver existing = drivers.get(key);
++        if (existing != null) {
++            return existing;
++        }
++        EngineProfile profile = profiles.findByName(key)
++                .filter(EngineProfile::isEnabled)
++                .orElseThrow(() -> new IllegalStateException("引擎 " + key + " 未注册或已禁用"));
++        JsonNode config;
++        try {
++            config = json.readTree(profile.getConfig());
++        } catch (JsonProcessingException ex) {
++            throw new IllegalStateException("引擎 " + key + " 的配置不是合法 JSON", ex);
++        }
++        String uri = placeholders.resolve(config.path("uri").asText("")).trim();
++        String username = placeholders.resolve(config.path("username").asText("")).trim();
++        String passwordRef = config.path("passwordRef").asText("");
++        if (uri.isBlank() || username.isBlank()) {
++            throw new IllegalStateException("引擎 " + key + " 的配置缺少 uri 或 username");
++        }
++        String password = placeholders.resolve(passwordRef);
++        Driver created = GraphDatabase.driver(uri, AuthTokens.basic(username, password));
++        drivers.put(key, created);
++        return created;
++    }
++
++    @PreDestroy
++    public synchronized void close() {
++        drivers.values().forEach(Driver::close);
++        drivers.clear();
++    }
++
++    private static String normalize(String engine) {
++        return engine == null ? "" : engine.trim().toLowerCase(Locale.ROOT);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutor.java b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutor.java
+index f7a3e3a..eb1a895 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutor.java
++++ b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutor.java
+@@ -1,15 +1,13 @@
+ package com.example.datatrust.executor.neo4j;
+ 
+ import com.example.datatrust.config.ExecutorProperties;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+ import com.example.datatrust.executor.spi.QueryExecutor;
+-import com.example.datatrust.executor.spi.QueryLanguage;
++import com.example.datatrust.executor.spi.QueryParameters;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import com.example.datatrust.executor.spi.QueryResult;
+ import java.time.Duration;
+ import java.util.ArrayList;
+-import java.util.HashMap;
+ import java.util.List;
+ import java.util.Map;
+ import org.neo4j.driver.AccessMode;
+@@ -22,25 +20,32 @@ import org.neo4j.driver.exceptions.ServiceUnavailableException;
+ import org.neo4j.driver.summary.QueryType;
+ import org.springframework.stereotype.Component;
+ 
++/**
++ * Neo4j 执行器：连接参数按 {@code request.engine()} 从 {@code engine_profile} 读取。
++ *
++ * <p>Cypher 中的 {@code $name} 参数若在 YAML 中缺省（可选筛选），统一补 {@code null}，
++ * 不再按 caseId 硬编码参数名。
++ */
+ @Component
+ public class Neo4jQueryExecutor implements QueryExecutor {
+-    private final Driver driver;
++    private final Neo4jConnections connections;
+     private final ExecutorProperties defaults;
+ 
+-    public Neo4jQueryExecutor(Driver driver, ExecutorProperties defaults) {
+-        this.driver = driver;
++    public Neo4jQueryExecutor(Neo4jConnections connections, ExecutorProperties defaults) {
++        this.connections = connections;
+         this.defaults = defaults;
+     }
+ 
+     @Override
+-    public EngineType engineType() {
+-        return EngineType.NEO4J;
++    public String engineType() {
++        return "NEO4J";
+     }
+ 
+     @Override
+     public QueryResult execute(QueryRequest request) {
+-        if (request.engine() != engineType() || request.language() != QueryLanguage.CYPHER) {
+-            throw new QueryExecutionException(request.caseId(), engineType(), "Expected Neo4j Cypher", null);
++        String engine = request.engine() == null ? "" : request.engine().trim().toLowerCase();
++        if (!"CYPHER".equalsIgnoreCase(request.language().trim())) {
++            throw new QueryExecutionException(request.caseId(), engine, "Expected Neo4j Cypher", null);
+         }
+         int limit = request.maxRows() > 0 ? request.maxRows() : defaults.maxRows();
+         int timeout = request.timeoutMs() > 0 ? request.timeoutMs() : defaults.defaultTimeoutMs();
+@@ -50,52 +55,39 @@ public class Neo4jQueryExecutor implements QueryExecutor {
+         long start = System.nanoTime();
+         // Use the database parser instead of scanning for keywords in strings/comments.
+         // Never commit a query transaction, including on truncation and exceptions.
+-        try (var session = driver.session(sessionConfig); var tx = session.beginTransaction(config)) {
+-            var params = parameters(request);
+-            var plan = tx.run("EXPLAIN\n" + request.body(), params).consume();
+-            if (plan.queryType() != QueryType.READ_ONLY) {
+-                throw new IllegalArgumentException("Only read-only Cypher is allowed");
++        try {
++            Driver driver = connections.driver(engine);
++            try (var session = driver.session(sessionConfig); var tx = session.beginTransaction(config)) {
++                Map<String, Object> params = QueryParameters.cypher(request.body(), request.parameters());
++                var plan = tx.run("EXPLAIN\n" + request.body(), params).consume();
++                if (plan.queryType() != QueryType.READ_ONLY) {
++                    throw new IllegalArgumentException("Only read-only Cypher is allowed");
++                }
++                var result = tx.run(request.body(), params);
++                var columns = result.keys();
++                var rows = new ArrayList<List<Object>>();
++                while (rows.size() < limit && result.hasNext()) {
++                    var row = result.next();
++                    rows.add(row.values().stream().map(v -> GraphNormalizer.cell(v.asObject())).toList());
++                }
++                boolean truncated = result.hasNext();
++                tx.rollback();
++                return new QueryResult(columns, rows, (System.nanoTime() - start) / 1_000_000, truncated);
+             }
+-            var result = tx.run(request.body(), params);
+-            var columns = result.keys();
+-            var rows = new ArrayList<List<Object>>();
+-            while (rows.size() < limit && result.hasNext()) {
+-                var row = result.next();
+-                rows.add(row.values().stream().map(v -> GraphNormalizer.cell(v.asObject())).toList());
+-            }
+-            boolean truncated = result.hasNext();
+-            tx.rollback();
+-            return new QueryResult(columns, rows, (System.nanoTime() - start) / 1_000_000, truncated);
++        } catch (QueryExecutionException ex) {
++            throw ex;
+         } catch (RuntimeException ex) {
+-            throw failure(request.caseId(), ex);
+-        }
+-    }
+-
+-    private static Map<String, Object> parameters(QueryRequest request) {
+-        var params = new HashMap<>(request.parameters());
+-        // Optional filters in movie-dw are omitted in YAML, while Cypher requires a bound null.
+-        switch (request.caseId()) {
+-            case "B06", "B07" -> {
+-                params.putIfAbsent("person_id", null);
+-                params.putIfAbsent("person_name", null);
+-            }
+-            case "B08", "B09", "S03" -> params.putIfAbsent("genre_id", null);
+-            case "S01" -> {
+-                params.putIfAbsent("entity_id", null);
+-                params.putIfAbsent("tconst", null);
+-            }
+-            default -> { }
++            throw failure(request.caseId(), engine, ex);
+         }
+-        return params;
+     }
+ 
+-    static QueryExecutionException failure(String caseId, RuntimeException ex) {
++    static QueryExecutionException failure(String caseId, String engine, RuntimeException ex) {
+         String code = switch (ex) {
+             case AuthenticationException ignored -> "NEO4J_AUTH";
+             case ServiceUnavailableException ignored -> "NEO4J_CONNECTION";
+             case Neo4jException driverError -> driverError.code();
+             default -> "NEO4J_QUERY";
+         };
+-        return new QueryExecutionException(caseId, EngineType.NEO4J, code + ": " + ex.getMessage(), ex);
++        return new QueryExecutionException(caseId, engine, code + ": " + ex.getMessage(), ex);
+     }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jSchemaIntrospector.java b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jSchemaIntrospector.java
+index 273a432..84e3425 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jSchemaIntrospector.java
++++ b/backend/src/main/java/com/example/datatrust/executor/neo4j/Neo4jSchemaIntrospector.java
+@@ -2,7 +2,6 @@ package com.example.datatrust.executor.neo4j;
+ 
+ import com.example.datatrust.config.ExecutorProperties;
+ import com.example.datatrust.executor.spi.ColumnSchema;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.SchemaIntrospector;
+ import com.example.datatrust.executor.spi.TableSchema;
+ import java.time.Duration;
+@@ -13,55 +12,59 @@ import org.neo4j.driver.Driver;
+ import org.neo4j.driver.SessionConfig;
+ import org.neo4j.driver.TransactionConfig;
+ import org.neo4j.driver.Value;
+-import org.springframework.stereotype.Component;
+ 
+-@Component
+-public class Neo4jSchemaIntrospector implements SchemaIntrospector {
+-    private final Driver driver;
++/** Neo4j 结构自省：按引擎名从 {@code engine_profile} 取连接。 */
++public final class Neo4jSchemaIntrospector implements SchemaIntrospector {
++    private final Neo4jConnections connections;
+     private final ExecutorProperties defaults;
++    private final String engineName;
+ 
+-    public Neo4jSchemaIntrospector(Driver driver, ExecutorProperties defaults) {
+-        this.driver = driver;
++    public Neo4jSchemaIntrospector(Neo4jConnections connections, ExecutorProperties defaults, String engineName) {
++        this.connections = connections;
+         this.defaults = defaults;
++        this.engineName = engineName == null ? "neo4j" : engineName.trim().toLowerCase();
+     }
+ 
+     @Override
+-    public EngineType engineType() {
+-        return EngineType.NEO4J;
++    public String engineType() {
++        return "NEO4J";
+     }
+ 
+     @Override
+     public List<TableSchema> introspect() {
+         var timeout = Duration.ofMillis(defaults.defaultTimeoutMs());
+-        try (var session = driver.session(SessionConfig.defaultConfig())) {
+-            return session.executeRead(tx -> {
+-                var columns = new TreeMap<String, List<ColumnSchema>>();
+-                var result = tx.run("""
+-                        CALL db.schema.nodeTypeProperties()
+-                        YIELD nodeLabels, propertyName, propertyTypes, mandatory
+-                        UNWIND nodeLabels AS label
+-                        RETURN 'node:' + label AS name, propertyName, propertyTypes, mandatory
+-                        UNION
+-                        CALL db.schema.relTypeProperties()
+-                        YIELD relType, propertyName, propertyTypes, mandatory
+-                        RETURN 'rel:' + replace(substring(relType, 1), '`', '') AS name,
+-                               propertyName, propertyTypes, mandatory
+-                        """);
+-                while (result.hasNext()) {
+-                    var row = result.next();
+-                    var fields = columns.computeIfAbsent(row.get("name").asString(), ignored -> new ArrayList<>());
+-                    if (!row.get("propertyName").isNull()) {
+-                        var types = row.get("propertyTypes").asList(Value::asString).stream().sorted().toList();
+-                        fields.add(new ColumnSchema(row.get("propertyName").asString(),
+-                                String.join("|", types), !row.get("mandatory").asBoolean(false)));
++        try {
++            Driver driver = connections.driver(engineName);
++            try (var session = driver.session(SessionConfig.defaultConfig())) {
++                return session.executeRead(tx -> {
++                    var columns = new TreeMap<String, List<ColumnSchema>>();
++                    var result = tx.run("""
++                            CALL db.schema.nodeTypeProperties()
++                            YIELD nodeLabels, propertyName, propertyTypes, mandatory
++                            UNWIND nodeLabels AS label
++                            RETURN 'node:' + label AS name, propertyName, propertyTypes, mandatory
++                            UNION
++                            CALL db.schema.relTypeProperties()
++                            YIELD relType, propertyName, propertyTypes, mandatory
++                            RETURN 'rel:' + replace(substring(relType, 1), '`', '') AS name,
++                                   propertyName, propertyTypes, mandatory
++                            """);
++                    while (result.hasNext()) {
++                        var row = result.next();
++                        var fields = columns.computeIfAbsent(row.get("name").asString(), ignored -> new ArrayList<>());
++                        if (!row.get("propertyName").isNull()) {
++                            var types = row.get("propertyTypes").asList(Value::asString).stream().sorted().toList();
++                            fields.add(new ColumnSchema(row.get("propertyName").asString(),
++                                    String.join("|", types), !row.get("mandatory").asBoolean(false)));
++                        }
+                     }
+-                }
+-                return columns.entrySet().stream().map(entry -> new TableSchema(entry.getKey(),
+-                        entry.getValue().stream().sorted(java.util.Comparator.comparing(ColumnSchema::name)).toList(),
+-                        List.of())).toList();
+-            }, TransactionConfig.builder().withTimeout(timeout).build());
++                    return columns.entrySet().stream().map(entry -> new TableSchema(entry.getKey(),
++                            entry.getValue().stream().sorted(java.util.Comparator.comparing(ColumnSchema::name)).toList(),
++                            List.of())).toList();
++                }, TransactionConfig.builder().withTimeout(timeout).build());
++            }
+         } catch (RuntimeException ex) {
+-            throw Neo4jQueryExecutor.failure("schema", ex);
++            throw Neo4jQueryExecutor.failure("schema", engineName, ex);
+         }
+     }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresConnections.java b/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresConnections.java
+deleted file mode 100644
+index c1f34f4..0000000
+--- a/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresConnections.java
++++ /dev/null
+@@ -1,108 +0,0 @@
+-package com.example.datatrust.executor.postgres;
+-
+-import com.example.datatrust.catalog.EngineProfile;
+-import com.example.datatrust.catalog.EngineProfileRepository;
+-import com.example.datatrust.config.ExecutorProperties;
+-import com.example.datatrust.executor.spi.EngineType;
+-import com.example.datatrust.executor.spi.QueryExecutionException;
+-import com.fasterxml.jackson.core.JsonProcessingException;
+-import com.fasterxml.jackson.databind.ObjectMapper;
+-import com.zaxxer.hikari.HikariConfig;
+-import com.zaxxer.hikari.HikariDataSource;
+-import jakarta.annotation.PreDestroy;
+-import java.sql.Connection;
+-import java.sql.SQLException;
+-import org.springframework.core.env.Environment;
+-import org.springframework.stereotype.Component;
+-
+-/** 首次查询时读取已注册的引擎配置，独立于平台元数据库的连接池。 */
+-@Component
+-public final class PostgresConnections {
+-    private final EngineProfileRepository profiles;
+-    private final ObjectMapper json;
+-    private final Environment environment;
+-    private final ExecutorProperties defaults;
+-    private HikariDataSource pool;
+-
+-    public PostgresConnections(EngineProfileRepository profiles, ObjectMapper json,
+-                           Environment environment, ExecutorProperties defaults) {
+-        this.profiles = profiles;
+-        this.json = json;
+-        this.environment = environment;
+-        this.defaults = defaults;
+-    }
+-
+-    private synchronized HikariDataSource pool() throws SQLException, JsonProcessingException {
+-        if (pool != null) {
+-            return pool;
+-        }
+-        var profile = profiles.findByName("postgres").filter(EngineProfile::isEnabled)
+-                .orElseThrow(() -> new SQLException("PostgreSQL 引擎未注册或已禁用"));
+-        var config = json.readTree(profile.getConfig());
+-        String url = config.path("url").asText("");
+-        String user = config.path("username").asText("");
+-        String ref = config.path("passwordRef").asText("");
+-        if (!url.startsWith("jdbc:postgresql:") || user.isBlank() || !ref.equals("${POSTGRES_PASSWORD}")) {
+-            throw new SQLException("请检查 PostgreSQL 的 url、username、passwordRef");
+-        }
+-        var settings = new HikariConfig();
+-        settings.setPoolName("datatrust-postgres-query");
+-        settings.setJdbcUrl(url);
+-        settings.setUsername(user);
+-        String password = environment.getProperty("POSTGRES_PASSWORD");
+-        if (password == null || password.isBlank()) {
+-            password = environment.getRequiredProperty("datatrust.target.postgres-password");
+-        }
+-        settings.setPassword(password);
+-        settings.setReadOnly(true);
+-        settings.setAutoCommit(false);
+-        settings.setMinimumIdle(0);
+-        settings.setMaximumPoolSize(4);
+-        settings.setConnectionTimeout(10_000);
+-        pool = new HikariDataSource(settings);
+-        return pool;
+-    }
+-
+-    @FunctionalInterface
+-    public interface Read<T> {
+-        T run(Connection connection) throws SQLException;
+-    }
+-
+-    public <T> T read(String caseId, int timeoutMs, Read<T> operation) {
+-        int limit = timeoutMs > 0 ? timeoutMs : defaults.defaultTimeoutMs();
+-        try (Connection connection = pool().getConnection()) {
+-            try {
+-                // 使用事务级设置，毫秒级超时不会泄漏到下一位连接使用者。
+-                try (var statement = connection.createStatement()) {
+-                    statement.execute("SET TRANSACTION READ ONLY");
+-                    statement.execute("SET LOCAL statement_timeout = " + limit);
+-                }
+-                return operation.run(connection);
+-            } finally {
+-                connection.rollback();
+-            }
+-        } catch (Exception failure) {
+-            Throwable cause = failure;
+-            while (cause.getCause() != null && !(cause instanceof SQLException)) {
+-                cause = cause.getCause();
+-            }
+-            String message = "PostgreSQL 查询失败，请检查连接、参数和引擎配置";
+-            if (cause instanceof SQLException sql && sql.getSQLState() != null) {
+-                message = switch (sql.getSQLState()) {
+-                    case "57014" -> "语句超时或取消（" + limit + " ms）";
+-                    case "25006" -> "只读事务禁止写入";
+-                    default -> "PostgreSQL 错误 SQLState=" + sql.getSQLState();
+-                };
+-            }
+-            throw new QueryExecutionException(caseId, EngineType.POSTGRES, message, failure);
+-        }
+-    }
+-
+-    @PreDestroy
+-    public synchronized void close() {
+-        if (pool != null) {
+-            pool.close();
+-            pool = null;
+-        }
+-    }
+-}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/spi/EngineType.java b/backend/src/main/java/com/example/datatrust/executor/spi/EngineType.java
+deleted file mode 100644
+index 49540d9..0000000
+--- a/backend/src/main/java/com/example/datatrust/executor/spi/EngineType.java
++++ /dev/null
+@@ -1,11 +0,0 @@
+-package com.example.datatrust.executor.spi;
+-
+-/**
+- * 目标引擎类型。FIXTURE 不是真实数据库，用于回放已记录结果。
+- */
+-public enum EngineType {
+-    POSTGRES,
+-    HIVE,
+-    NEO4J,
+-    FIXTURE
+-}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/spi/QueryExecutionException.java b/backend/src/main/java/com/example/datatrust/executor/spi/QueryExecutionException.java
+index 539bf3c..7a1a9ef 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/spi/QueryExecutionException.java
++++ b/backend/src/main/java/com/example/datatrust/executor/spi/QueryExecutionException.java
+@@ -6,9 +6,9 @@ package com.example.datatrust.executor.spi;
+ public class QueryExecutionException extends RuntimeException {
+ 
+     private final String caseId;
+-    private final EngineType engine;
++    private final String engine;
+ 
+-    public QueryExecutionException(String caseId, EngineType engine, String message, Throwable cause) {
++    public QueryExecutionException(String caseId, String engine, String message, Throwable cause) {
+         super("case=" + caseId + ", engine=" + engine + ": " + message, cause);
+         this.caseId = caseId;
+         this.engine = engine;
+@@ -18,7 +18,7 @@ public class QueryExecutionException extends RuntimeException {
+         return caseId;
+     }
+ 
+-    public EngineType engine() {
++    public String engine() {
+         return engine;
+     }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/executor/spi/QueryExecutor.java b/backend/src/main/java/com/example/datatrust/executor/spi/QueryExecutor.java
+index 1976e61..8e43036 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/spi/QueryExecutor.java
++++ b/backend/src/main/java/com/example/datatrust/executor/spi/QueryExecutor.java
+@@ -3,8 +3,12 @@ package com.example.datatrust.executor.spi;
+ /**
+  * 查询执行器 SPI。
+  *
+- * <p>实现方：{@code executor.postgres}（M2）、{@code executor.hive}（M3）、
+- * {@code executor.neo4j}（M4）、{@code executor.fixture}（M3）。
++ * <p>实现方：{@code executor.jdbc}（通用 JDBC，type=JDBC）、{@code executor.hive}（type=HIVE）、
++ * {@code executor.neo4j}（type=NEO4J）、{@code executor.fixture}（type=FIXTURE）。
++ *
++ * <p>引擎类型与查询语言都是字符串，不再使用固定枚举：{@code engine_profile.type} 决定路由到哪个执行器，
++ * {@code engine_profile.language} 决定查询语言。新增一种数据库类型只需要增加一个实现类并声明 Bean，
++ * 不需要修改平台代码或 {@code engine.yaml} 的校验白名单。
+  *
+  * <p>实现约束：
+  * <ul>
+@@ -15,7 +19,8 @@ package com.example.datatrust.executor.spi;
+  */
+ public interface QueryExecutor {
+ 
+-    EngineType engineType();
++    /** 该执行器支持的引擎类型（大写字符串，与 {@code engine_profile.type} 对应），例如 {@code JDBC}。 */
++    String engineType();
+ 
+     QueryResult execute(QueryRequest request);
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/executor/spi/QueryLanguage.java b/backend/src/main/java/com/example/datatrust/executor/spi/QueryLanguage.java
+deleted file mode 100644
+index da73945..0000000
+--- a/backend/src/main/java/com/example/datatrust/executor/spi/QueryLanguage.java
++++ /dev/null
+@@ -1,9 +0,0 @@
+-package com.example.datatrust.executor.spi;
+-
+-/**
+- * 查询语言。SQL 覆盖 PostgreSQL / Hive，CYPHER 覆盖 Neo4j。
+- */
+-public enum QueryLanguage {
+-    SQL,
+-    CYPHER
+-}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/spi/QueryParameters.java b/backend/src/main/java/com/example/datatrust/executor/spi/QueryParameters.java
+new file mode 100644
+index 0000000..21d5a06
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/executor/spi/QueryParameters.java
+@@ -0,0 +1,184 @@
++package com.example.datatrust.executor.spi;
++
++import java.util.LinkedHashMap;
++import java.util.Map;
++
++/**
++ * 通用可选参数绑定：扫描查询正文里出现但 YAML 未给出的命名参数，统一补 {@code null}。
++ *
++ * <p>很多用例有「可选筛选条件」（例如按人名、类型过滤），在 {@code suite.yaml} 里不写就是不过滤。
++ * 数据库驱动要求 SQL / Cypher 中出现的每个参数都必须有绑定值，否则直接报错；平台在这里统一补齐，
++ * 执行器不再按 caseId 硬编码参数名。
++ *
++ * <p>扫描时跳过字符串字面量、注释与转义语法：
++ * <ul>
++ *   <li>SQL：{@code :name}，跳过 {@code '...'}、{@code "..."}、{@code --}、{@code /* *\/}、{@code $$...$$}
++ *       与 PostgreSQL 类型转换 {@code ::type}；</li>
++ *   <li>Cypher：{@code $name}，跳过 {@code '...'}、{@code "..."}、反引号标识符、{@code //} 与 {@code /* *\/}。</li>
++ * </ul>
++ */
++public final class QueryParameters {
++
++    private QueryParameters() {
++    }
++
++    /** 返回补齐了缺失 {@code :name} 参数（值为 null）的新 Map，保持已有参数及其顺序。 */
++    public static Map<String, Object> sql(String body, Map<String, Object> supplied) {
++        Map<String, Object> result = copy(supplied);
++        if (body == null || body.isEmpty()) {
++            return result;
++        }
++        int length = body.length();
++        int i = 0;
++        while (i < length) {
++            char c = body.charAt(i);
++            if (c == '\'') {
++                i = skipQuoted(body, i, '\'', false);
++                continue;
++            }
++            if (c == '"') {
++                i = skipQuoted(body, i, '"', false);
++                continue;
++            }
++            if (c == '-' && i + 1 < length && body.charAt(i + 1) == '-') {
++                i = skipLineComment(body, i + 2);
++                continue;
++            }
++            if (c == '/' && i + 1 < length && body.charAt(i + 1) == '*') {
++                i = skipBlockComment(body, i + 2);
++                continue;
++            }
++            if (c == '$') {
++                int after = skipDollarQuoted(body, i);
++                if (after > i) {
++                    i = after;
++                    continue;
++                }
++            }
++            if (c == ':' && i + 1 < length
++                    && body.charAt(i + 1) != ':'
++                    && (i == 0 || body.charAt(i - 1) != ':')
++                    && isIdentifierStart(body.charAt(i + 1))) {
++                int end = i + 2;
++                while (end < length && isIdentifierPart(body.charAt(end))) {
++                    end++;
++                }
++                result.putIfAbsent(body.substring(i + 1, end), null);
++                i = end;
++                continue;
++            }
++            i++;
++        }
++        return result;
++    }
++
++    /** 返回补齐了缺失 {@code $name} 参数（值为 null）的新 Map，保持已有参数及其顺序。 */
++    public static Map<String, Object> cypher(String body, Map<String, Object> supplied) {
++        Map<String, Object> result = copy(supplied);
++        if (body == null || body.isEmpty()) {
++            return result;
++        }
++        int length = body.length();
++        int i = 0;
++        while (i < length) {
++            char c = body.charAt(i);
++            if (c == '\'') {
++                i = skipQuoted(body, i, '\'', true);
++                continue;
++            }
++            if (c == '"') {
++                i = skipQuoted(body, i, '"', true);
++                continue;
++            }
++            if (c == '`') {
++                i = skipQuoted(body, i, '`', true);
++                continue;
++            }
++            if (c == '/' && i + 1 < length && body.charAt(i + 1) == '/') {
++                i = skipLineComment(body, i + 2);
++                continue;
++            }
++            if (c == '/' && i + 1 < length && body.charAt(i + 1) == '*') {
++                i = skipBlockComment(body, i + 2);
++                continue;
++            }
++            if (c == '$' && i + 1 < length && isIdentifierStart(body.charAt(i + 1))) {
++                int end = i + 2;
++                while (end < length && isIdentifierPart(body.charAt(end))) {
++                    end++;
++                }
++                result.putIfAbsent(body.substring(i + 1, end), null);
++                i = end;
++                continue;
++            }
++            i++;
++        }
++        return result;
++    }
++
++    private static Map<String, Object> copy(Map<String, Object> supplied) {
++        return supplied == null ? new LinkedHashMap<>() : new LinkedHashMap<>(supplied);
++    }
++
++    private static int skipQuoted(String body, int start, char quote, boolean backslashEscapes) {
++        int length = body.length();
++        int i = start + 1;
++        while (i < length) {
++            char c = body.charAt(i);
++            if (backslashEscapes && c == '\\' && i + 1 < length) {
++                i += 2;
++                continue;
++            }
++            if (c == quote) {
++                if (i + 1 < length && body.charAt(i + 1) == quote) {
++                    i += 2;
++                    continue;
++                }
++                return i + 1;
++            }
++            i++;
++        }
++        return length;
++    }
++
++    private static int skipLineComment(String body, int start) {
++        int newline = body.indexOf('\n', start);
++        return newline < 0 ? body.length() : newline + 1;
++    }
++
++    private static int skipBlockComment(String body, int start) {
++        int end = body.indexOf("*/", start);
++        return end < 0 ? body.length() : end + 2;
++    }
++
++    /** PostgreSQL dollar-quoted string：{@code $$...$$} 或 {@code $tag$...$tag$}。不是则返回原位置。 */
++    private static int skipDollarQuoted(String body, int start) {
++        int length = body.length();
++        int tagEnd = start + 1;
++        if (tagEnd < length && body.charAt(tagEnd) == '$') {
++            String tag = "$$";
++            int close = body.indexOf(tag, start + 2);
++            return close < 0 ? length : close + 2;
++        }
++        if (tagEnd >= length || !isIdentifierStart(body.charAt(tagEnd))) {
++            return start;
++        }
++        while (tagEnd < length && isIdentifierPart(body.charAt(tagEnd))) {
++            tagEnd++;
++        }
++        if (tagEnd >= length || body.charAt(tagEnd) != '$') {
++            return start;
++        }
++        String tag = body.substring(start, tagEnd + 1);
++        int close = body.indexOf(tag, tagEnd + 1);
++        return close < 0 ? length : close + tag.length();
++    }
++
++    private static boolean isIdentifierStart(char c) {
++        return Character.isLetter(c) || c == '_';
++    }
++
++    private static boolean isIdentifierPart(char c) {
++        return Character.isLetterOrDigit(c) || c == '_';
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/executor/spi/QueryRequest.java b/backend/src/main/java/com/example/datatrust/executor/spi/QueryRequest.java
+index 533014b..a7cd9a5 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/spi/QueryRequest.java
++++ b/backend/src/main/java/com/example/datatrust/executor/spi/QueryRequest.java
+@@ -11,8 +11,8 @@ import java.util.Objects;
+  * <p>契约 v0.1：字段只增不改；新增字段必须提供默认值。
+  *
+  * @param caseId     用例编号，例如 {@code B01}
+- * @param engine     目标引擎
+- * @param language   查询语言
++ * @param engine     目标引擎名（{@code engine_profile.name}，例如 {@code postgres}）
++ * @param language   查询语言（字符串，例如 {@code SQL} / {@code CYPHER}）
+  * @param body       查询正文（SQL 或 Cypher）
+  * @param parameters 绑定参数，值允许为 {@code null}
+  * @param timeoutMs  超时时间，毫秒
+@@ -20,8 +20,8 @@ import java.util.Objects;
+  */
+ public record QueryRequest(
+         String caseId,
+-        EngineType engine,
+-        QueryLanguage language,
++        String engine,
++        String language,
+         String body,
+         Map<String, Object> parameters,
+         int timeoutMs,
+diff --git a/backend/src/main/java/com/example/datatrust/executor/spi/SchemaIntrospector.java b/backend/src/main/java/com/example/datatrust/executor/spi/SchemaIntrospector.java
+index 91eb39f..becd6ba 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/spi/SchemaIntrospector.java
++++ b/backend/src/main/java/com/example/datatrust/executor/spi/SchemaIntrospector.java
+@@ -7,7 +7,8 @@ import java.util.List;
+  */
+ public interface SchemaIntrospector {
+ 
+-    EngineType engineType();
++    /** 该自省器对应的引擎类型（大写字符串，与 {@code engine_profile.type} 对应）。 */
++    String engineType();
+ 
+     List<TableSchema> introspect();
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/issue/IssueService.java b/backend/src/main/java/com/example/datatrust/issue/IssueService.java
+index 11652a3..becba35 100644
+--- a/backend/src/main/java/com/example/datatrust/issue/IssueService.java
++++ b/backend/src/main/java/com/example/datatrust/issue/IssueService.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.issue;
+ 
++import com.example.datatrust.catalog.EngineProfileRepository;
+ import com.example.datatrust.suite.QueryCaseRepository;
+ import com.example.datatrust.suite.TestRun;
+ import com.example.datatrust.suite.TestRunRepository;
+@@ -27,12 +28,12 @@ import org.springframework.transaction.annotation.Transactional;
+ public class IssueService {
+ 
+     private static final Set<String> SEVERITIES = Set.of("HIGH", "MEDIUM", "LOW");
+-    private static final Set<String> ENGINES = Set.of("postgres", "hive", "neo4j");
+ 
+     private final IssueRepository issues;
+     private final IssueEventRepository events;
+     private final QueryCaseRepository cases;
+     private final TestRunRepository runs;
++    private final EngineProfileRepository engines;
+     private final ObjectMapper json;
+ 
+     public IssueService(
+@@ -40,11 +41,13 @@ public class IssueService {
+             IssueEventRepository events,
+             QueryCaseRepository cases,
+             TestRunRepository runs,
++            EngineProfileRepository engines,
+             ObjectMapper json) {
+         this.issues = issues;
+         this.events = events;
+         this.cases = cases;
+         this.runs = runs;
++        this.engines = engines;
+         this.json = json;
+     }
+ 
+@@ -186,15 +189,15 @@ public class IssueService {
+         return normalized;
+     }
+ 
+-    private static String normalizeEngine(String raw) {
++    private String normalizeEngine(String raw) {
+         String engine = trimToNull(raw);
+         if (engine == null) {
+             return null;
+         }
+         String normalized = engine.toLowerCase(Locale.ROOT);
+-        if (!ENGINES.contains(normalized)) {
++        if (engines.findByName(normalized).isEmpty()) {
+             throw new ApiException(ErrorCode.INVALID_REQUEST,
+-                    "engine 只能是 postgres / hive / neo4j，收到：" + raw, Map.of("engine", raw));
++                    "未知引擎：" + raw + "（先导入 engines/*.yaml）", Map.of("engine", raw));
+         }
+         return normalized;
+     }
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CasePlan.java b/backend/src/main/java/com/example/datatrust/suite/CasePlan.java
+index 9315f6b..752d2c2 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/CasePlan.java
++++ b/backend/src/main/java/com/example/datatrust/suite/CasePlan.java
+@@ -1,7 +1,6 @@
+ package com.example.datatrust.suite;
+ 
+ import com.example.datatrust.compare.CompareOptions;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ 
+ /**
+@@ -15,7 +14,7 @@ public record CasePlan(
+         long queryCaseId,
+         String caseId,
+         String engine,
+-        EngineType engineType,
++        String engineType,
+         QueryRequest request,
+         GoldenCase golden,
+         CompareOptions options
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java b/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java
+index f250f15..4fec861 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java
++++ b/backend/src/main/java/com/example/datatrust/suite/CasePlanner.java
+@@ -5,8 +5,6 @@ import com.example.datatrust.catalog.EngineProfileRepository;
+ import com.example.datatrust.compare.CompareOptions;
+ import com.example.datatrust.compare.NullPolicy;
+ import com.example.datatrust.config.PackLocator;
+-import com.example.datatrust.executor.spi.EngineType;
+-import com.example.datatrust.executor.spi.QueryLanguage;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import com.fasterxml.jackson.core.type.TypeReference;
+ import com.fasterxml.jackson.databind.JsonNode;
+@@ -51,11 +49,16 @@ public class CasePlanner {
+ 
+     public CasePlan plan(TestSuite suite, QueryCase queryCase, String engine) {
+         String normalizedEngine = normalizeEngine(engine);
+-        EngineType engineType = engineType(normalizedEngine);
+         Path packDir = packDir(suite);
+ 
+         JsonNode definition = readJson(queryCase.getDefinition(), "用例 " + queryCase.getQueryId());
+         JsonNode implementation = findImplementation(definition, queryCase.getQueryId(), normalizedEngine);
++        EngineProfile profile = engines.findByName(normalizedEngine)
++                .filter(EngineProfile::isEnabled)
++                .orElseThrow(() -> new CasePlanningException("引擎 " + normalizedEngine
++                        + " 未注册或已禁用：检查 packs/*/engines/" + normalizedEngine + ".yaml 是否已导入"));
++        String engineType = normalizeType(profile.getType(), normalizedEngine);
++        String language = language(implementation, profile, normalizedEngine);
+ 
+         String relativeFile = implementation.path("file").asText("");
+         if (relativeFile.isBlank()) {
+@@ -68,12 +71,11 @@ public class CasePlanner {
+         verifyOutputColumns(queryCase, definition, golden);
+ 
+         Map<String, Object> params = toMap(definition.path("params"));
+-        EngineLimits limits = limits(normalizedEngine, suite);
+-        QueryLanguage language = language(implementation, normalizedEngine);
++        EngineLimits limits = limits(profile, suite, normalizedEngine);
+ 
+         QueryRequest request = new QueryRequest(
+                 queryCase.getQueryId(),
+-                engineType,
++                normalizedEngine,
+                 language,
+                 body,
+                 params,
+@@ -198,20 +200,17 @@ public class CasePlanner {
+     // 取值
+     // ------------------------------------------------------------------
+ 
+-    private EngineLimits limits(String engine, TestSuite suite) {
++    private EngineLimits limits(EngineProfile profile, TestSuite suite, String engine) {
+         JsonNode defaults = readJson(suite.getDefinition(), "套件 " + suite.getName()).path("defaults");
+         int timeoutMs = defaults.path("timeoutMs").asInt(DEFAULT_TIMEOUT_MS);
+         int maxRows = defaults.path("maxRows").asInt(DEFAULT_MAX_ROWS);
+ 
+-        EngineProfile profile = engines.findByName(engine).orElse(null);
+-        if (profile != null) {
+-            JsonNode config = readJson(profile.getConfig(), "引擎 " + engine);
+-            if (config.path("timeoutMs").isNumber()) {
+-                timeoutMs = config.path("timeoutMs").asInt(timeoutMs);
+-            }
+-            if (config.path("maxRows").isNumber()) {
+-                maxRows = config.path("maxRows").asInt(maxRows);
+-            }
++        JsonNode config = readJson(profile.getConfig(), "引擎 " + engine);
++        if (config.path("timeoutMs").isNumber()) {
++            timeoutMs = config.path("timeoutMs").asInt(timeoutMs);
++        }
++        if (config.path("maxRows").isNumber()) {
++            maxRows = config.path("maxRows").asInt(maxRows);
+         }
+         return new EngineLimits(timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS,
+                 maxRows > 0 ? maxRows : DEFAULT_MAX_ROWS);
+@@ -225,13 +224,19 @@ public class CasePlanner {
+                 defaults.path("mapByColumnName").asBoolean(true), NullPolicy.NULL_EQUALS_NULL);
+     }
+ 
+-    private static QueryLanguage language(JsonNode implementation, String engine) {
+-        String raw = implementation.path("language").asText("SQL").trim().toUpperCase(Locale.ROOT);
+-        return switch (raw) {
+-            case "CYPHER" -> QueryLanguage.CYPHER;
+-            case "SQL" -> QueryLanguage.SQL;
+-            default -> throw new CasePlanningException("引擎 " + engine + " 的 language 非法：" + raw);
+-        };
++    private static String language(JsonNode implementation, EngineProfile profile, String engine) {
++        String profileLanguage = profile.getLanguage() == null
++                ? ""
++                : profile.getLanguage().trim().toUpperCase(Locale.ROOT);
++        if (profileLanguage.isBlank()) {
++            throw new CasePlanningException("引擎 " + engine + " 的 language 为空");
++        }
++        String declared = implementation.path("language").asText("").trim();
++        if (!declared.isBlank() && !declared.equalsIgnoreCase(profileLanguage)) {
++            throw new CasePlanningException("引擎 " + engine + " 的 language 声明不一致：suite.yaml="
++                    + declared + "，engine.yaml=" + profileLanguage);
++        }
++        return profileLanguage;
+     }
+ 
+     private static String normalizeEngine(String engine) {
+@@ -241,13 +246,11 @@ public class CasePlanner {
+         return engine.trim().toLowerCase(Locale.ROOT);
+     }
+ 
+-    private static EngineType engineType(String engine) {
+-        return switch (engine) {
+-            case "postgres" -> EngineType.POSTGRES;
+-            case "hive" -> EngineType.HIVE;
+-            case "neo4j" -> EngineType.NEO4J;
+-            default -> throw new CasePlanningException("未知引擎：" + engine);
+-        };
++    private static String normalizeType(String type, String engine) {
++        if (type == null || type.isBlank()) {
++            throw new CasePlanningException("引擎 " + engine + " 的 type 为空");
++        }
++        return type.trim().toUpperCase(Locale.ROOT);
+     }
+ 
+     private Map<String, Object> toMap(JsonNode node) {
+diff --git a/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java b/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java
+index 6ef464a..db10f03 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java
++++ b/backend/src/main/java/com/example/datatrust/suite/CaseRunner.java
+@@ -5,15 +5,15 @@ import com.example.datatrust.compare.ComparisonInput;
+ import com.example.datatrust.compare.ComparisonOutcome;
+ import com.example.datatrust.compare.KeyedComparisonEngine;
+ import com.example.datatrust.executor.fixture.FixtureMissingException;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.EvidenceSource;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+ import com.example.datatrust.executor.spi.QueryExecutor;
+ import com.example.datatrust.executor.spi.QueryResult;
+ import com.example.datatrust.web.ApiException;
+ import com.example.datatrust.web.ErrorCode;
+-import java.util.EnumMap;
++import java.util.HashMap;
+ import java.util.List;
++import java.util.Locale;
+ import java.util.Map;
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+@@ -40,7 +40,7 @@ public class CaseRunner {
+     private final CasePlanner planner;
+     private final ResultRecorder recorder;
+     private final ObjectProvider<ComparisonEngine> comparison;
+-    private final Map<EngineType, QueryExecutor> executors = new EnumMap<>(EngineType.class);
++    private final Map<String, QueryExecutor> executors = new HashMap<>();
+ 
+     public CaseRunner(
+             TestRunRepository runs,
+@@ -57,10 +57,11 @@ public class CaseRunner {
+         this.recorder = recorder;
+         this.comparison = comparison;
+         for (QueryExecutor executor : executorBeans) {
+-            QueryExecutor previous = executors.putIfAbsent(executor.engineType(), executor);
++            String type = normalizeType(executor.engineType());
++            QueryExecutor previous = executors.putIfAbsent(type, executor);
+             if (previous != null) {
+-                log.warn("引擎 {} 有多个执行器，使用 {}，忽略 {}",
+-                        executor.engineType(),
++                log.warn("引擎类型 {} 有多个执行器，使用 {}，忽略 {}",
++                        type,
+                         previous.getClass().getSimpleName(),
+                         executor.getClass().getSimpleName());
+             }
+@@ -90,7 +91,7 @@ public class CaseRunner {
+             return error(run, queryCase, normalizedEngine, ex.getMessage());
+         }
+ 
+-        QueryExecutor executor = executors.get(plan.engineType());
++        QueryExecutor executor = executors.get(normalizeType(plan.engineType()));
+         if (executor == null) {
+             return error(run, queryCase, normalizedEngine,
+                     "没有可用的 " + normalizedEngine + " 执行器（尚未交付或未注册为 Spring Bean）");
+@@ -149,6 +150,10 @@ public class CaseRunner {
+                 outcome.pass() ? null : "结果与 golden 不一致");
+     }
+ 
++    private static String normalizeType(String type) {
++        return type == null ? "" : type.trim().toUpperCase(Locale.ROOT);
++    }
++
+     private CaseOutcome error(TestRun run, QueryCase queryCase, String engine, String message) {
+         TestResult saved = recorder.recordError(run.getId(), queryCase.getId(), engine, message);
+         return new CaseOutcome(
+diff --git a/backend/src/main/resources/application.yml b/backend/src/main/resources/application.yml
+index da31e35..58e1653 100644
+--- a/backend/src/main/resources/application.yml
++++ b/backend/src/main/resources/application.yml
+@@ -24,13 +24,6 @@ spring:
+     locations: classpath:db/migration
+     baseline-on-migrate: false
+ 
+-  # Neo4j 只读目标库。默认值与 docker/docker-compose.yml 保持一致。
+-  neo4j:
+-    uri: ${DATATRUST_NEO4J_URI:bolt://localhost:7687}
+-    authentication:
+-      username: ${DATATRUST_NEO4J_USER:neo4j}
+-      password: ${DATATRUST_NEO4J_PASSWORD:datatrust123}
+-
+   # 本地默认使用内嵌 ActiveMQ（vm://），无需额外容器。
+   # docker compose 环境用 DATATRUST_BROKER_URL=tcp://localhost:61616 覆盖。
+   activemq:
+diff --git a/backend/src/test/java/com/example/datatrust/assertion/AssertionExecutorTest.java b/backend/src/test/java/com/example/datatrust/assertion/AssertionExecutorTest.java
+index 112224d..75d2a07 100644
+--- a/backend/src/test/java/com/example/datatrust/assertion/AssertionExecutorTest.java
++++ b/backend/src/test/java/com/example/datatrust/assertion/AssertionExecutorTest.java
+@@ -6,8 +6,9 @@ import static org.mockito.Mockito.when;
+ 
+ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.EnvPlaceholders;
+ import com.example.datatrust.config.ExecutorProperties;
+-import com.example.datatrust.executor.postgres.PostgresConnections;
++import com.example.datatrust.executor.jdbc.JdbcConnections;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import java.math.BigDecimal;
+ import java.sql.DriverManager;
+@@ -30,7 +31,7 @@ class AssertionExecutorTest {
+     static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:16-alpine");
+ 
+     private static final ExecutorProperties DEFAULTS = new ExecutorProperties(10_000, 100);
+-    private static PostgresConnections connections;
++    private static JdbcConnections connections;
+     private static AssertionExecutor executor;
+ 
+     @BeforeAll
+@@ -54,15 +55,15 @@ class AssertionExecutorTest {
+         executor = new AssertionExecutor(connections, DEFAULTS);
+     }
+ 
+-    static PostgresConnections connect(String url, String user, String password) throws Exception {
++    static JdbcConnections connect(String url, String user, String password) throws Exception {
+         var repo = mock(EngineProfileRepository.class);
+         var json = new ObjectMapper();
+         var profile = new EngineProfile();
+         profile.setConfig(json.writeValueAsString(Map.of("url", url, "username", user,
+                 "passwordRef", "${POSTGRES_PASSWORD}")));
+         when(repo.findByName("postgres")).thenReturn(Optional.of(profile));
+-        return new PostgresConnections(repo, json,
+-                new MockEnvironment().withProperty("POSTGRES_PASSWORD", password), DEFAULTS);
++        return new JdbcConnections(repo, json,
++                new EnvPlaceholders(new MockEnvironment().withProperty("POSTGRES_PASSWORD", password)), DEFAULTS);
+     }
+ 
+     @AfterAll
+@@ -188,8 +189,8 @@ class AssertionExecutorTest {
+         // 没有注册 postgres 引擎配置：连接不可用，整批 SKIPPED 而不是逐条重试超时
+         var repo = mock(EngineProfileRepository.class);
+         when(repo.findByName("postgres")).thenReturn(Optional.empty());
+-        var offline = new PostgresConnections(repo, new ObjectMapper(),
+-                new MockEnvironment().withProperty("POSTGRES_PASSWORD", "x"), DEFAULTS);
++        var offline = new JdbcConnections(repo, new ObjectMapper(),
++                new EnvPlaceholders(new MockEnvironment().withProperty("POSTGRES_PASSWORD", "x")), DEFAULTS);
+         try {
+             var skipped = new AssertionExecutor(offline, DEFAULTS).execute(List.of(
+                     rule("a", RuleType.NULL_RATE, "review.rating", nullRate("0.0")),
+diff --git a/backend/src/test/java/com/example/datatrust/assertion/AssertionSampleIT.java b/backend/src/test/java/com/example/datatrust/assertion/AssertionSampleIT.java
+index a0d8568..7f9bb1e 100644
+--- a/backend/src/test/java/com/example/datatrust/assertion/AssertionSampleIT.java
++++ b/backend/src/test/java/com/example/datatrust/assertion/AssertionSampleIT.java
+@@ -6,10 +6,11 @@ import static org.mockito.Mockito.when;
+ 
+ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.EnvPlaceholders;
+ import com.example.datatrust.config.ExecutorProperties;
+ import com.example.datatrust.config.PackLocator;
+ import com.example.datatrust.config.PackProperties;
+-import com.example.datatrust.executor.postgres.PostgresConnections;
++import com.example.datatrust.executor.jdbc.JdbcConnections;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+ import java.nio.file.Path;
+@@ -29,7 +30,7 @@ import org.springframework.core.env.StandardEnvironment;
+ class AssertionSampleIT {
+ 
+     private final Path pack = Path.of("../packs/movie-dw");
+-    private PostgresConnections connections;
++    private JdbcConnections connections;
+ 
+     @BeforeAll
+     void openSample() throws Exception {
+@@ -37,6 +38,10 @@ class AssertionSampleIT {
+                 .readTree(pack.resolve("engines/postgres.yaml").toFile()).required("engine");
+         var json = new ObjectMapper();
+         var profile = new EngineProfile();
++        profile.setName("postgres");
++        profile.setType("JDBC");
++        profile.setLanguage("SQL");
++        profile.setEnabled(true);
+         profile.setConfig(json.writeValueAsString(Map.of(
+                 "url", config.required("url").asText(),
+                 "username", config.required("username").asText(),
+@@ -45,7 +50,7 @@ class AssertionSampleIT {
+                 "maxRows", config.required("maxRows").asInt())));
+         var profiles = mock(EngineProfileRepository.class);
+         when(profiles.findByName("postgres")).thenReturn(Optional.of(profile));
+-        connections = new PostgresConnections(profiles, json, new StandardEnvironment(),
++        connections = new JdbcConnections(profiles, json, new EnvPlaceholders(new StandardEnvironment()),
+                 new ExecutorProperties(60_000, 10_000));
+     }
+ 
+diff --git a/backend/src/test/java/com/example/datatrust/catalog/EngineRegistryTest.java b/backend/src/test/java/com/example/datatrust/catalog/EngineRegistryTest.java
+index fc0fa58..8d9912d 100644
+--- a/backend/src/test/java/com/example/datatrust/catalog/EngineRegistryTest.java
++++ b/backend/src/test/java/com/example/datatrust/catalog/EngineRegistryTest.java
+@@ -78,11 +78,33 @@ class EngineRegistryTest {
+     }
+ 
+     @Test
+-    void rejectsWritableOrUnknownEngine() throws IOException {
++    void acceptsNewEngineTypeWithoutCodeChanges() throws IOException {
++        writePack("demo", "mysql.yaml", """
++                engine:
++                  name: mysql
++                  type: mysql
++                  language: sql
++                  url: jdbc:mysql://localhost/db
++                  username: reader
++                  password: ${MYSQL_PASSWORD}
++                  readOnly: true
++                """);
++        EngineProfileRepository repository = repository();
++
++        EngineRegistry.RegistrationReport report = registry(repository).register(List.of(root.resolve("demo")));
++
++        assertThat(report.created()).isEqualTo(1);
++        assertThat(report.problems()).isEmpty();
++        EngineProfile saved = capture(repository, "mysql");
++        assertThat(saved.getType()).isEqualTo("MYSQL");
++        assertThat(saved.getLanguage()).isEqualTo("SQL");
++    }
++
++    @Test
++    void rejectsWritableOrIncompleteEngine() throws IOException {
+         writePack("demo", "bad.yaml", """
+                 engine:
+                   name: bad
+-                  type: MYSQL
+                   language: SQL
+                   url: jdbc:mysql://localhost/db
+                   readOnly: true
+diff --git a/backend/src/test/java/com/example/datatrust/executor/fixture/FixtureQueryExecutorTest.java b/backend/src/test/java/com/example/datatrust/executor/fixture/FixtureQueryExecutorTest.java
+index 004e1bd..7bd2526 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/fixture/FixtureQueryExecutorTest.java
++++ b/backend/src/test/java/com/example/datatrust/executor/fixture/FixtureQueryExecutorTest.java
+@@ -5,9 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
+ 
+ import com.example.datatrust.config.PackLocator;
+ import com.example.datatrust.config.PackProperties;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+-import com.example.datatrust.executor.spi.QueryLanguage;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import com.example.datatrust.executor.spi.QueryResult;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+@@ -38,7 +36,7 @@ class FixtureQueryExecutorTest {
+     }
+ 
+     private static QueryRequest hiveRequest(String sql) {
+-        return new QueryRequest("B01", EngineType.HIVE, QueryLanguage.SQL, sql, Map.of(), 60_000, 10_000);
++        return new QueryRequest("B01", "hive", "SQL", sql, Map.of(), 60_000, 10_000);
+     }
+ 
+     private void writeFixture(String caseId, String sql, String source, String queryHash, String rowsJson) throws IOException {
+diff --git a/backend/src/test/java/com/example/datatrust/executor/fixture/RecordedHiveFixturesTest.java b/backend/src/test/java/com/example/datatrust/executor/fixture/RecordedHiveFixturesTest.java
+index 3b1b806..72df7a2 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/fixture/RecordedHiveFixturesTest.java
++++ b/backend/src/test/java/com/example/datatrust/executor/fixture/RecordedHiveFixturesTest.java
+@@ -5,8 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
+ import com.example.datatrust.compare.ValueEquality;
+ import com.example.datatrust.config.PackLocator;
+ import com.example.datatrust.config.PackProperties;
+-import com.example.datatrust.executor.spi.EngineType;
+-import com.example.datatrust.executor.spi.QueryLanguage;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import com.example.datatrust.executor.spi.QueryResult;
+ import com.fasterxml.jackson.core.type.TypeReference;
+@@ -38,7 +36,7 @@ class RecordedHiveFixturesTest {
+         for (String caseId : CASES) {
+             String sql = Files.readString(pack.resolve("queries/hive/" + caseId + ".sql"));
+             QueryRequest request = new QueryRequest(
+-                    caseId, EngineType.HIVE, QueryLanguage.SQL, sql, Map.of(), 180_000, 10_000);
++                    caseId, "hive", "SQL", sql, Map.of(), 180_000, 10_000);
+ 
+             QueryResult result = executor.execute(request);
+ 
+diff --git a/backend/src/test/java/com/example/datatrust/executor/hive/HiveQueryExecutorTest.java b/backend/src/test/java/com/example/datatrust/executor/hive/HiveQueryExecutorTest.java
+index 33f824a..f86c779 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/hive/HiveQueryExecutorTest.java
++++ b/backend/src/test/java/com/example/datatrust/executor/hive/HiveQueryExecutorTest.java
+@@ -13,11 +13,10 @@ import static org.mockito.Mockito.when;
+ 
+ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.EnvPlaceholders;
+ import com.example.datatrust.config.ExecutorProperties;
+ import com.example.datatrust.executor.fixture.FixtureQueryExecutor;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+-import com.example.datatrust.executor.spi.QueryLanguage;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import com.example.datatrust.executor.spi.QueryResult;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+@@ -34,6 +33,7 @@ import java.util.concurrent.TimeUnit;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Test;
+ import org.mockito.ArgumentCaptor;
++import org.springframework.mock.env.MockEnvironment;
+ 
+ /**
+  * Hive 执行器：JDBC 结果映射、行数截断、证据来源、只读保护、超时、fixture 模式。
+@@ -64,11 +64,12 @@ class HiveQueryExecutorTest {
+     }
+ 
+     private HiveQueryExecutor executor(HiveQueryExecutor.ConnectionOpener opener) {
+-        return new HiveQueryExecutor(engines, json, defaults, fixtures, opener);
++        return new HiveQueryExecutor(engines, json, defaults, fixtures, opener,
++                new EnvPlaceholders(new MockEnvironment()));
+     }
+ 
+     private static QueryRequest request(String sql, int maxRows, int timeoutMs) {
+-        return new QueryRequest("B01", EngineType.HIVE, QueryLanguage.SQL, sql,
++        return new QueryRequest("B01", "hive", "SQL", sql,
+                 Map.of("year_from", 1900, "year_to", 2030), timeoutMs, maxRows);
+     }
+ 
+@@ -195,9 +196,10 @@ class HiveQueryExecutorTest {
+ 
+     @Test
+     void passwordRefResolvesEnvironmentDefaultsWithoutLeakingIntoTheCallSite() {
+-        assertThat(HiveQueryExecutor.resolvePasswordRef("${HIVE_PASSWORD_NOT_SET_ANYWHERE:}")).isEmpty();
+-        assertThat(HiveQueryExecutor.resolvePasswordRef("${HIVE_PASSWORD_NOT_SET_ANYWHERE:fallback}"))
++        var placeholders = new EnvPlaceholders(new MockEnvironment());
++        assertThat(placeholders.resolve("${HIVE_PASSWORD_NOT_SET_ANYWHERE:}")).isEmpty();
++        assertThat(placeholders.resolve("${HIVE_PASSWORD_NOT_SET_ANYWHERE:fallback}"))
+                 .isEqualTo("fallback");
+-        assertThat(HiveQueryExecutor.resolvePasswordRef("plain-secret")).isEqualTo("plain-secret");
++        assertThat(placeholders.resolve("plain-secret")).isEqualTo("plain-secret");
+     }
+ }
+diff --git a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java
+index d678a35..7d66b51 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java
++++ b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java
+@@ -2,22 +2,28 @@ package com.example.datatrust.executor.neo4j;
+ 
+ import static org.assertj.core.api.Assertions.assertThat;
+ import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
+ 
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.EnvPlaceholders;
+ import com.example.datatrust.config.ExecutorProperties;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+-import com.example.datatrust.executor.spi.QueryLanguage;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import com.example.datatrust.suite.SuiteYamlParser;
++import com.fasterxml.jackson.databind.ObjectMapper;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
+ import java.util.Map;
++import java.util.Optional;
+ import org.junit.jupiter.api.AfterAll;
+ import org.junit.jupiter.api.BeforeAll;
+ import org.junit.jupiter.api.Test;
+ import org.neo4j.driver.AuthTokens;
+ import org.neo4j.driver.Driver;
+ import org.neo4j.driver.GraphDatabase;
++import org.springframework.mock.env.MockEnvironment;
+ import org.testcontainers.containers.Neo4jContainer;
+ import org.testcontainers.junit.jupiter.Container;
+ import org.testcontainers.junit.jupiter.Testcontainers;
+@@ -28,12 +34,29 @@ class Neo4jExecutorTest {
+     static final Neo4jContainer<?> GRAPH = new Neo4jContainer<>("neo4j:5.26-community").withRandomPassword();
+     static final ExecutorProperties DEFAULTS = new ExecutorProperties(30000, 2);
+     static Driver driver;
++    static Neo4jConnections connections;
+     static Neo4jQueryExecutor executor;
++    static Neo4jSchemaIntrospector introspector;
+ 
+     @BeforeAll
+-    static void seed() {
++    static void seed() throws Exception {
+         driver = GraphDatabase.driver(GRAPH.getBoltUrl(), AuthTokens.basic("neo4j", GRAPH.getAdminPassword()));
+-        executor = new Neo4jQueryExecutor(driver, DEFAULTS);
++        var json = new ObjectMapper();
++        var profile = new EngineProfile();
++        profile.setName("neo4j");
++        profile.setType("NEO4J");
++        profile.setLanguage("CYPHER");
++        profile.setEnabled(true);
++        profile.setConfig(json.writeValueAsString(Map.of(
++                "uri", GRAPH.getBoltUrl(),
++                "username", "neo4j",
++                "passwordRef", "${NEO4J_PASSWORD}")));
++        var repo = mock(EngineProfileRepository.class);
++        when(repo.findByName("neo4j")).thenReturn(Optional.of(profile));
++        connections = new Neo4jConnections(repo, json,
++                new EnvPlaceholders(new MockEnvironment().withProperty("NEO4J_PASSWORD", GRAPH.getAdminPassword())));
++        executor = new Neo4jQueryExecutor(connections, DEFAULTS);
++        introspector = new Neo4jSchemaIntrospector(connections, DEFAULTS, "neo4j");
+         try (var session = driver.session()) {
+             session.run("""
+                     CREATE (:Person {name:'A', person_id:'p1'})-[:ACTED_IN {ordering:'2'}]->
+@@ -44,11 +67,12 @@ class Neo4jExecutorTest {
+ 
+     @AfterAll
+     static void close() {
++        if (connections != null) connections.close();
+         if (driver != null) driver.close();
+     }
+ 
+     private QueryRequest request(String body, int limit) {
+-        return new QueryRequest("test", EngineType.NEO4J, QueryLanguage.CYPHER, body, Map.of("n", 3), 0, limit);
++        return new QueryRequest("test", "neo4j", "CYPHER", body, Map.of("n", 3), 0, limit);
+     }
+ 
+     @Test
+@@ -87,7 +111,7 @@ class Neo4jExecutorTest {
+ 
+     @Test
+     void introspectsBothNodesAndRelationships() {
+-        var schema = new Neo4jSchemaIntrospector(driver, DEFAULTS).introspect();
++        var schema = introspector.introspect();
+         assertThat(schema).extracting(t -> t.name()).contains("node:Person", "node:Entity", "rel:ACTED_IN");
+         assertThat(schema.stream().filter(t -> t.name().equals("node:Entity")).findFirst().orElseThrow().columns())
+                 .extracting(c -> c.name()).containsExactly("entity_id", "year");
+@@ -101,8 +125,8 @@ class Neo4jExecutorTest {
+         for (var item : suite.cases()) {
+             for (var impl : item.implementations()) {
+                 if (!"neo4j".equals(impl.engine())) continue;
+-                var result = executor.execute(new QueryRequest(item.queryId(), EngineType.NEO4J,
+-                        QueryLanguage.CYPHER, Files.readString(pack.resolve(impl.file())), item.params(), 0, 0));
++                var result = executor.execute(new QueryRequest(item.queryId(), "neo4j",
++                        "CYPHER", Files.readString(pack.resolve(impl.file())), item.params(), 0, 0));
+                 assertThat(result.columns()).as(item.queryId()).containsExactlyElementsOf(item.output());
+                 assertThat(result.evidenceSource()).isEqualTo("LIVE");
+                 if (item.queryId().equals("B01")) assertThat(result.rows().getFirst()).containsExactly(2008L, 1L);
+diff --git a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutorTest.java b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutorTest.java
+index 1cfc64f..475f602 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutorTest.java
++++ b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jQueryExecutorTest.java
+@@ -9,9 +9,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
+ import static org.mockito.Mockito.when;
+ 
+ import com.example.datatrust.config.ExecutorProperties;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+-import com.example.datatrust.executor.spi.QueryLanguage;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import java.time.Duration;
+ import java.util.Map;
+@@ -25,15 +23,18 @@ import org.neo4j.driver.TransactionConfig;
+ import org.neo4j.driver.exceptions.ServiceUnavailableException;
+ 
+ class Neo4jQueryExecutorTest {
++    private final Neo4jConnections connections = mock(Neo4jConnections.class);
+     private final Driver driver = mock(Driver.class);
+-    private final Neo4jQueryExecutor executor = new Neo4jQueryExecutor(driver, new ExecutorProperties(0, 0));
++    private final Neo4jQueryExecutor executor =
++            new Neo4jQueryExecutor(connections, new ExecutorProperties(0, 0));
+ 
+     @Test
+     void passesReadModeAndTimeoutToDriverAndClosesSessionOnFailure() {
++        when(connections.driver("neo4j")).thenReturn(driver);
+         Session session = mock(Session.class);
+         when(driver.session(any(SessionConfig.class))).thenReturn(session);
+         when(session.beginTransaction(any(TransactionConfig.class))).thenThrow(new ServiceUnavailableException("offline"));
+-        var request = new QueryRequest("B01", EngineType.NEO4J, QueryLanguage.CYPHER, "RETURN 1", Map.of(), 2345, 1);
++        var request = new QueryRequest("B01", "neo4j", "CYPHER", "RETURN 1", Map.of(), 2345, 1);
+         assertThatThrownBy(() -> executor.execute(request)).isInstanceOf(QueryExecutionException.class)
+                 .hasMessageContaining("B01").hasMessageContaining("NEO4J_CONNECTION").hasCauseInstanceOf(ServiceUnavailableException.class);
+         var mode = ArgumentCaptor.forClass(SessionConfig.class);
+@@ -47,8 +48,9 @@ class Neo4jQueryExecutorTest {
+ 
+     @Test
+     void rejectsWrongLanguageBeforeOpeningSession() {
+-        var request = new QueryRequest("X", EngineType.NEO4J, QueryLanguage.SQL, "SELECT 1", Map.of(), 0, 0);
++        var request = new QueryRequest("X", "neo4j", "SQL", "SELECT 1", Map.of(), 0, 0);
+         assertThatThrownBy(() -> executor.execute(request)).isInstanceOf(QueryExecutionException.class);
++        verifyNoInteractions(connections);
+         verifyNoInteractions(driver);
+     }
+ }
+diff --git a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java
+index 631e604..dcf1222 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java
++++ b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java
+@@ -3,15 +3,19 @@ package com.example.datatrust.executor.neo4j;
+ import static org.assertj.core.api.Assertions.assertThat;
+ import static org.junit.jupiter.api.DynamicTest.dynamicTest;
+ 
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
+ import com.example.datatrust.compare.ValueEquality;
+ import com.example.datatrust.suite.CasePlanner;
+ import com.example.datatrust.suite.QueryCaseRepository;
+ import com.example.datatrust.suite.SuiteImportService;
++import com.fasterxml.jackson.databind.ObjectMapper;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
+ import java.time.Duration;
+ import java.util.ArrayList;
+ import java.util.List;
++import java.util.Map;
+ import org.junit.jupiter.api.DynamicTest;
+ import org.junit.jupiter.api.TestFactory;
+ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+@@ -54,15 +58,14 @@ class Neo4jSampleIT {
+         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+         registry.add("spring.datasource.username", POSTGRES::getUsername);
+         registry.add("spring.datasource.password", POSTGRES::getPassword);
+-        registry.add("spring.neo4j.uri", GRAPH::getBoltUrl);
+-        registry.add("spring.neo4j.authentication.username", () -> "neo4j");
+-        registry.add("spring.neo4j.authentication.password", GRAPH::getAdminPassword);
+     }
+ 
+     @Autowired SuiteImportService suites;
+     @Autowired QueryCaseRepository cases;
+     @Autowired CasePlanner planner;
+     @Autowired Neo4jQueryExecutor executor;
++    @Autowired EngineProfileRepository engineProfiles;
++    @Autowired ObjectMapper json;
+ 
+     private static Neo4jContainer<?> sampleGraph() {
+         var graph = new Neo4jContainer<>("neo4j:5.26-community").withRandomPassword()
+@@ -78,7 +81,14 @@ class Neo4jSampleIT {
+     }
+ 
+     @TestFactory
+-    List<DynamicTest> compareAllQueries() {
++    List<DynamicTest> compareAllQueries() throws Exception {
++        var profile = engineProfiles.findByName("neo4j").orElseThrow();
++        profile.setConfig(json.writeValueAsString(Map.of(
++                "uri", GRAPH.getBoltUrl(),
++                "username", "neo4j",
++                "passwordRef", GRAPH.getAdminPassword(),
++                "dataset", "movie_dw")));
++        engineProfiles.save(profile);
+         var suite = suites.require(suites.importPack("movie-dw").suiteId());
+         var tests = new ArrayList<DynamicTest>();
+         for (var item : cases.findBySuiteIdOrderByQueryIdAsc(suite.getId())) {
+diff --git a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresExecutorTest.java b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresExecutorTest.java
+index 2bd1e2d..5bd3a90 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresExecutorTest.java
++++ b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresExecutorTest.java
+@@ -7,11 +7,13 @@ import static org.mockito.Mockito.when;
+ 
+ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.EnvPlaceholders;
+ import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.jdbc.JdbcConnections;
++import com.example.datatrust.executor.jdbc.JdbcQueryExecutor;
++import com.example.datatrust.executor.jdbc.JdbcSchemaIntrospector;
+ import com.example.datatrust.executor.spi.ColumnSchema;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+-import com.example.datatrust.executor.spi.QueryLanguage;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import com.example.datatrust.executor.spi.QueryResult;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+@@ -35,8 +37,8 @@ class PostgresExecutorTest {
+     static final PostgreSQLContainer<?> PG = new PostgreSQLContainer<>("postgres:16");
+ 
+     private static final ExecutorProperties DEFAULTS = new ExecutorProperties(5000, 3);
+-    private static PostgresConnections connections;
+-    private static PostgresQueryExecutor executor;
++    private static JdbcConnections connections;
++    private static JdbcQueryExecutor executor;
+ 
+     @BeforeAll
+     static void setup() throws Exception {
+@@ -47,10 +49,10 @@ class PostgresExecutorTest {
+             s.execute("CREATE TABLE no_key (x int)");
+         }
+         connections = connect(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword(), DEFAULTS);
+-        executor = new PostgresQueryExecutor(connections, DEFAULTS);
++        executor = new JdbcQueryExecutor(connections, DEFAULTS);
+     }
+ 
+-    static PostgresConnections connect(String url, String user, String password, ExecutorProperties defaults)
++    static JdbcConnections connect(String url, String user, String password, ExecutorProperties defaults)
+             throws Exception {
+         var repo = mock(EngineProfileRepository.class);
+         var json = new ObjectMapper();
+@@ -58,8 +60,8 @@ class PostgresExecutorTest {
+         profile.setConfig(json.writeValueAsString(Map.of("url", url, "username", user,
+                 "passwordRef", "${POSTGRES_PASSWORD}")));
+         when(repo.findByName("postgres")).thenReturn(Optional.of(profile));
+-        return new PostgresConnections(repo, json, new MockEnvironment().withProperty("POSTGRES_PASSWORD", password),
+-                defaults);
++        return new JdbcConnections(repo, json,
++                new EnvPlaceholders(new MockEnvironment().withProperty("POSTGRES_PASSWORD", password)), defaults);
+     }
+ 
+     @AfterAll
+@@ -70,7 +72,7 @@ class PostgresExecutorTest {
+     }
+ 
+     private QueryResult execute(String sql, Map<String, Object> params, int timeout, int max) {
+-        return executor.execute(new QueryRequest("test", EngineType.POSTGRES, QueryLanguage.SQL,
++        return executor.execute(new QueryRequest("test", "postgres", "SQL",
+                 sql, params, timeout, max));
+     }
+ 
+@@ -144,8 +146,10 @@ class PostgresExecutorTest {
+     }
+ 
+     @Test
+-    void translatesMissingParameterAndSqlErrors() {
+-        assertThatThrownBy(() -> query("SELECT :unknown::int")).isInstanceOf(QueryExecutionException.class);
++    void fillsMissingParametersWithNullAndTranslatesSqlErrors() {
++        var result = query("SELECT :unknown::int AS missing");
++        assertThat(result.rows()).hasSize(1);
++        assertThat(result.rows().getFirst().get(0)).isNull();
+         assertThatThrownBy(() -> query("SELECT * FROM missing_relation"))
+                 .isInstanceOf(QueryExecutionException.class).hasMessageContaining("42P01");
+     }
+@@ -173,7 +177,7 @@ class PostgresExecutorTest {
+ 
+     @Test
+     void readsColumnsAndCompositeKeyInDeclaredOrder() {
+-        var tables = new PostgresSchemaIntrospector(connections).introspect();
++        var tables = new JdbcSchemaIntrospector(connections, "postgres").introspect();
+         assertThat(tables).hasSize(2);
+         assertThat(tables.getFirst().name()).isEqualTo("example");
+         assertThat(tables.getFirst().primaryKey()).containsExactly("b", "a");
+diff --git a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresRulePackTest.java b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresRulePackTest.java
+index 3247f47..e9c4853 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresRulePackTest.java
++++ b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresRulePackTest.java
+@@ -2,8 +2,7 @@ package com.example.datatrust.executor.postgres;
+ 
+ import static org.assertj.core.api.Assertions.assertThat;
+ 
+-import com.example.datatrust.executor.spi.EngineType;
+-import com.example.datatrust.executor.spi.QueryLanguage;
++import com.example.datatrust.executor.jdbc.JdbcQueryExecutor;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+@@ -36,7 +35,7 @@ class PostgresRulePackTest {
+         }
+ 
+         /** 每种检查都返回总行数及关注的行数。NULL_RATE 的分子是空值数，不能直接当作违规数。 */
+-        Measurement measure(PostgresQueryExecutor executor, String fixture) {
++        Measurement measure(JdbcQueryExecutor executor, String fixture) {
+             String table = table();
+             String column = target.contains(".") ? identifier(target.substring(target.indexOf('.') + 1)) : null;
+             String expression;
+@@ -71,7 +70,7 @@ class PostgresRulePackTest {
+                 default -> throw new IllegalArgumentException("未知规则：" + type);
+             }
+             String sql = fixture + "SELECT count(*), " + expression + " FROM " + table + " t";
+-            var result = executor.execute(new QueryRequest(id, EngineType.POSTGRES, QueryLanguage.SQL,
++            var result = executor.execute(new QueryRequest(id, "postgres", "SQL",
+                     sql, bindings, 0, 1));
+             var row = result.rows().getFirst();
+             return new Measurement(((Number) row.get(0)).longValue(), ((Number) row.get(1)).longValue());
+diff --git a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java
+index 6320edc..694f0bb 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java
++++ b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java
+@@ -9,11 +9,13 @@ import com.example.datatrust.catalog.EngineProfileRepository;
+ import com.example.datatrust.compare.CompareOptions;
+ import com.example.datatrust.compare.ComparisonEngineImpl;
+ import com.example.datatrust.compare.ComparisonInput;
++import com.example.datatrust.config.EnvPlaceholders;
+ import com.example.datatrust.config.ExecutorProperties;
++import com.example.datatrust.executor.jdbc.JdbcConnections;
++import com.example.datatrust.executor.jdbc.JdbcQueryExecutor;
++import com.example.datatrust.executor.jdbc.JdbcSchemaIntrospector;
+ import com.example.datatrust.config.PackLocator;
+ import com.example.datatrust.config.PackProperties;
+-import com.example.datatrust.executor.spi.EngineType;
+-import com.example.datatrust.executor.spi.QueryLanguage;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import com.example.datatrust.executor.spi.TableSchema;
+ import com.example.datatrust.suite.CasePlanner;
+@@ -45,8 +47,8 @@ class PostgresSampleIT {
+     private final Path pack = Path.of("../packs/movie-dw");
+     private final ObjectMapper json = new ObjectMapper();
+     private final TestSuite suite = new TestSuite();
+-    private PostgresConnections connections;
+-    private PostgresQueryExecutor executor;
++    private JdbcConnections connections;
++    private JdbcQueryExecutor executor;
+     private CasePlanner planner;
+     private List<TableSchema> tables;
+ 
+@@ -55,6 +57,10 @@ class PostgresSampleIT {
+         var config = new ObjectMapper(new YAMLFactory()).readTree(pack.resolve("engines/postgres.yaml").toFile())
+                 .required("engine");
+         var profile = new EngineProfile();
++        profile.setName("postgres");
++        profile.setType("JDBC");
++        profile.setLanguage("SQL");
++        profile.setEnabled(true);
+         profile.setConfig(json.writeValueAsString(Map.of("url", config.required("url").asText(),
+                 "username", config.required("username").asText(), "passwordRef", config.required("password").asText(),
+                 "timeoutMs", config.required("timeoutMs").asInt(), "maxRows", config.required("maxRows").asInt())));
+@@ -62,12 +68,12 @@ class PostgresSampleIT {
+         when(profiles.findByName("postgres")).thenReturn(Optional.of(profile));
+         planner = new CasePlanner(new PackLocator(new PackProperties(pack.getParent().toString())), profiles, json);
+         var defaults = new ExecutorProperties(60000, 10000);
+-        connections = new PostgresConnections(profiles, json, new StandardEnvironment(), defaults);
+-        executor = new PostgresQueryExecutor(connections, defaults);
+-        var target = executor.execute(new QueryRequest("schema", EngineType.POSTGRES, QueryLanguage.SQL,
++        connections = new JdbcConnections(profiles, json, new EnvPlaceholders(new StandardEnvironment()), defaults);
++        executor = new JdbcQueryExecutor(connections, defaults);
++        var target = executor.execute(new QueryRequest("schema", "postgres", "SQL",
+                 "SELECT current_database(), current_schema()", Map.of(), 0, 0));
+         assertThat(target.rows()).isEqualTo(List.of(List.of("movie_dw_sample", "public")));
+-        tables = new PostgresSchemaIntrospector(connections).introspect();
++        tables = new JdbcSchemaIntrospector(connections, "postgres").introspect();
+         assertThat(tables).extracting(TableSchema::name).containsExactlyInAnyOrder("entity", "entity_genre",
+                 "entity_person", "entity_product", "entity_review_score", "genre_dim", "genre_entity_count",
+                 "movie_review_year", "person", "person_alias", "product", "product_genre", "review");
+@@ -164,7 +170,7 @@ class PostgresSampleIT {
+         }
+ 
+         if (Boolean.getBoolean("postgres.explain")) {
+-            var lines = connections.read(query.queryId(), plan.request().timeoutMs(), connection ->
++            var lines = connections.read("postgres", query.queryId(), plan.request().timeoutMs(), connection ->
+                     new NamedParameterJdbcTemplate(new SingleConnectionDataSource(connection, true))
+                             .queryForList("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF) " + plan.request().body(),
+                                     plan.request().parameters(), String.class));
+diff --git a/backend/src/test/java/com/example/datatrust/suite/CasePlannerTest.java b/backend/src/test/java/com/example/datatrust/suite/CasePlannerTest.java
+index b969fdd..19f1035 100644
+--- a/backend/src/test/java/com/example/datatrust/suite/CasePlannerTest.java
++++ b/backend/src/test/java/com/example/datatrust/suite/CasePlannerTest.java
+@@ -9,8 +9,6 @@ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
+ import com.example.datatrust.config.PackLocator;
+ import com.example.datatrust.config.PackProperties;
+-import com.example.datatrust.executor.spi.EngineType;
+-import com.example.datatrust.executor.spi.QueryLanguage;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import java.io.IOException;
+ import java.nio.file.Files;
+@@ -77,6 +75,8 @@ class CasePlannerTest {
+         EngineProfile profile = new EngineProfile();
+         profile.setId(5L);
+         profile.setName("postgres");
++        profile.setType("JDBC");
++        profile.setLanguage("SQL");
+         profile.setConfig("{\"timeoutMs\":1234,\"maxRows\":99}");
+         when(engines.findByName("postgres")).thenReturn(Optional.of(profile));
+ 
+@@ -101,8 +101,8 @@ class CasePlannerTest {
+ 
+         assertThat(plan.caseId()).isEqualTo("B01");
+         assertThat(plan.queryCaseId()).isEqualTo(7L);
+-        assertThat(plan.engineType()).isEqualTo(EngineType.POSTGRES);
+-        assertThat(plan.request().language()).isEqualTo(QueryLanguage.SQL);
++        assertThat(plan.engineType()).isEqualTo("JDBC");
++        assertThat(plan.request().language()).isEqualTo("SQL");
+         assertThat(plan.request().body()).contains("select 1 as year");
+         assertThat(plan.request().parameters()).containsEntry("year_from", 1900);
+         assertThat(plan.request().timeoutMs()).isEqualTo(1234);
+diff --git a/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java b/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java
+index ae25de0..3c7cc71 100644
+--- a/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java
++++ b/backend/src/test/java/com/example/datatrust/suite/CaseRunnerTest.java
+@@ -19,7 +19,6 @@ import com.example.datatrust.compare.RowDiff;
+ import com.example.datatrust.config.PackLocator;
+ import com.example.datatrust.config.PackProperties;
+ import com.example.datatrust.executor.fixture.FixtureMissingException;
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+ import com.example.datatrust.executor.spi.QueryExecutor;
+ import com.example.datatrust.executor.spi.QueryResult;
+@@ -89,6 +88,8 @@ class CaseRunnerTest {
+         EngineProfile profile = new EngineProfile();
+         profile.setId(5L);
+         profile.setName("postgres");
++        profile.setType("JDBC");
++        profile.setLanguage("SQL");
+         profile.setConfig("{}");
+         when(engines.findByName("postgres")).thenReturn(Optional.of(profile));
+ 
+@@ -152,7 +153,7 @@ class CaseRunnerTest {
+                 """);
+         var result = new QueryResult(List.of("entity_count", "year"),
+                 List.of(List.of(148, 2001), List.of(120, 2000)), 2L, false);
+-        var outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", result)),
++        var outcome = runner(executors(new FakeQueryExecutor("JDBC").respond("B01", result)),
+                 new ComparisonEngineImpl()).run(1L, "B01", "postgres");
+         assertThat(outcome.status()).isEqualTo("FAIL");
+         var saved = captured();
+@@ -168,14 +169,14 @@ class CaseRunnerTest {
+     void rejectsReorderedColumnsInStrictMode() {
+         suite.setDefinition("{\"source\":\"packs/movie-dw\",\"defaults\":{\"mapByColumnName\":false}}");
+         var result = new QueryResult(List.of("entity_count", "year"), List.of(List.of(1, 1900)), 1L, false);
+-        var outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", result)),
++        var outcome = runner(executors(new FakeQueryExecutor("JDBC").respond("B01", result)),
+                 new ComparisonEngineImpl()).run(1L, "B01", "postgres");
+         assertThat(outcome.status()).isEqualTo("ERROR");
+     }
+ 
+     @Test
+     void writesPassEvidenceWithEveryRequiredField() {
+-        CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())),
++        CaseOutcome outcome = runner(executors(new FakeQueryExecutor("JDBC").respond("B01", goldenRows())),
+                 alwaysPass()).run(1L, "B01", "postgres");
+ 
+         assertThat(outcome.status()).isEqualTo("PASS");
+@@ -197,7 +198,7 @@ class CaseRunnerTest {
+                 new Diff(List.of(new RowDiff(List.of(1901, 2), 1)), List.of(),
+                         List.of(new FieldDiff(0, "entity_count", 1, 2)), 1, 1), 1L);
+ 
+-        CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())),
++        CaseOutcome outcome = runner(executors(new FakeQueryExecutor("JDBC").respond("B01", goldenRows())),
+                 mismatch).run(1L, "B01", "postgres");
+ 
+         assertThat(outcome.status()).isEqualTo("FAIL");
+@@ -211,7 +212,7 @@ class CaseRunnerTest {
+         QueryResult recorded = new QueryResult(
+                 List.of("year", "entity_count"), List.of(List.of(1900, 1)), 1L, false, "RECORDED");
+ 
+-        runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", recorded)), alwaysPass())
++        runner(executors(new FakeQueryExecutor("JDBC").respond("B01", recorded)), alwaysPass())
+                 .run(1L, "B01", "postgres");
+ 
+         assertThat(captured().getEvidenceSource()).isEqualTo("RECORDED");
+@@ -221,7 +222,7 @@ class CaseRunnerTest {
+     void recordsErrorWhenTheImplementationFileIsMissing() throws IOException {
+         Files.delete(root.resolve("movie-dw/queries/postgres/B01.sql"));
+ 
+-        CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES)), alwaysPass())
++        CaseOutcome outcome = runner(executors(new FakeQueryExecutor("JDBC")), alwaysPass())
+                 .run(1L, "B01", "postgres");
+ 
+         assertThat(outcome.status()).isEqualTo("ERROR");
+@@ -240,8 +241,8 @@ class CaseRunnerTest {
+ 
+     @Test
+     void recordsErrorWhenExecutionFails() {
+-        FakeQueryExecutor failing = new FakeQueryExecutor(EngineType.POSTGRES)
+-                .fail("B01", new QueryExecutionException("B01", EngineType.POSTGRES, "timeout", null));
++        FakeQueryExecutor failing = new FakeQueryExecutor("JDBC")
++                .fail("B01", new QueryExecutionException("B01", "postgres", "timeout", null));
+ 
+         CaseOutcome outcome = runner(executors(failing), alwaysPass()).run(1L, "B01", "postgres");
+ 
+@@ -251,7 +252,7 @@ class CaseRunnerTest {
+ 
+     @Test
+     void recordsErrorWhenTheComparisonEngineIsNotDeliveredYet() {
+-        CaseOutcome outcome = runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())),
++        CaseOutcome outcome = runner(executors(new FakeQueryExecutor("JDBC").respond("B01", goldenRows())),
+                 null).run(1L, "B01", "postgres");
+ 
+         assertThat(outcome.status()).isEqualTo("ERROR");
+@@ -260,8 +261,8 @@ class CaseRunnerTest {
+ 
+     @Test
+     void recordsSkippedWhenTheRecordedFixtureIsMissing() {
+-        FakeQueryExecutor missing = new FakeQueryExecutor(EngineType.POSTGRES)
+-                .fail("B01", new FixtureMissingException("B01", EngineType.POSTGRES, "no recorded fixture"));
++        FakeQueryExecutor missing = new FakeQueryExecutor("JDBC")
++                .fail("B01", new FixtureMissingException("B01", "postgres", "no recorded fixture"));
+ 
+         CaseOutcome outcome = runner(executors(missing), alwaysPass()).run(1L, "B01", "postgres");
+ 
+@@ -278,7 +279,7 @@ class CaseRunnerTest {
+         when(results.findByRunIdAndQueryCaseIdAndEngineProfileId(eq(1L), eq(7L), eq(5L)))
+                 .thenReturn(Optional.of(existing));
+ 
+-        runner(executors(new FakeQueryExecutor(EngineType.POSTGRES).respond("B01", goldenRows())), alwaysPass())
++        runner(executors(new FakeQueryExecutor("JDBC").respond("B01", goldenRows())), alwaysPass())
+                 .run(1L, "B01", "postgres");
+ 
+         assertThat(captured().getId()).isEqualTo(99L);
+diff --git a/backend/src/test/java/com/example/datatrust/testsupport/FakeQueryExecutor.java b/backend/src/test/java/com/example/datatrust/testsupport/FakeQueryExecutor.java
+index 988e2ed..ae1012c 100644
+--- a/backend/src/test/java/com/example/datatrust/testsupport/FakeQueryExecutor.java
++++ b/backend/src/test/java/com/example/datatrust/testsupport/FakeQueryExecutor.java
+@@ -1,6 +1,5 @@
+ package com.example.datatrust.testsupport;
+ 
+-import com.example.datatrust.executor.spi.EngineType;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+ import com.example.datatrust.executor.spi.QueryExecutor;
+ import com.example.datatrust.executor.spi.QueryRequest;
+@@ -17,12 +16,12 @@ import java.util.Map;
+  */
+ public class FakeQueryExecutor implements QueryExecutor {
+ 
+-    private final EngineType engineType;
++    private final String engineType;
+     private final Map<String, QueryResult> results = new LinkedHashMap<>();
+     private final Map<String, RuntimeException> failures = new LinkedHashMap<>();
+     private final List<QueryRequest> requests = new ArrayList<>();
+ 
+-    public FakeQueryExecutor(EngineType engineType) {
++    public FakeQueryExecutor(String engineType) {
+         this.engineType = engineType;
+     }
+ 
+@@ -37,7 +36,7 @@ public class FakeQueryExecutor implements QueryExecutor {
+     }
+ 
+     @Override
+-    public EngineType engineType() {
++    public String engineType() {
+         return engineType;
+     }
+ 
+diff --git a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+index 23a74cb..7db937a 100644
+--- a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
++++ b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+@@ -198,7 +198,7 @@ class SuiteAndRunApiTest {
+                 .andExpect(jsonPath("$[*].name", hasItem("postgres")))
+                 .andExpect(jsonPath("$[*].name", hasItem("hive")))
+                 .andExpect(jsonPath("$[*].name", hasItem("neo4j")))
+-                .andExpect(jsonPath("$[*].type", hasItem("POSTGRES")))
++                .andExpect(jsonPath("$[*].type", hasItem("JDBC")))
+                 .andExpect(jsonPath("$[*].enabled", hasItem(true)));
+     }
+ 
+diff --git a/packs/movie-dw/engines/neo4j.yaml b/packs/movie-dw/engines/neo4j.yaml
+index d565dc6..0ac763b 100644
+--- a/packs/movie-dw/engines/neo4j.yaml
++++ b/packs/movie-dw/engines/neo4j.yaml
+@@ -3,9 +3,9 @@ engine:
+   type: NEO4J
+   language: CYPHER
+   dataset: movie_dw
+-  uri: bolt://localhost:7687
+-  username: neo4j
+-  password: ${NEO4J_PASSWORD}
++  uri: ${DATATRUST_NEO4J_URI:bolt://localhost:7687}
++  username: ${DATATRUST_NEO4J_USER:neo4j}
++  password: ${DATATRUST_NEO4J_PASSWORD:datatrust123}
+   readOnly: true
+   timeoutMs: 120000
+   maxRows: 10000
+diff --git a/packs/movie-dw/engines/postgres.yaml b/packs/movie-dw/engines/postgres.yaml
+index 3279d63..5a04783 100644
+--- a/packs/movie-dw/engines/postgres.yaml
++++ b/packs/movie-dw/engines/postgres.yaml
+@@ -1,6 +1,6 @@
+ engine:
+   name: postgres
+-  type: POSTGRES
++  type: JDBC
+   language: SQL
+   dialect: postgres
+   dataset: movie_dw_sample

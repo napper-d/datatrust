@@ -1,0 +1,1866 @@
+commit bb75b157fdd340838ac6af7869f7c3555fcaee02
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Tue Dec 22 19:07:27 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Tue Dec 22 19:07:27 2026 +0800
+
+    feat(p0): 页面一键装载（bootstrap 接口、原生目录选择与前端装载区）
+    
+    - 新增 BootstrapService / BootstrapController：GET /api/packs/{id}/bootstrap 返回装载计划
+      （步骤、默认数据目录、最近一次任务），POST 启动异步装载任务（调用 scripts/run_bootstrap.py，
+      同 pack 同时只允许一个任务，未知步骤/不存在目录返回 400，未知 pack 404），
+      GET /api/packs/{id}/bootstrap/jobs/{jobId} 轮询状态与日志（只保留尾部 200k 字符）
+    - 新增 NativeDialogService / SystemController：POST /api/system/choose-directory、
+      /choose-file 由后端通过 scripts/native_dialog.ps1 在本机桌面弹出原生对话框（结果写 UTF-8
+      临时文件，不经浏览器上传），POST /api/system/open-directory 在文件管理器中打开目录
+    - 新增 BootstrapProperties（datatrust.bootstrap.*）、RepoRoot（定位仓库根）
+    - PackStatusService 增加 bootstrap.yaml 就绪检查项
+    - 前端新增 PackBootstrap.jsx（数据目录/ETL 仓库目录输入 + 选择目录 + 打开目录 + 步骤勾选 +
+      一键装载 + 进度/日志轮询），PackPanel 增加「装载数据」展开区并更新文件放置提示，client.js
+      增加对应 API 调用，styles.css 增加装载区样式
+    - 验证：前端 npm run build 通过；BootstrapServiceTest / NativeDialogServiceTest /
+      PackLocatorTest 通过；重启后端后实测 GET plan 正常、POST 仅 postgres 步骤异步执行成功
+      （exit 0，10 表行数核对 OK + 3 派生表），未知 pack 404、未知 job 404、未知步骤/不存在目录 400
+---
+ .../datatrust/bootstrap/BootstrapService.java      | 380 +++++++++++++++++++++
+ .../datatrust/bootstrap/NativeDialogService.java   | 148 ++++++++
+ .../datatrust/config/BootstrapProperties.java      |  30 ++
+ .../com/example/datatrust/config/RepoRoot.java     |  49 +++
+ .../example/datatrust/suite/PackStatusService.java |   4 +
+ .../example/datatrust/web/BootstrapController.java |  49 +++
+ .../example/datatrust/web/SystemController.java    |  59 ++++
+ .../datatrust/web/dto/BootstrapJobView.java        |  26 ++
+ .../datatrust/web/dto/BootstrapPlanView.java       |  28 ++
+ .../datatrust/web/dto/BootstrapRequest.java        |  10 +
+ .../datatrust/web/dto/ChoosePathRequest.java       |   5 +
+ .../datatrust/web/dto/ChoosePathResult.java        |   5 +
+ .../datatrust/web/dto/OpenDirectoryRequest.java    |   5 +
+ .../datatrust/web/dto/OpenDirectoryResult.java     |   5 +
+ backend/src/main/resources/application.yml         |   7 +
+ .../datatrust/bootstrap/BootstrapServiceTest.java  | 119 +++++++
+ .../bootstrap/NativeDialogServiceTest.java         |  49 +++
+ frontend/src/api/client.js                         |  39 +++
+ frontend/src/components/PackBootstrap.jsx          | 345 +++++++++++++++++++
+ frontend/src/components/PackPanel.jsx              |  58 +++-
+ frontend/src/styles.css                            | 144 ++++++++
+ scripts/native_dialog.ps1                          |  50 +++
+ 22 files changed, 1602 insertions(+), 12 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/bootstrap/BootstrapService.java b/backend/src/main/java/com/example/datatrust/bootstrap/BootstrapService.java
+new file mode 100644
+index 0000000..11fd1c0
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/bootstrap/BootstrapService.java
+@@ -0,0 +1,380 @@
++package com.example.datatrust.bootstrap;
++
++import com.example.datatrust.config.BootstrapProperties;
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.config.RepoRoot;
++import com.example.datatrust.web.ApiException;
++import com.example.datatrust.web.ErrorCode;
++import com.example.datatrust.web.dto.BootstrapJobView;
++import com.example.datatrust.web.dto.BootstrapPlanView;
++import com.example.datatrust.web.dto.BootstrapRequest;
++import jakarta.annotation.PreDestroy;
++import java.io.BufferedReader;
++import java.io.IOException;
++import java.io.InputStreamReader;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.time.Instant;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.UUID;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.stereotype.Service;
++import org.yaml.snakeyaml.Yaml;
++
++/**
++ * 页面一键装载：读取 {@code packs/<id>/bootstrap.yaml}，通过
++ * {@code scripts/run_bootstrap.py} 异步执行数据装载步骤并缓存日志。
++ *
++ * <p>这里不重新实现装载逻辑，也不启动容器：步骤、loader 与参数都在 pack 的
++ * {@code bootstrap.yaml} 里，脚本可独立运行；本服务只负责校验请求、启动子进程与汇报进度。
++ * 同一 pack 同时只允许一个任务在跑。
++ */
++@Service
++public class BootstrapService {
++
++    private static final Logger log = LoggerFactory.getLogger(BootstrapService.class);
++    private static final int MAX_LOG_CHARS = 200_000;
++    private static final int MAX_JOBS = 30;
++
++    private final PackLocator packs;
++    private final BootstrapProperties properties;
++    private final RepoRoot repoRoot;
++    private final Map<String, Job> jobs = new LinkedHashMap<>();
++    private final Object lock = new Object();
++
++    public BootstrapService(PackLocator packs, BootstrapProperties properties, RepoRoot repoRoot) {
++        this.packs = packs;
++        this.properties = properties;
++        this.repoRoot = repoRoot;
++    }
++
++    // -----------------------------------------------------------------------
++    // 计划（只读）
++    // -----------------------------------------------------------------------
++
++    public BootstrapPlanView plan(String packId) {
++        Path dir = packs.packDir(packId);
++        String id = dir.getFileName().toString();
++        BootstrapJobView latest;
++        synchronized (lock) {
++            Job last = latestJobFor(id);
++            latest = last == null ? null : last.view();
++        }
++        String defaultData = firstNonBlank(properties.dataDir(), properties.etlRepo());
++        String defaultEtl = firstNonBlank(properties.etlRepo(), properties.dataDir());
++        Path file = dir.resolve("bootstrap.yaml");
++        if (!Files.isRegularFile(file)) {
++            return new BootstrapPlanView(id, false, "", List.of(), defaultData, defaultEtl, latest,
++                    "该契约包没有 bootstrap.yaml；可把装载步骤写进 pack 后重试，或按 docs/extending.md 用脚本手工装载");
++        }
++        Map<String, Object> bootstrap;
++        try {
++            Map<String, Object> root = new Yaml().load(Files.readString(file, StandardCharsets.UTF_8));
++            Object node = root == null ? null : root.get("bootstrap");
++            if (!(node instanceof Map<?, ?> map)) {
++                return new BootstrapPlanView(id, false, "", List.of(), defaultData, defaultEtl, latest,
++                        "bootstrap.yaml 缺少顶层 bootstrap 映射");
++            }
++            bootstrap = castMap(map);
++        } catch (Exception ex) {
++            return new BootstrapPlanView(id, false, "", List.of(), defaultData, defaultEtl, latest,
++                    "bootstrap.yaml 解析失败：" + message(ex));
++        }
++        List<BootstrapPlanView.Step> steps = new ArrayList<>();
++        Object rawSteps = bootstrap.get("steps");
++        if (rawSteps instanceof List<?> list) {
++            for (Object item : list) {
++                if (!(item instanceof Map<?, ?> map)) {
++                    continue;
++                }
++                Map<String, Object> step = castMap(map);
++                String stepId = string(step.get("id"));
++                if (stepId.isBlank()) {
++                    continue;
++                }
++                steps.add(new BootstrapPlanView.Step(
++                        stepId,
++                        string(step.get("loader")).toLowerCase(),
++                        string(step.get("description"))));
++            }
++        }
++        return new BootstrapPlanView(id, true, string(bootstrap.get("description")), List.copyOf(steps),
++                defaultData, defaultEtl, latest, null);
++    }
++
++    // -----------------------------------------------------------------------
++    // 启动任务
++    // -----------------------------------------------------------------------
++
++    public BootstrapJobView start(String packId, BootstrapRequest request) {
++        BootstrapPlanView plan = plan(packId);
++        if (!plan.available()) {
++            throw new ApiException(ErrorCode.INVALID_REQUEST, plan.message() == null
++                    ? "该契约包没有可用的 bootstrap.yaml" : plan.message());
++        }
++        BootstrapRequest req = request == null ? new BootstrapRequest(null, null, null, null) : request;
++        Path root = repoRoot.root();
++        String dataDir = normalizeDir(req.dataDir(), "数据目录", root);
++        String etlRepo = normalizeDir(req.etlRepo(), "ETL 仓库目录", root);
++        if (dataDir.isBlank()) {
++            dataDir = normalizeDir(properties.dataDir(), "数据目录", root);
++        }
++        if (etlRepo.isBlank()) {
++            etlRepo = normalizeDir(properties.etlRepo(), "ETL 仓库目录", root);
++        }
++
++        List<String> known = plan.steps().stream().map(BootstrapPlanView.Step::id).toList();
++        List<String> selected = new ArrayList<>();
++        if (req.steps() != null) {
++            for (String raw : req.steps()) {
++                if (raw == null || raw.isBlank()) {
++                    continue;
++                }
++                String step = raw.trim();
++                if (!known.contains(step)) {
++                    throw new ApiException(ErrorCode.INVALID_REQUEST,
++                            "未知步骤：" + step + "（可用步骤：" + String.join(", ", known) + "）");
++                }
++                if (!selected.contains(step)) {
++                    selected.add(step);
++                }
++            }
++            if (!req.steps().isEmpty() && selected.isEmpty()) {
++                throw new ApiException(ErrorCode.INVALID_REQUEST, "steps 不能全为空");
++            }
++        }
++        List<String> displaySteps = selected.isEmpty() ? known : List.copyOf(selected);
++        boolean force = Boolean.TRUE.equals(req.force());
++
++        Path runner = root.resolve("scripts").resolve("run_bootstrap.py");
++        if (!Files.isRegularFile(runner)) {
++            throw new ApiException(ErrorCode.INTERNAL, "找不到装载入口脚本：" + runner);
++        }
++
++        List<String> command = new ArrayList<>(List.of(
++                properties.python(), "-X", "utf8", "-B", runner.toString(),
++                "--pack", plan.packId(),
++                "--python", properties.python(),
++                "--powershell", properties.powershell()));
++        if (!dataDir.isBlank()) {
++            command.addAll(List.of("--data-dir", dataDir));
++        }
++        if (!etlRepo.isBlank()) {
++            command.addAll(List.of("--etl-repo", etlRepo));
++        }
++        if (!selected.isEmpty()) {
++            command.addAll(List.of("--steps", String.join(",", selected)));
++        }
++        if (force) {
++            command.add("--force");
++        }
++
++        Job job;
++        synchronized (lock) {
++            for (Job existing : jobs.values()) {
++                if (existing.packId.equals(plan.packId()) && existing.running()) {
++                    throw new ApiException(ErrorCode.STATE_CONFLICT,
++                            "契约包 " + plan.packId() + " 正在装载中，请等待当前任务结束",
++                            Map.of("jobId", existing.jobId, "status", existing.status));
++                }
++            }
++            job = new Job(newJobId(), plan.packId(), dataDir, etlRepo, displaySteps, force, List.copyOf(command));
++            jobs.put(job.jobId, job);
++            prune();
++        }
++        Thread.ofVirtual().name("bootstrap-" + job.jobId).start(() -> execute(job, runner.getParent().getParent(), command));
++        return job.view();
++    }
++
++    public BootstrapJobView job(String packId, String jobId) {
++        String id = packs.resolvePackId(packId);
++        synchronized (lock) {
++            Job job = jobs.get(jobId);
++            if (job == null || !job.packId.equals(id)) {
++                throw new ApiException(ErrorCode.NOT_FOUND, "装载任务不存在：" + jobId, Map.of("jobId", jobId));
++            }
++            return job.view();
++        }
++    }
++
++    // -----------------------------------------------------------------------
++    // 子进程执行
++    // -----------------------------------------------------------------------
++
++    private void execute(Job job, Path workDir, List<String> command) {
++        Process process = null;
++        try {
++            ProcessBuilder builder = new ProcessBuilder(command);
++            builder.directory(workDir.toFile());
++            builder.redirectErrorStream(true);
++            process = builder.start();
++            job.attach(process);
++            try (BufferedReader reader = new BufferedReader(
++                    new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
++                String line;
++                while ((line = reader.readLine()) != null) {
++                    job.append(line);
++                }
++            }
++            int exit = process.waitFor();
++            job.finish(exit == 0 ? "SUCCEEDED" : "FAILED", exit);
++            log.info("一键装载任务 {} 结束：pack={} status={} exit={}", job.jobId, job.packId, job.status, exit);
++        } catch (IOException ex) {
++            job.append("无法启动装载进程：" + message(ex));
++            job.finish("FAILED", null);
++            log.warn("一键装载任务 {} 启动失败", job.jobId, ex);
++        } catch (InterruptedException ex) {
++            Thread.currentThread().interrupt();
++            if (process != null && process.isAlive()) {
++                process.destroyForcibly();
++            }
++            job.append("装载任务被中断");
++            job.finish("FAILED", null);
++        }
++    }
++
++    @PreDestroy
++    public void shutdown() {
++        synchronized (lock) {
++            for (Job job : jobs.values()) {
++                job.destroy();
++            }
++        }
++    }
++
++    // -----------------------------------------------------------------------
++    // 辅助
++    // -----------------------------------------------------------------------
++
++    private String normalizeDir(String raw, String label, Path root) {
++        if (raw == null || raw.isBlank()) {
++            return "";
++        }
++        Path path = Path.of(raw.trim());
++        if (!path.isAbsolute()) {
++            path = root.resolve(path);
++        }
++        path = path.toAbsolutePath().normalize();
++        if (!Files.isDirectory(path)) {
++            throw new ApiException(ErrorCode.INVALID_REQUEST, label + "不存在：" + path, Map.of("path", path.toString()));
++        }
++        return path.toString();
++    }
++
++    private Job latestJobFor(String packId) {
++        Job latest = null;
++        for (Job job : jobs.values()) {
++            if (job.packId.equals(packId) && (latest == null || !job.startedAt.isBefore(latest.startedAt))) {
++                latest = job;
++            }
++        }
++        return latest;
++    }
++
++    /** 只保留最近 {@value #MAX_JOBS} 个已结束任务，正在运行的不删。 */
++    private void prune() {
++        if (jobs.size() <= MAX_JOBS) {
++            return;
++        }
++        var iterator = jobs.entrySet().iterator();
++        while (jobs.size() > MAX_JOBS && iterator.hasNext()) {
++            Job candidate = iterator.next().getValue();
++            if (!candidate.running()) {
++                iterator.remove();
++            }
++        }
++    }
++
++    private static String newJobId() {
++        return "boot-" + UUID.randomUUID().toString().substring(0, 8);
++    }
++
++    @SuppressWarnings("unchecked")
++    private static Map<String, Object> castMap(Map<?, ?> map) {
++        return (Map<String, Object>) map;
++    }
++
++    private static String string(Object value) {
++        return value == null ? "" : String.valueOf(value).trim();
++    }
++
++    private static String firstNonBlank(String first, String second) {
++        if (first != null && !first.isBlank()) {
++            return first.trim();
++        }
++        return second == null ? "" : second.trim();
++    }
++
++    private static String message(Exception ex) {
++        return ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
++    }
++
++    /** 一次装载任务的可变状态；日志只保留尾部 {@value #MAX_LOG_CHARS} 个字符。 */
++    private static final class Job {
++        final String jobId;
++        final String packId;
++        final String dataDir;
++        final String etlRepo;
++        final List<String> steps;
++        final boolean force;
++        final List<String> command;
++        final Instant startedAt = Instant.now();
++        volatile Instant finishedAt;
++        volatile String status = "RUNNING";
++        volatile Integer exitCode;
++        private final StringBuilder logBuffer = new StringBuilder();
++        private boolean truncated;
++        private Process process;
++
++        Job(String jobId, String packId, String dataDir, String etlRepo,
++                List<String> steps, boolean force, List<String> command) {
++            this.jobId = jobId;
++            this.packId = packId;
++            this.dataDir = dataDir;
++            this.etlRepo = etlRepo;
++            this.steps = steps;
++            this.force = force;
++            this.command = command;
++        }
++
++        boolean running() {
++            return "RUNNING".equals(status);
++        }
++
++        synchronized void attach(Process process) {
++            this.process = process;
++        }
++
++        synchronized void append(String line) {
++            logBuffer.append(line).append('\n');
++            if (logBuffer.length() > MAX_LOG_CHARS) {
++                logBuffer.delete(0, logBuffer.length() - MAX_LOG_CHARS);
++                truncated = true;
++            }
++        }
++
++        synchronized void finish(String finalStatus, Integer exit) {
++            this.status = finalStatus;
++            this.exitCode = exit;
++            this.finishedAt = Instant.now();
++            this.process = null;
++        }
++
++        synchronized void destroy() {
++            if (process != null && process.isAlive()) {
++                process.destroyForcibly();
++            }
++        }
++
++        synchronized BootstrapJobView view() {
++            return new BootstrapJobView(
++                    jobId, packId, status, exitCode, startedAt, finishedAt,
++                    dataDir, etlRepo, steps, force, command, logBuffer.toString(), truncated);
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/bootstrap/NativeDialogService.java b/backend/src/main/java/com/example/datatrust/bootstrap/NativeDialogService.java
+new file mode 100644
+index 0000000..48ed3c3
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/bootstrap/NativeDialogService.java
+@@ -0,0 +1,148 @@
++package com.example.datatrust.bootstrap;
++
++import com.example.datatrust.config.BootstrapProperties;
++import com.example.datatrust.config.RepoRoot;
++import com.example.datatrust.web.ApiException;
++import com.example.datatrust.web.ErrorCode;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.concurrent.TimeUnit;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.stereotype.Service;
++
++/**
++ * 本机桌面动作：原生目录/文件选择对话框、在文件管理器中打开目录。
++ *
++ * <p>后端与用户在同一台 Windows 桌面上运行，所以由后端启动一个隐藏的 PowerShell 进程弹出
++ * 系统对话框（{@code scripts/native_dialog.ps1}），结果写入 UTF-8 临时文件再读回，避免控制台
++ * 代码页把中文路径弄乱。浏览器端只负责显示结果，不经过上传。
++ */
++@Service
++public class NativeDialogService {
++
++    private static final Logger log = LoggerFactory.getLogger(NativeDialogService.class);
++
++    private final BootstrapProperties properties;
++    private final RepoRoot repoRoot;
++
++    public NativeDialogService(BootstrapProperties properties, RepoRoot repoRoot) {
++        this.properties = properties;
++        this.repoRoot = repoRoot;
++    }
++
++    /** @return 选中的目录绝对路径；用户取消返回 {@code null} */
++    public String chooseDirectory(String title, String initialDir) {
++        return choose("Directory", title, initialDir, null);
++    }
++
++    /** @return 选中的文件绝对路径；用户取消返回 {@code null} */
++    public String chooseFile(String title, String initialDir, String filter) {
++        return choose("File", title, initialDir, filter);
++    }
++
++    private String choose(String mode, String title, String initialDir, String filter) {
++        if (!isWindows()) {
++            throw new ApiException(ErrorCode.INVALID_REQUEST,
++                    "原生对话框仅支持 Windows 本机桌面（当前系统：" + System.getProperty("os.name", "unknown") + "）");
++        }
++        Path script = repoRoot.scriptsDir().resolve("native_dialog.ps1");
++        if (!Files.isRegularFile(script)) {
++            throw new ApiException(ErrorCode.INTERNAL, "找不到原生对话框脚本：" + script);
++        }
++        Path out = null;
++        try {
++            out = Files.createTempFile("datatrust-dialog-", ".txt");
++            List<String> command = new ArrayList<>(List.of(
++                    properties.powershell(), "-NoProfile", "-STA", "-WindowStyle", "Hidden",
++                    "-ExecutionPolicy", "Bypass", "-File", script.toString(),
++                    "-Mode", mode, "-OutFile", out.toString()));
++            if (title != null && !title.isBlank()) {
++                command.addAll(List.of("-Title", title.trim()));
++            }
++            if (initialDir != null && !initialDir.isBlank()) {
++                Path dir = Path.of(initialDir.trim()).toAbsolutePath().normalize();
++                if (Files.isDirectory(dir)) {
++                    command.addAll(List.of("-InitialDir", dir.toString()));
++                }
++            }
++            if (filter != null && !filter.isBlank()) {
++                command.addAll(List.of("-Filter", filter.trim()));
++            }
++            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
++            boolean finished = process.waitFor(properties.timeoutSeconds(), TimeUnit.SECONDS);
++            if (!finished) {
++                process.destroyForcibly();
++                throw new ApiException(ErrorCode.INTERNAL,
++                        "等待系统对话框超时（" + properties.timeoutSeconds() + " 秒）");
++            }
++            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
++            if (!Files.isRegularFile(out)) {
++                throw new ApiException(ErrorCode.INTERNAL,
++                        "系统对话框没有返回结果（exit " + process.exitValue() + "）"
++                                + (output.isEmpty() ? "" : "：" + output));
++            }
++            String text = Files.readString(out, StandardCharsets.UTF_8);
++            String[] lines = text.split("\\R", 2);
++            if (lines.length == 0 || lines[0].isBlank()) {
++                throw new ApiException(ErrorCode.INTERNAL, "系统对话框返回了空结果");
++            }
++            if ("CANCELLED".equals(lines[0].trim())) {
++                return null;
++            }
++            if (!"SELECTED".equals(lines[0].trim()) || lines.length < 2 || lines[1].isBlank()) {
++                throw new ApiException(ErrorCode.INTERNAL, "系统对话框返回了无法识别的内容：" + text);
++            }
++            return lines[1].trim();
++        } catch (IOException ex) {
++            throw new ApiException(ErrorCode.INTERNAL, "无法打开系统对话框：" + ex.getMessage());
++        } catch (InterruptedException ex) {
++            Thread.currentThread().interrupt();
++            throw new ApiException(ErrorCode.INTERNAL, "等待系统对话框时被中断");
++        } finally {
++            if (out != null) {
++                try {
++                    Files.deleteIfExists(out);
++                } catch (IOException ignored) {
++                    // 临时文件清理失败不影响结果。
++                }
++            }
++        }
++    }
++
++    /** 在系统文件管理器中打开一个已存在的目录。 */
++    public String openDirectory(String rawPath) {
++        if (rawPath == null || rawPath.isBlank()) {
++            throw new ApiException(ErrorCode.INVALID_REQUEST, "缺少 path 字段");
++        }
++        Path dir = Path.of(rawPath.trim()).toAbsolutePath().normalize();
++        if (!Files.isDirectory(dir)) {
++            throw new ApiException(ErrorCode.INVALID_REQUEST, "目录不存在：" + dir, Map.of("path", dir.toString()));
++        }
++        try {
++            List<String> command;
++            if (isWindows()) {
++                command = List.of("explorer.exe", dir.toString());
++            } else if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac")) {
++                command = List.of("open", dir.toString());
++            } else {
++                command = List.of("xdg-open", dir.toString());
++            }
++            new ProcessBuilder(command).start();
++            return dir.toString();
++        } catch (IOException ex) {
++            log.warn("无法打开目录 {}", dir, ex);
++            throw new ApiException(ErrorCode.INTERNAL, "无法打开目录：" + ex.getMessage());
++        }
++    }
++
++    private static boolean isWindows() {
++        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/config/BootstrapProperties.java b/backend/src/main/java/com/example/datatrust/config/BootstrapProperties.java
+new file mode 100644
+index 0000000..c975ccf
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/config/BootstrapProperties.java
+@@ -0,0 +1,30 @@
++package com.example.datatrust.config;
++
++import org.springframework.boot.context.properties.ConfigurationProperties;
++
++/**
++ * 页面一键装载（{@code bootstrap.yaml}）与原生对话框的运行参数。
++ *
++ * @param python         运行 {@code scripts/run_bootstrap.py} 的 Python 可执行文件
++ * @param powershell     PowerShell 可执行文件（hive/neo4j loader 与原生对话框使用）
++ * @param dataDir        默认数据目录（空表示由用户输入或环境变量决定）
++ * @param etlRepo        默认 ETL 仓库目录（空表示由用户输入或环境变量决定）
++ * @param timeoutSeconds 原生对话框最长等待秒数
++ */
++@ConfigurationProperties(prefix = "datatrust.bootstrap")
++public record BootstrapProperties(
++        String python,
++        String powershell,
++        String dataDir,
++        String etlRepo,
++        Integer timeoutSeconds
++) {
++
++    public BootstrapProperties {
++        python = python == null || python.isBlank() ? "python" : python.trim();
++        powershell = powershell == null || powershell.isBlank() ? "powershell" : powershell.trim();
++        dataDir = dataDir == null ? "" : dataDir.trim();
++        etlRepo = etlRepo == null ? "" : etlRepo.trim();
++        timeoutSeconds = timeoutSeconds == null || timeoutSeconds <= 0 ? 180 : timeoutSeconds;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/config/RepoRoot.java b/backend/src/main/java/com/example/datatrust/config/RepoRoot.java
+new file mode 100644
+index 0000000..558e395
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/config/RepoRoot.java
+@@ -0,0 +1,49 @@
++package com.example.datatrust.config;
++
++import java.nio.file.Files;
++import java.nio.file.Path;
++import org.springframework.stereotype.Component;
++
++/**
++ * 定位 DataTrust 仓库根目录（{@code scripts/} 与 {@code packs/} 的父目录）。
++ *
++ * <p>从 {@link PackLocator#packsRoot()} 的父目录开始找；找不到 {@code scripts/run_bootstrap.py}
++ * 时再从当前工作目录逐级向上找，保证从仓库根或 {@code backend/} 启动都能工作。
++ */
++@Component
++public class RepoRoot {
++
++    private static final int MAX_WALK_UP = 6;
++    private static final String MARKER = "scripts/run_bootstrap.py";
++
++    private final Path root;
++
++    public RepoRoot(PackLocator packs) {
++        Path packsRoot = packs.packsRoot().toAbsolutePath().normalize();
++        Path parent = packsRoot.getParent();
++        if (parent != null && Files.isRegularFile(parent.resolve(MARKER))) {
++            this.root = parent;
++            return;
++        }
++        Path cursor = Path.of("").toAbsolutePath().normalize();
++        for (int i = 0; i <= MAX_WALK_UP; i++) {
++            if (Files.isRegularFile(cursor.resolve(MARKER))) {
++                this.root = cursor;
++                return;
++            }
++            if (cursor.getParent() == null) {
++                break;
++            }
++            cursor = cursor.getParent();
++        }
++        this.root = parent != null ? parent : Path.of("").toAbsolutePath().normalize();
++    }
++
++    public Path root() {
++        return root;
++    }
++
++    public Path scriptsDir() {
++        return root.resolve("scripts");
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/PackStatusService.java b/backend/src/main/java/com/example/datatrust/suite/PackStatusService.java
+index 8126392..ca58565 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/PackStatusService.java
++++ b/backend/src/main/java/com/example/datatrust/suite/PackStatusService.java
+@@ -125,6 +125,10 @@ public class PackStatusService {
+         checks.add(new PackStatusView.Check("engines/*.yaml", engineFiles > 0 ? "OK" : "MISSING",
+                 engineFiles + " 个引擎定义"));
+ 
++        boolean hasBootstrap = Files.isRegularFile(dir.resolve("bootstrap.yaml"));
++        checks.add(new PackStatusView.Check("bootstrap.yaml", hasBootstrap ? "OK" : "MISSING",
++                hasBootstrap ? "支持页面一键装载" : "缺少 bootstrap.yaml（可手工用脚本装载）"));
++
+         Optional<TestSuite> imported = imported(id);
+         checks.add(new PackStatusView.Check("导入状态",
+                 imported.isPresent() ? "OK" : "WARN",
+diff --git a/backend/src/main/java/com/example/datatrust/web/BootstrapController.java b/backend/src/main/java/com/example/datatrust/web/BootstrapController.java
+new file mode 100644
+index 0000000..aef9c06
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/BootstrapController.java
+@@ -0,0 +1,49 @@
++package com.example.datatrust.web;
++
++import com.example.datatrust.bootstrap.BootstrapService;
++import com.example.datatrust.web.dto.BootstrapJobView;
++import com.example.datatrust.web.dto.BootstrapPlanView;
++import com.example.datatrust.web.dto.BootstrapRequest;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.PostMapping;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RestController;
++
++/**
++ * 契约包的一键装载（读取 {@code packs/<id>/bootstrap.yaml}，异步执行并返回日志）。
++ */
++@Tag(name = "packs")
++@RestController
++@RequestMapping("/api/packs")
++public class BootstrapController {
++
++    private final BootstrapService bootstrap;
++
++    public BootstrapController(BootstrapService bootstrap) {
++        this.bootstrap = bootstrap;
++    }
++
++    @Operation(summary = "契约包的一键装载计划（步骤、默认数据目录、最近一次任务）")
++    @GetMapping("/{id}/bootstrap")
++    public BootstrapPlanView plan(@PathVariable String id) {
++        return bootstrap.plan(id);
++    }
++
++    @Operation(summary = "启动一键装载（异步）；用 GET /api/packs/{id}/bootstrap/jobs/{jobId} 轮询进度与日志")
++    @PostMapping("/{id}/bootstrap")
++    public BootstrapJobView start(
++            @PathVariable String id,
++            @RequestBody(required = false) BootstrapRequest request) {
++        return bootstrap.start(id, request);
++    }
++
++    @Operation(summary = "一键装载任务的状态与日志")
++    @GetMapping("/{id}/bootstrap/jobs/{jobId}")
++    public BootstrapJobView job(@PathVariable String id, @PathVariable String jobId) {
++        return bootstrap.job(id, jobId);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/SystemController.java b/backend/src/main/java/com/example/datatrust/web/SystemController.java
+new file mode 100644
+index 0000000..e05df7d
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/SystemController.java
+@@ -0,0 +1,59 @@
++package com.example.datatrust.web;
++
++import com.example.datatrust.bootstrap.NativeDialogService;
++import com.example.datatrust.web.dto.ChoosePathRequest;
++import com.example.datatrust.web.dto.ChoosePathResult;
++import com.example.datatrust.web.dto.OpenDirectoryRequest;
++import com.example.datatrust.web.dto.OpenDirectoryResult;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import org.springframework.web.bind.annotation.PostMapping;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RestController;
++
++/**
++ * 本机桌面动作：原生目录/文件选择与打开目录。
++ *
++ * <p>对话框由后端在用户本机桌面弹出，选中的路径直接返回给页面；不经过浏览器上传。
++ */
++@Tag(name = "system")
++@RestController
++@RequestMapping("/api/system")
++public class SystemController {
++
++    private final NativeDialogService dialogs;
++
++    public SystemController(NativeDialogService dialogs) {
++        this.dialogs = dialogs;
++    }
++
++    @Operation(summary = "弹出系统目录选择对话框；取消时 selected=false")
++    @PostMapping("/choose-directory")
++    public ChoosePathResult chooseDirectory(@RequestBody(required = false) ChoosePathRequest request) {
++        String path = dialogs.chooseDirectory(
++                request == null ? null : request.title(),
++                request == null ? null : request.initialDir());
++        return new ChoosePathResult(path != null, path);
++    }
++
++    @Operation(summary = "弹出系统文件选择对话框；取消时 selected=false")
++    @PostMapping("/choose-file")
++    public ChoosePathResult chooseFile(@RequestBody(required = false) ChoosePathRequest request) {
++        String path = dialogs.chooseFile(
++                request == null ? null : request.title(),
++                request == null ? null : request.initialDir(),
++                request == null ? null : request.filter());
++        return new ChoosePathResult(path != null, path);
++    }
++
++    @Operation(summary = "在系统文件管理器中打开目录")
++    @PostMapping("/open-directory")
++    public OpenDirectoryResult openDirectory(@RequestBody OpenDirectoryRequest request) {
++        if (request == null) {
++            throw new ApiException(ErrorCode.INVALID_REQUEST, "请求体不能为空");
++        }
++        String opened = dialogs.openDirectory(request.path());
++        return new OpenDirectoryResult(true, opened);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/BootstrapJobView.java b/backend/src/main/java/com/example/datatrust/web/dto/BootstrapJobView.java
+new file mode 100644
+index 0000000..ad6c785
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/BootstrapJobView.java
+@@ -0,0 +1,26 @@
++package com.example.datatrust.web.dto;
++
++import java.time.Instant;
++import java.util.List;
++
++/** 一次一键装载任务的进度与日志。 */
++public record BootstrapJobView(
++        String jobId,
++        String packId,
++        String status,
++        Integer exitCode,
++        Instant startedAt,
++        Instant finishedAt,
++        String dataDir,
++        String etlRepo,
++        List<String> steps,
++        boolean force,
++        List<String> command,
++        String log,
++        boolean truncated
++) {
++
++    public boolean running() {
++        return "RUNNING".equals(status);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/BootstrapPlanView.java b/backend/src/main/java/com/example/datatrust/web/dto/BootstrapPlanView.java
+new file mode 100644
+index 0000000..5dd7a32
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/BootstrapPlanView.java
+@@ -0,0 +1,28 @@
++package com.example.datatrust.web.dto;
++
++import java.util.List;
++
++/**
++ * 一个契约包的一键装载计划（只读）。
++ *
++ * @param available      是否存在可解析的 {@code bootstrap.yaml}
++ * @param message        不可用时的原因
++ * @param latestJob      该 pack 最近一次装载任务（没有则为 null）
++ */
++public record BootstrapPlanView(
++        String packId,
++        boolean available,
++        String description,
++        List<Step> steps,
++        String defaultDataDir,
++        String defaultEtlRepo,
++        BootstrapJobView latestJob,
++        String message
++) {
++
++    /**
++     * @param loader {@code pg} / {@code hive} / {@code neo4j} / {@code script}
++     */
++    public record Step(String id, String loader, String description) {
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/BootstrapRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/BootstrapRequest.java
+new file mode 100644
+index 0000000..76879f8
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/BootstrapRequest.java
+@@ -0,0 +1,10 @@
++package com.example.datatrust.web.dto;
++
++/** 启动一键装载的请求体。所有字段可省略：空目录沿用环境变量默认值，空步骤表示执行全部。 */
++public record BootstrapRequest(
++        String dataDir,
++        String etlRepo,
++        java.util.List<String> steps,
++        Boolean force
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathRequest.java
+new file mode 100644
+index 0000000..fa0210f
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathRequest.java
+@@ -0,0 +1,5 @@
++package com.example.datatrust.web.dto;
++
++/** 原生选择对话框的请求参数。 */
++public record ChoosePathRequest(String title, String initialDir, String filter) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathResult.java b/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathResult.java
+new file mode 100644
+index 0000000..b48b9d8
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathResult.java
+@@ -0,0 +1,5 @@
++package com.example.datatrust.web.dto;
++
++/** 原生选择对话框的结果；用户取消时 {@code selected=false} 且 {@code path} 省略。 */
++public record ChoosePathResult(boolean selected, String path) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryRequest.java
+new file mode 100644
+index 0000000..5d02476
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryRequest.java
+@@ -0,0 +1,5 @@
++package com.example.datatrust.web.dto;
++
++/** 在系统文件管理器中打开目录的请求。 */
++public record OpenDirectoryRequest(String path) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryResult.java b/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryResult.java
+new file mode 100644
+index 0000000..4c1d3bb
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryResult.java
+@@ -0,0 +1,5 @@
++package com.example.datatrust.web.dto;
++
++/** 在系统文件管理器中打开目录的结果。 */
++public record OpenDirectoryResult(boolean opened, String path) {
++}
+diff --git a/backend/src/main/resources/application.yml b/backend/src/main/resources/application.yml
+index 58e1653..bf2a0ae 100644
+--- a/backend/src/main/resources/application.yml
++++ b/backend/src/main/resources/application.yml
+@@ -86,6 +86,13 @@ datatrust:
+     max-rows: ${DATATRUST_EXECUTOR_MAX_ROWS:10000}
+   packs:
+     root: ${DATATRUST_PACKS_ROOT:../packs}
++  # 页面一键装载（scripts/run_bootstrap.py + bootstrap.yaml）与原生对话框。
++  bootstrap:
++    python: ${DATATRUST_PYTHON:python}
++    powershell: ${DATATRUST_POWERSHELL:powershell}
++    data-dir: ${DATATRUST_DATA_DIR:}
++    etl-repo: ${DATATRUST_ETL_REPO:}
++    timeout-seconds: 180
+   # 目标库 PostgreSQL 密码：优先取同名环境变量 POSTGRES_PASSWORD，
+   # 未设置时回退到这里的本地默认值（与 docker/docker-compose.yml 一致）。
+   target:
+diff --git a/backend/src/test/java/com/example/datatrust/bootstrap/BootstrapServiceTest.java b/backend/src/test/java/com/example/datatrust/bootstrap/BootstrapServiceTest.java
+new file mode 100644
+index 0000000..6c12b49
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/bootstrap/BootstrapServiceTest.java
+@@ -0,0 +1,119 @@
++package com.example.datatrust.bootstrap;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNotNull;
++import static org.junit.jupiter.api.Assertions.assertNull;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import com.example.datatrust.config.BootstrapProperties;
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.config.PackNotFoundException;
++import com.example.datatrust.config.PackProperties;
++import com.example.datatrust.config.RepoRoot;
++import com.example.datatrust.web.ApiException;
++import com.example.datatrust.web.ErrorCode;
++import com.example.datatrust.web.dto.BootstrapPlanView;
++import com.example.datatrust.web.dto.BootstrapRequest;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.List;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.io.TempDir;
++
++/** 一键装载计划解析与请求校验（不真正启动子进程）。 */
++class BootstrapServiceTest {
++
++    @TempDir
++    Path temp;
++
++    private BootstrapService service;
++    private Path packsDir;
++
++    @BeforeEach
++    void setUp() throws IOException {
++        packsDir = temp.resolve("packs");
++        Path demo = packsDir.resolve("demo");
++        Files.createDirectories(demo.resolve("bootstrap"));
++        Files.writeString(demo.resolve("suite.yaml"), "suite:\n  id: demo\n");
++        Files.writeString(demo.resolve("bootstrap.yaml"), """
++                bootstrap:
++                  id: demo
++                  description: demo 数据装载
++                  steps:
++                    - id: postgres
++                      loader: pg
++                      description: 重建 demo 库
++                      options:
++                        database: demo_sample
++                    - id: graph
++                      loader: neo4j
++                      description: 导入图数据
++                """);
++        Path plain = packsDir.resolve("plain");
++        Files.createDirectories(plain);
++        Files.writeString(plain.resolve("suite.yaml"), "suite:\n  id: plain\n");
++
++        PackLocator locator = new PackLocator(new PackProperties(packsDir.toString()));
++        RepoRoot repoRoot = new RepoRoot(locator);
++        BootstrapProperties properties = new BootstrapProperties("python", "powershell", temp.toString(), "", 5);
++        service = new BootstrapService(locator, properties, repoRoot);
++    }
++
++    @Test
++    void planListsStepsAndDefaults() {
++        BootstrapPlanView plan = service.plan("demo");
++        assertTrue(plan.available());
++        assertEquals("demo", plan.packId());
++        assertEquals("demo 数据装载", plan.description());
++        assertEquals(List.of("postgres", "graph"), plan.steps().stream().map(BootstrapPlanView.Step::id).toList());
++        assertEquals(List.of("pg", "neo4j"), plan.steps().stream().map(BootstrapPlanView.Step::loader).toList());
++        assertEquals("重建 demo 库", plan.steps().get(0).description());
++        assertEquals(temp.toString(), plan.defaultDataDir());
++        assertEquals(temp.toString(), plan.defaultEtlRepo());
++        assertNull(plan.latestJob());
++        assertNull(plan.message());
++    }
++
++    @Test
++    void planWithoutBootstrapYamlIsUnavailable() {
++        BootstrapPlanView plan = service.plan("plain");
++        assertFalse(plan.available());
++        assertTrue(plan.steps().isEmpty());
++        assertNotNull(plan.message());
++    }
++
++    @Test
++    void startRejectsMissingDataDirAndUnknownStep() {
++        ApiException missing = assertThrows(ApiException.class, () -> service.start(
++                "demo", new BootstrapRequest(temp.resolve("nope").toString(), null, null, null)));
++        assertEquals(ErrorCode.INVALID_REQUEST, missing.getCode());
++        assertTrue(missing.getMessage().contains("数据目录不存在"));
++
++        ApiException unknown = assertThrows(ApiException.class, () -> service.start(
++                "demo", new BootstrapRequest(temp.toString(), temp.toString(), List.of("postgres", "nope"), null)));
++        assertEquals(ErrorCode.INVALID_REQUEST, unknown.getCode());
++        assertTrue(unknown.getMessage().contains("未知步骤"));
++    }
++
++    @Test
++    void startWithoutBootstrapYamlIsRejected() {
++        ApiException ex = assertThrows(ApiException.class, () -> service.start("plain", null));
++        assertEquals(ErrorCode.INVALID_REQUEST, ex.getCode());
++    }
++
++    @Test
++    void unknownJobIsNotFound() {
++        ApiException ex = assertThrows(ApiException.class, () -> service.job("demo", "boot-missing"));
++        assertEquals(ErrorCode.NOT_FOUND, ex.getCode());
++    }
++
++    @Test
++    void unknownPackIsPackNotFound() {
++        PackNotFoundException ex = assertThrows(PackNotFoundException.class, () -> service.plan("does-not-exist"));
++        assertTrue(ex.getMessage().contains("does-not-exist"));
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/bootstrap/NativeDialogServiceTest.java b/backend/src/test/java/com/example/datatrust/bootstrap/NativeDialogServiceTest.java
+new file mode 100644
+index 0000000..5cb66cd
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/bootstrap/NativeDialogServiceTest.java
+@@ -0,0 +1,49 @@
++package com.example.datatrust.bootstrap;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import com.example.datatrust.config.BootstrapProperties;
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.config.PackProperties;
++import com.example.datatrust.config.RepoRoot;
++import com.example.datatrust.web.ApiException;
++import com.example.datatrust.web.ErrorCode;
++import java.nio.file.Path;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.io.TempDir;
++
++/** 原生对话框服务的参数校验（不真正弹出对话框）。 */
++class NativeDialogServiceTest {
++
++    @TempDir
++    Path temp;
++
++    private NativeDialogService service() {
++        PackLocator locator = new PackLocator(new PackProperties(temp.resolve("packs").toString()));
++        return new NativeDialogService(
++                new BootstrapProperties("python", "powershell", "", "", 5), new RepoRoot(locator));
++    }
++
++    @Test
++    void openDirectoryRejectsMissingOrBlankPath() {
++        ApiException blank = assertThrows(ApiException.class, () -> service().openDirectory(" "));
++        assertEquals(ErrorCode.INVALID_REQUEST, blank.getCode());
++        ApiException missing = assertThrows(ApiException.class,
++                () -> service().openDirectory(temp.resolve("nope").toString()));
++        assertEquals(ErrorCode.INVALID_REQUEST, missing.getCode());
++        assertTrue(missing.getMessage().contains("目录不存在"));
++    }
++
++    @Test
++    void chooseDirectoryRequiresWindows() {
++        String os = System.getProperty("os.name", "");
++        if (os.toLowerCase().contains("win")) {
++            return; // Windows 上会真的弹对话框，跳过该分支。
++        }
++        ApiException ex = assertThrows(ApiException.class, () -> service().chooseDirectory("t", null));
++        assertEquals(ErrorCode.INVALID_REQUEST, ex.getCode());
++        assertTrue(ex.getMessage().contains("仅支持 Windows"));
++    }
++}
+diff --git a/frontend/src/api/client.js b/frontend/src/api/client.js
+index 44b523d..d7decad 100644
+--- a/frontend/src/api/client.js
++++ b/frontend/src/api/client.js
+@@ -46,6 +46,45 @@ export function listPacks() {
+   return request('/api/packs');
+ }
+ 
++export function getPackBootstrap(packId) {
++  return request(`/api/packs/${encodeURIComponent(packId)}/bootstrap`);
++}
++
++export function startPackBootstrap(packId, body) {
++  return request(`/api/packs/${encodeURIComponent(packId)}/bootstrap`, {
++    method: 'POST',
++    body: JSON.stringify(body ?? {})
++  });
++}
++
++export function getBootstrapJob(packId, jobId) {
++  return request(
++    `/api/packs/${encodeURIComponent(packId)}/bootstrap/jobs/${encodeURIComponent(jobId)}`
++  );
++}
++
++// ---- 本机桌面动作（后端弹原生对话框 / 打开目录） ----
++export function chooseDirectory(body) {
++  return request('/api/system/choose-directory', {
++    method: 'POST',
++    body: JSON.stringify(body ?? {})
++  });
++}
++
++export function chooseFile(body) {
++  return request('/api/system/choose-file', {
++    method: 'POST',
++    body: JSON.stringify(body ?? {})
++  });
++}
++
++export function openDirectory(path) {
++  return request('/api/system/open-directory', {
++    method: 'POST',
++    body: JSON.stringify({ path })
++  });
++}
++
+ // ---- 套件 ----
+ export function listSuites() {
+   return request('/api/suites');
+diff --git a/frontend/src/components/PackBootstrap.jsx b/frontend/src/components/PackBootstrap.jsx
+new file mode 100644
+index 0000000..420b5cf
+--- /dev/null
++++ b/frontend/src/components/PackBootstrap.jsx
+@@ -0,0 +1,345 @@
++import { useCallback, useEffect, useRef, useState } from 'react';
++import * as api from '../api/client.js';
++import Icon from './Icon.jsx';
++import { Badge } from './ui.jsx';
++
++const POLL_MS = 1500;
++
++const LOADER_LABEL = {
++  pg: 'PostgreSQL',
++  hive: 'Hive/Spark',
++  neo4j: 'Neo4j',
++  script: '脚本'
++};
++
++const STATUS_LABEL = {
++  RUNNING: '装载中…',
++  SUCCEEDED: '装载成功',
++  FAILED: '装载失败'
++};
++
++const STATUS_TONE = {
++  RUNNING: 'amber',
++  SUCCEEDED: 'green',
++  FAILED: 'red'
++};
++
++/**
++ * 一个契约包的一键装载区：读取 packs/<id>/bootstrap.yaml，展示步骤，
++ * 通过后端弹出原生目录选择框选数据目录，异步执行并轮询日志。
++ */
++export default function PackBootstrap({ pack, onDone, notify }) {
++  const [plan, setPlan] = useState(null);
++  const [planError, setPlanError] = useState(null);
++  const [loadingPlan, setLoadingPlan] = useState(true);
++  const [dataDir, setDataDir] = useState('');
++  const [etlRepo, setEtlRepo] = useState('');
++  const [selected, setSelected] = useState([]);
++  const [force, setForce] = useState(false);
++  const [job, setJob] = useState(null);
++  const [starting, setStarting] = useState(false);
++  const [picking, setPicking] = useState(null);
++  const logRef = useRef(null);
++  const notifyRef = useRef(notify);
++  const doneRef = useRef(onDone);
++  notifyRef.current = notify;
++  doneRef.current = onDone;
++
++  const loadPlan = useCallback(async () => {
++    setLoadingPlan(true);
++    setPlanError(null);
++    try {
++      const result = await api.getPackBootstrap(pack.id);
++      setPlan(result);
++      setSelected(result.steps.map((step) => step.id));
++      setDataDir((current) => current || result.defaultDataDir || '');
++      setEtlRepo((current) => current || result.defaultEtlRepo || '');
++      if (result.latestJob) setJob(result.latestJob);
++    } catch (err) {
++      setPlanError(err.message ?? String(err));
++    } finally {
++      setLoadingPlan(false);
++    }
++  }, [pack.id]);
++
++  useEffect(() => {
++    loadPlan();
++  }, [loadPlan]);
++
++  const jobId = job?.jobId;
++  const jobStatus = job?.status;
++
++  // 任务运行中时轮询状态与日志；结束后提示并刷新 pack 就绪状态。
++  useEffect(() => {
++    if (!jobId || jobStatus !== 'RUNNING') return undefined;
++    let cancelled = false;
++    const timer = window.setInterval(async () => {
++      try {
++        const next = await api.getBootstrapJob(pack.id, jobId);
++        if (cancelled) return;
++        setJob(next);
++        if (next.status !== 'RUNNING') {
++          window.clearInterval(timer);
++          if (next.status === 'SUCCEEDED') {
++            notifyRef.current(`数据装载完成（${next.steps.join(' / ')}）`, 'success');
++          } else {
++            notifyRef.current(`数据装载失败（exit ${next.exitCode ?? '?'}），看日志定位`, 'error');
++          }
++          doneRef.current?.();
++        }
++      } catch (err) {
++        if (cancelled) return;
++        window.clearInterval(timer);
++        notifyRef.current(err.message ?? String(err), 'error');
++      }
++    }, POLL_MS);
++    return () => {
++      cancelled = true;
++      window.clearInterval(timer);
++    };
++  }, [pack.id, jobId, jobStatus]);
++
++  useEffect(() => {
++    const el = logRef.current;
++    if (el) el.scrollTop = el.scrollHeight;
++  }, [job?.log]);
++
++  const pick = async (field) => {
++    setPicking(field);
++    try {
++      const result = await api.chooseDirectory({
++        title:
++          field === 'dataDir'
++            ? '选择数据目录（含 data/sample.sqlite 或 ETL 仓库）'
++            : '选择 ETL 仓库目录',
++        initialDir: field === 'dataDir' ? dataDir : etlRepo
++      });
++      if (result?.selected && result.path) {
++        if (field === 'dataDir') setDataDir(result.path);
++        else setEtlRepo(result.path);
++      }
++    } catch (err) {
++      notify(err.message ?? String(err), 'error');
++    } finally {
++      setPicking(null);
++    }
++  };
++
++  const openDir = async (path, label) => {
++    if (!path) {
++      notify(`还没有填写${label}`, 'info');
++      return;
++    }
++    try {
++      await api.openDirectory(path);
++    } catch (err) {
++      notify(err.message ?? String(err), 'error');
++    }
++  };
++
++  const toggleStep = (id) => {
++    setSelected((current) =>
++      current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
++    );
++  };
++
++  const start = async () => {
++    setStarting(true);
++    try {
++      const ordered = (plan?.steps ?? [])
++        .map((step) => step.id)
++        .filter((id) => selected.includes(id));
++      const created = await api.startPackBootstrap(pack.id, {
++        dataDir: dataDir.trim(),
++        etlRepo: etlRepo.trim(),
++        steps: ordered,
++        force
++      });
++      setJob(created);
++      notify(`已启动装载任务 ${created.jobId}`, 'info');
++    } catch (err) {
++      notify(err.message ?? String(err), 'error');
++    } finally {
++      setStarting(false);
++    }
++  };
++
++  if (loadingPlan && !plan) {
++    return (
++      <div className="pack-bootstrap">
++        <p className="pack-hint">正在读取 bootstrap.yaml…</p>
++      </div>
++    );
++  }
++
++  if (planError) {
++    return (
++      <div className="pack-bootstrap">
++        <p className="pack-hint">读取装载计划失败：{planError}</p>
++        <div className="pack-actions">
++          <button type="button" className="btn" onClick={loadPlan}>
++            <Icon name="refresh" size={16} />
++            重试
++          </button>
++        </div>
++      </div>
++    );
++  }
++
++  if (!plan?.available) {
++    return (
++      <div className="pack-bootstrap">
++        <p className="pack-hint">
++          {plan?.message || '该契约包没有 bootstrap.yaml，无法在页面一键装载。'}
++        </p>
++      </div>
++    );
++  }
++
++  const running = job?.status === 'RUNNING';
++  const selectedCount = selected.length;
++
++  return (
++    <div className="pack-bootstrap">
++      <p className="pack-hint">
++        {plan.description || '按 bootstrap.yaml 的步骤装载数据。'}
++        装载会重建/覆盖目标数据；请先确认 Docker 容器（postgres / neo4j / spark）已启动。
++      </p>
++
++      <div className="pack-field">
++        <label htmlFor={`boot-data-${pack.id}`}>数据目录</label>
++        <div className="pack-field-row">
++          <input
++            id={`boot-data-${pack.id}`}
++            type="text"
++            className="mono"
++            value={dataDir}
++            onChange={(event) => setDataDir(event.target.value)}
++            placeholder="例如 D:\path\to\amazon-movie-warehouse"
++            disabled={running}
++            spellCheck={false}
++          />
++          <button
++            type="button"
++            className="btn"
++            onClick={() => pick('dataDir')}
++            disabled={picking != null || running}
++          >
++            <Icon name="file" size={15} />
++            {picking === 'dataDir' ? '选择中…' : '选择目录…'}
++          </button>
++          <button
++            type="button"
++            className="btn"
++            onClick={() => openDir(dataDir, '数据目录')}
++            disabled={running}
++          >
++            <Icon name="external" size={15} />
++            打开目录
++          </button>
++        </div>
++      </div>
++
++      <div className="pack-field">
++        <label htmlFor={`boot-etl-${pack.id}`}>ETL 仓库目录（可选，留空 = 同数据目录）</label>
++        <div className="pack-field-row">
++          <input
++            id={`boot-etl-${pack.id}`}
++            type="text"
++            className="mono"
++            value={etlRepo}
++            onChange={(event) => setEtlRepo(event.target.value)}
++            placeholder="例如 D:\path\to\amazon-movie-warehouse"
++            disabled={running}
++            spellCheck={false}
++          />
++          <button
++            type="button"
++            className="btn"
++            onClick={() => pick('etlRepo')}
++            disabled={picking != null || running}
++          >
++            <Icon name="file" size={15} />
++            {picking === 'etlRepo' ? '选择中…' : '选择目录…'}
++          </button>
++          <button
++            type="button"
++            className="btn"
++            onClick={() => openDir(etlRepo, 'ETL 仓库目录')}
++            disabled={running}
++          >
++            <Icon name="external" size={15} />
++            打开目录
++          </button>
++        </div>
++      </div>
++
++      <div className="pack-steps">
++        {plan.steps.map((step) => (
++          <label className="pack-step" key={step.id}>
++            <input
++              type="checkbox"
++              checked={selected.includes(step.id)}
++              onChange={() => toggleStep(step.id)}
++              disabled={running}
++            />
++            <Badge tone="gray">{LOADER_LABEL[step.loader] ?? step.loader}</Badge>
++            <span className="pack-step-id mono">{step.id}</span>
++            <span className="pack-check-detail">{step.description}</span>
++          </label>
++        ))}
++      </div>
++
++      <label className="pack-force">
++        <input
++          type="checkbox"
++          checked={force}
++          onChange={(event) => setForce(event.target.checked)}
++          disabled={running}
++        />
++        强制重建（忽略库名守卫 / 重新导出 parquet）
++      </label>
++
++      <div className="pack-actions pack-actions-left">
++        <button
++          type="button"
++          className="btn primary"
++          onClick={start}
++          disabled={starting || running || selectedCount === 0}
++        >
++          <Icon name="play" size={15} />
++          {running ? '装载中…' : starting ? '启动中…' : '一键装载数据'}
++        </button>
++        <button type="button" className="btn" onClick={loadPlan} disabled={loadingPlan || running}>
++          <Icon name="refresh" size={16} />
++          刷新计划
++        </button>
++        {selectedCount === 0 && <span className="pack-hint">至少勾选一个步骤</span>}
++      </div>
++
++      {job && (
++        <div className="pack-job">
++          <div className="pack-job-head">
++            <Badge tone={STATUS_TONE[job.status] ?? 'gray'} dot>
++              {STATUS_LABEL[job.status] ?? job.status}
++            </Badge>
++            <span className="pack-job-meta mono">
++              {job.jobId}
++              {job.exitCode != null ? ` · exit ${job.exitCode}` : ''}
++            </span>
++            {job.truncated && <span className="pack-job-meta">日志过长，仅显示最后一段</span>}
++          </div>
++          <pre className="pack-log" ref={logRef}>
++            {job.log || '（等待输出…）'}
++          </pre>
++          {job.command?.length > 0 && (
++            <details className="pack-cmd">
++              <summary>执行的命令</summary>
++              <code>{job.command.join(' ')}</code>
++            </details>
++          )}
++        </div>
++      )}
++    </div>
++  );
++}
+diff --git a/frontend/src/components/PackPanel.jsx b/frontend/src/components/PackPanel.jsx
+index 03da22c..026d96a 100644
+--- a/frontend/src/components/PackPanel.jsx
++++ b/frontend/src/components/PackPanel.jsx
+@@ -1,16 +1,19 @@
+ import { useState } from 'react';
++import * as api from '../api/client.js';
+ import Icon from './Icon.jsx';
++import PackBootstrap from './PackBootstrap.jsx';
+ import { Badge, Drawer } from './ui.jsx';
+ 
+ const LAYOUT = `packs/
+ └── <pack-id>/
+-    ├── suite.yaml           用例、输出列、key、golden 路径
+-    ├── golden/<CASE>.json   golden 结果（列定义 + 行）
+-    ├── queries/postgres/*.sql
+-    ├── queries/hive/*.sql
+-    ├── queries/neo4j/*.cypher
+-    ├── engines/*.yaml       引擎连接（密码写 \${ENV} 占位）
+-    └── rules.yaml           24 项数据质量规则`;
++    ├── suite.yaml           用例、参数、tables、输出列、key、golden 路径
++    ├── golden/<CASE>.json   golden 结果（列定义 + 行；make_golden.py 生成）
++    ├── queries/<engine>/*   SQL / Cypher 查询正文
++    ├── engines/<name>.yaml  引擎连接（密码写 \${ENV:default} 占位）
++    ├── rules.yaml           数据质量断言（可选 engine）
++    ├── gate.yaml            Gate 策略
++    ├── bootstrap.yaml       页面/脚本一键装载步骤
++    └── bootstrap/           建表 / 派生表 / Hive DDL 等数据文件`;
+ 
+ const TONE = {
+   OK: 'green',
+@@ -24,11 +27,13 @@ const TONE = {
+  * 数据集与契约面板。
+  *
+  * <p>契约本身是磁盘上的文件（git 管版本、能评审），所以这里不做在线表单，
+- * 只回答两件事：文件该放哪、现在差什么。差什么由 GET /api/packs 逐个文件核对。
++ * 只回答三件事：文件该放哪、现在差什么、怎么一键把数据装好。差什么由 GET /api/packs 逐个文件核对；
++ * 一键装载读取 packs/<id>/bootstrap.yaml，由后端弹出原生目录选择框并异步执行。
+  */
+ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, notify }) {
+   const [busy, setBusy] = useState(null);
+   const [scanning, setScanning] = useState(false);
++  const [bootOpen, setBootOpen] = useState(null);
+ 
+   const rescan = async () => {
+     setScanning(true);
+@@ -54,13 +59,24 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
+     }
+   };
+ 
++  const openPackDir = async (pack) => {
++    try {
++      await api.openDirectory(pack.path);
++    } catch (err) {
++      notify(err.message ?? String(err), 'error');
++    }
++  };
++
++  const hasBootstrap = (pack) =>
++    pack.checks?.some((check) => check.label === 'bootstrap.yaml' && check.status === 'OK');
++
+   return (
+     <Drawer
+       open={open}
+       title="数据集与契约"
+-      sub="契约是磁盘上的文件，平台只负责校验、导入和执行"
++      sub="契约是磁盘上的文件，平台只负责校验、导入、装载和执行"
+       onClose={onClose}
+-      width={640}
++      width={720}
+       footer={
+         <button type="button" className="btn" onClick={rescan} disabled={scanning}>
+           <Icon name="refresh" size={16} />
+@@ -73,11 +89,13 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
+           <h4>文件放在哪</h4>
+           <p className="pack-hint">
+             在仓库根的 <code>packs/</code> 下新建一个目录，目录名就是 <code>packId</code>。
+-            放好后点「重新扫描」，下面的检查会逐项核对，齐了再点「导入」。
++            可以从 <code>packs/_template/</code> 复制一份最小模板，或参考 <code>docs/extending.md</code>。
++            放好后点「重新扫描」，下面的检查会逐项核对，齐了再点「导入」或「装载数据」。
+           </p>
+           <pre className="pack-layout">{LAYOUT}</pre>
+           <p className="pack-hint">
+-            命令行等价操作：<code>POST /api/suites/import?packId=&lt;pack-id&gt;</code>。
++            命令行等价操作：<code>python scripts/check_pack.py &lt;pack-id&gt;</code> 校验文件；
++            <code>powershell -File scripts/bootstrap_pack.ps1 -Pack &lt;pack-id&gt; -DataDir &lt;目录&gt;</code> 装载数据。
+             同一 <code>dataset + name + version</code> 重复导入只更新结构，不会产生新套件。
+           </p>
+         </section>
+@@ -132,6 +150,18 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
+                 )}
+ 
+                 <div className="pack-actions">
++                  <button type="button" className="btn" onClick={() => openPackDir(pack)}>
++                    <Icon name="external" size={15} />
++                    打开目录
++                  </button>
++                  <button
++                    type="button"
++                    className="btn"
++                    onClick={() => setBootOpen((current) => (current === pack.id ? null : pack.id))}
++                  >
++                    <Icon name="database" size={15} />
++                    {bootOpen === pack.id ? '收起装载' : hasBootstrap(pack) ? '装载数据' : '数据装载'}
++                  </button>
+                   <button
+                     type="button"
+                     className="btn primary"
+@@ -141,6 +171,10 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
+                     {busy === pack.id ? '导入中…' : pack.imported ? '重新导入' : '导入'}
+                   </button>
+                 </div>
++
++                {bootOpen === pack.id && (
++                  <PackBootstrap pack={pack} onDone={onRefresh} notify={notify} />
++                )}
+               </article>
+             ))
+           )}
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index 4d56729..efc94f0 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -3276,3 +3276,147 @@ code {
+   justify-content: flex-end;
+   margin-top: 12px;
+ }
++
++
++/* ---------------------------------------------------------------------------
++   ?????PackBootstrap?
++   --------------------------------------------------------------------------- */
++
++.pack-actions {
++  gap: 8px;
++  flex-wrap: wrap;
++}
++
++.pack-bootstrap {
++  margin-top: 14px;
++  padding-top: 14px;
++  border-top: 1px dashed var(--border);
++  display: flex;
++  flex-direction: column;
++  gap: 12px;
++}
++
++.pack-field {
++  display: flex;
++  flex-direction: column;
++  gap: 6px;
++}
++
++.pack-field > label {
++  font-size: 12px;
++  font-weight: 600;
++  color: #475569;
++}
++
++.pack-field-row {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++}
++
++.pack-field-row input[type="text"] {
++  flex: 1;
++  min-width: 0;
++  height: 34px;
++  padding: 0 10px;
++  border: 1px solid var(--border);
++  border-radius: 9px;
++  background: #ffffff;
++  color: #1e293b;
++  font-size: 12px;
++}
++
++.pack-field-row input[type="text"]:focus {
++  outline: none;
++  border-color: var(--accent);
++  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
++}
++
++.pack-steps {
++  display: flex;
++  flex-direction: column;
++  gap: 8px;
++}
++
++.pack-step {
++  display: flex;
++  align-items: baseline;
++  gap: 8px;
++  font-size: 12px;
++  cursor: pointer;
++}
++
++.pack-step-id {
++  font-size: 11.5px;
++  font-weight: 650;
++  color: #334155;
++}
++
++.pack-force {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  font-size: 12px;
++  color: #475569;
++}
++
++.pack-actions-left {
++  justify-content: flex-start;
++  align-items: center;
++  margin-top: 0;
++  flex-wrap: wrap;
++}
++
++.pack-job {
++  display: flex;
++  flex-direction: column;
++  gap: 8px;
++}
++
++.pack-job-head {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++  flex-wrap: wrap;
++}
++
++.pack-job-meta {
++  font-size: 11px;
++  color: #8494a8;
++}
++
++.pack-log {
++  margin: 0;
++  padding: 12px 14px;
++  max-height: 260px;
++  overflow: auto;
++  border-radius: 10px;
++  background: #0f172a;
++  color: #e2e8f0;
++  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
++  font-size: 11.5px;
++  line-height: 1.6;
++  white-space: pre-wrap;
++  word-break: break-word;
++}
++
++.pack-cmd {
++  font-size: 11.5px;
++  color: #64748b;
++}
++
++.pack-cmd summary {
++  cursor: pointer;
++}
++
++.pack-cmd code {
++  display: block;
++  margin-top: 6px;
++  padding: 8px 10px;
++  border-radius: 8px;
++  background: #f1f5f9;
++  color: #334155;
++  white-space: pre-wrap;
++  word-break: break-all;
++  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
++}
+diff --git a/scripts/native_dialog.ps1 b/scripts/native_dialog.ps1
+new file mode 100644
+index 0000000..5994d67
+--- /dev/null
++++ b/scripts/native_dialog.ps1
+@@ -0,0 +1,50 @@
++param(
++    [Parameter(Mandatory = $true)][ValidateSet('Directory', 'File')][string]$Mode,
++    [string]$Title = '',
++    [string]$InitialDir = '',
++    [string]$Filter = '',
++    [Parameter(Mandatory = $true)][string]$OutFile
++)
++
++# Native Windows dialog helper for DataTrust.
++# Writes "SELECTED\n<path>" or "CANCELLED" to OutFile as UTF-8, so the backend never
++# depends on console code pages for non-ASCII paths.
++
++$ErrorActionPreference = 'Stop'
++Add-Type -AssemblyName System.Windows.Forms
++Add-Type -AssemblyName System.Drawing
++
++$owner = New-Object System.Windows.Forms.Form
++$owner.TopMost = $true
++$owner.StartPosition = 'CenterScreen'
++$owner.FormBorderStyle = 'None'
++$owner.ShowInTaskbar = $false
++$owner.Size = New-Object System.Drawing.Size(1, 1)
++$owner.Opacity = 0
++
++$result = 'CANCELLED'
++try {
++    $owner.Show()
++    $owner.Activate()
++    if ($Mode -eq 'Directory') {
++        $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
++        if ($Title) { $dialog.Description = $Title }
++        $dialog.ShowNewFolderButton = $true
++        if ($InitialDir -and (Test-Path -LiteralPath $InitialDir -PathType Container)) { $dialog.SelectedPath = $InitialDir }
++        if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
++            $result = "SELECTED`n" + $dialog.SelectedPath
++        }
++    } else {
++        $dialog = New-Object System.Windows.Forms.OpenFileDialog
++        if ($Title) { $dialog.Title = $Title }
++        if ($InitialDir -and (Test-Path -LiteralPath $InitialDir -PathType Container)) { $dialog.InitialDirectory = $InitialDir }
++        if ($Filter) { $dialog.Filter = $Filter } else { $dialog.Filter = 'All files (*.*)|*.*' }
++        $dialog.CheckFileExists = $true
++        if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
++            $result = "SELECTED`n" + $dialog.FileName
++        }
++    }
++} finally {
++    $owner.Close()
++    [IO.File]::WriteAllText($OutFile, $result, [Text.UTF8Encoding]::new($false))
++}

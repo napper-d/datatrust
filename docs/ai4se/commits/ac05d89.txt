@@ -1,0 +1,2400 @@
+commit ac05d89fdb769ab97adf596143d2c49a52b17901
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Tue Dec 22 18:19:23 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Tue Dec 22 18:19:23 2026 +0800
+
+    feat(p0): tables 进入 suite.yaml，新增通用 pack 校验与模板
+    
+    - suite.yaml 每条用例新增 tables（逻辑输入表），替代血缘里写死的 MovieTables；
+      movie-dw 17 条用例完成迁移，SuiteDefinition/SuiteYamlParser/SuiteImportService/
+      QueryCaseView 全链路读取 tables
+    - SuiteYamlParser 去掉引擎名与语言白名单：engine 只校验小写命名格式，language
+      改为可选自由字符串（缺省时使用引擎配置里的 language）
+    - LineageServiceImpl 的引擎列改为从套件 implementations 动态提取，TABLE 节点
+      改为读取每条用例声明的 tables，不再判断 suite 名
+    - 新增 scripts/packyaml.py 极简 YAML 子集解析器（stdlib，无 PyYAML 依赖）
+    - 新增通用 scripts/check_pack.py：校验 suite/golden/variants/查询文件/fixtures/
+      engines/rules/gate/bootstrap，不写死任何 pack 名或数量；validate_pack.py 变薄封装
+    - 新增 scripts/make_golden.py：只做格式编码、结构校验与 SOURCES.md 来源登记，
+      不执行 SQL，拒绝 source: candidate:*
+    - 新增 packs/_template/ 最小模板（suite/engines/rules/gate/bootstrap/golden/query），
+      下划线前缀目录被后端与校验器忽略
+    - SuiteYamlParserTest 补充 tables 与任意引擎/可选语言用例
+---
+ .../datatrust/lineage/LineageServiceImpl.java      |  46 +-
+ .../com/example/datatrust/lineage/MovieTables.java |  25 -
+ .../example/datatrust/suite/SuiteDefinition.java   |   6 +-
+ .../datatrust/suite/SuiteImportService.java        |   6 +-
+ .../example/datatrust/suite/SuiteYamlParser.java   |  30 +-
+ .../example/datatrust/web/dto/QueryCaseView.java   |   2 +-
+ .../datatrust/suite/SuiteYamlParserTest.java       |  32 +-
+ packs/_template/README.md                          |  48 ++
+ packs/_template/bootstrap.yaml                     |  27 +
+ packs/_template/bootstrap/custom.ps1               |   3 +
+ packs/_template/bootstrap/derived.sql              |   3 +
+ packs/_template/bootstrap/schema.sql               |   5 +
+ packs/_template/engines/postgres.yaml              |  14 +
+ packs/_template/gate.yaml                          |  17 +
+ packs/_template/golden/Q01.json                    |  19 +
+ packs/_template/golden/README.md                   |   6 +
+ packs/_template/queries/postgres/Q01.sql           |   6 +
+ packs/_template/rules.yaml                         |  20 +
+ packs/_template/suite.yaml                         |  25 +
+ packs/movie-dw/suite.yaml                          |  17 +
+ scripts/check_pack.py                              | 783 +++++++++++++++++++++
+ scripts/make_golden.py                             | 286 ++++++++
+ scripts/packyaml.py                                | 368 ++++++++++
+ scripts/validate_pack.py                           | 143 +---
+ 24 files changed, 1752 insertions(+), 185 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/LineageServiceImpl.java b/backend/src/main/java/com/example/datatrust/lineage/LineageServiceImpl.java
+index 8cec834..5425f8a 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/LineageServiceImpl.java
++++ b/backend/src/main/java/com/example/datatrust/lineage/LineageServiceImpl.java
+@@ -26,7 +26,6 @@ import org.springframework.transaction.annotation.Transactional;
+ @Service
+ @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+ public class LineageServiceImpl implements LineageService {
+-    private static final List<String> ENGINES = List.of("postgres", "hive", "neo4j");
+     private static final Pattern EVIDENCE = Pattern.compile("(finding|diff|run:[0-9]+):([0-9]+)");
+     private final JdbcClient jdbc;
+ 
+@@ -36,18 +35,50 @@ public class LineageServiceImpl implements LineageService {
+ 
+     @Override
+     public CoverageMatrix coverage(long suiteId) {
++        List<String> engines = engines(suiteId);
+         Map<String, Map<String, CoverageCell>> cells = new LinkedHashMap<>();
+         for (var unit : units(suiteId)) {
+             var row = cells.computeIfAbsent(unit.contract(), ignored -> {
+                 Map<String, CoverageCell> empty = new LinkedHashMap<>();
+-                ENGINES.forEach(engine -> empty.put(engine, new CoverageCell(false, "MISSING", null)));
++                engines.forEach(engine -> empty.put(engine, new CoverageCell(false, "MISSING", null)));
+                 return empty;
+             });
+             if (unit.engine() != null) {
+                 row.put(unit.engine(), new CoverageCell(true, unit.status(), unit.resultId()));
+             }
+         }
+-        return new CoverageMatrix(List.copyOf(cells.keySet()), ENGINES, cells);
++        return new CoverageMatrix(List.copyOf(cells.keySet()), engines, cells);
++    }
++
++    /** 引擎列来自当前套件的 implementations，按首次声明顺序去重。 */
++    private List<String> engines(long suiteId) {
++        return jdbc.sql("""
++                select impl->>'engine' as engine
++                from query_case c
++                cross join lateral jsonb_array_elements(c.definition->'implementations')
++                    with ordinality as x(impl, ord)
++                where c.suite_id = ? and impl->>'engine' is not null
++                order by c.query_id, ord
++                """).param(suiteId).query(String.class).list().stream()
++                .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new))
++                .stream().toList();
++    }
++
++    /** 每条契约在 suite.yaml 里声明的逻辑输入表。 */
++    private Map<String, List<String>> tables(long suiteId) {
++        Map<String, List<String>> result = new LinkedHashMap<>();
++        jdbc.sql("""
++                select c.query_id, t.table_name
++                from query_case c
++                cross join lateral jsonb_array_elements_text(
++                    coalesce(c.definition->'tables', '[]'::jsonb)) with ordinality as t(table_name, ord)
++                where c.suite_id = ?
++                order by c.query_id, t.ord
++                """).param(suiteId).query(rs -> {
++                    result.computeIfAbsent(rs.getString("query_id"), ignored -> new java.util.ArrayList<>())
++                            .add(rs.getString("table_name"));
++                });
++        return result;
+     }
+ 
+     @Override
+@@ -104,16 +135,13 @@ public class LineageServiceImpl implements LineageService {
+ 
+     private LineageGraph graph(long suiteId) {
+         var graph = new LineageGraph();
+-        boolean movie = jdbc.sql("select name from test_suite where id = ?").param(suiteId)
+-                .query(String.class).optional().filter("movie-dw"::equals).isPresent();
++        var tablesByContract = tables(suiteId);
+         var units = units(suiteId);
+         for (Unit unit : units) {
+             String id = unit.contract();
+             String contract = graph.node(CONTRACT, id, id, Map.of("title", unit.title() == null ? id : unit.title()));
+-            if (movie) {
+-                for (String table : MovieTables.inputs(id)) {
+-                    graph.link(graph.node(TABLE, table, table, Map.of()), COVERS, contract);
+-                }
++            for (String table : tablesByContract.getOrDefault(id, List.of())) {
++                graph.link(graph.node(TABLE, table, table, Map.of()), COVERS, contract);
+             }
+             if (unit.engine() == null) continue;
+             String name = id + ":" + unit.engine();
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/MovieTables.java b/backend/src/main/java/com/example/datatrust/lineage/MovieTables.java
+deleted file mode 100644
+index 41d978e..0000000
+--- a/backend/src/main/java/com/example/datatrust/lineage/MovieTables.java
++++ /dev/null
+@@ -1,25 +0,0 @@
+-package com.example.datatrust.lineage;
+-
+-import java.util.List;
+-
+-/** Logical inputs of the movie-dw contracts, independent of physical engine storage. */
+-public final class MovieTables {
+-    private MovieTables() {}
+-
+-    public static List<String> inputs(String id) {
+-        return switch (id) {
+-            case "B01" -> List.of("entity");
+-            case "B02", "B03", "B04" -> List.of("product", "review");
+-            case "B05", "B11", "B14" -> List.of("entity", "entity_product", "review");
+-            case "B06", "B07", "B10" -> List.of("entity_person", "person");
+-            case "B09" -> List.of("entity_person", "person", "entity_genre");
+-            case "B08" -> List.of("entity_genre", "genre_dim");
+-            case "B12", "S03" -> List.of("entity", "entity_genre", "entity_product", "review");
+-            case "B13" -> List.of("product");
+-            case "S01" -> List.of("entity", "entity_genre", "genre_dim", "entity_person", "person",
+-                    "entity_product", "review");
+-            case "S02" -> List.of("entity_genre", "entity_person", "person", "entity_product", "review");
+-            default -> List.of();
+-        };
+-    }
+-}
+diff --git a/backend/src/main/java/com/example/datatrust/suite/SuiteDefinition.java b/backend/src/main/java/com/example/datatrust/suite/SuiteDefinition.java
+index 68fc3df..f22b8f8 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/SuiteDefinition.java
++++ b/backend/src/main/java/com/example/datatrust/suite/SuiteDefinition.java
+@@ -35,6 +35,7 @@ public record SuiteDefinition(
+      * 一条查询契约。
+      *
+      * @param params         查询参数，原样保存，比较层不解释
++     * @param tables         契约读取的逻辑输入表名（血缘“覆盖与影响”的背景输入）
+      * @param output         输出列名，顺序有意义
+      * @param key            行标识列，用于跨引擎并排定位；空表示整个结果只有一行
+      * @param golden         相对 pack 目录的 golden 路径
+@@ -47,6 +48,7 @@ public record SuiteDefinition(
+             String severity,
+             List<String> owners,
+             Map<String, Object> params,
++            List<String> tables,
+             List<String> output,
+             List<String> key,
+             String golden,
+@@ -58,8 +60,8 @@ public record SuiteDefinition(
+     /**
+      * 一条引擎实现。
+      *
+-     * @param engine   postgres / hive / neo4j
+-     * @param language SQL / CYPHER
++     * @param engine   引擎名，对应 pack 的 {@code engines/{engine}.yaml}
++     * @param language 可选的语言声明（如 SQL / CYPHER）；缺省时使用引擎配置里的 language
+      * @param file     相对 pack 目录的查询文件路径
+      */
+     public record Implementation(String engine, String language, String file) {
+diff --git a/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java b/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
+index 885e0e5..184434b 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
++++ b/backend/src/main/java/com/example/datatrust/suite/SuiteImportService.java
+@@ -2,7 +2,6 @@ package com.example.datatrust.suite;
+ 
+ import com.example.datatrust.catalog.Dataset;
+ import com.example.datatrust.catalog.DatasetRepository;
+-import com.example.datatrust.lineage.MovieTables;
+ import com.example.datatrust.config.PackLocator;
+ import com.example.datatrust.web.ApiException;
+ import com.example.datatrust.web.ErrorCode;
+@@ -134,6 +133,8 @@ public class SuiteImportService {
+         definition.path("owners").forEach(node -> owners.add(node.asText()));
+         List<String> output = new ArrayList<>();
+         definition.path("output").forEach(node -> output.add(node.asText()));
++        List<String> tables = new ArrayList<>();
++        definition.path("tables").forEach(node -> tables.add(node.asText()));
+         return new QueryCaseView(
+                 entity.getId(),
+                 entity.getQueryId(),
+@@ -146,7 +147,7 @@ public class SuiteImportService {
+                 definition.path("golden").asText(null),
+                 engines.size(),
+                 definition.path("params"),
+-                MovieTables.inputs(entity.getQueryId()));
++                tables);
+     }
+ 
+     private SuiteSummary toSummary(TestSuite suite) {
+@@ -200,6 +201,7 @@ public class SuiteImportService {
+         Map<String, Object> snapshot = new LinkedHashMap<>();
+         snapshot.put("owners", caseDef.owners());
+         snapshot.put("params", caseDef.params());
++        snapshot.put("tables", caseDef.tables());
+         snapshot.put("output", caseDef.output());
+         snapshot.put("key", caseDef.key());
+         snapshot.put("golden", caseDef.golden());
+diff --git a/backend/src/main/java/com/example/datatrust/suite/SuiteYamlParser.java b/backend/src/main/java/com/example/datatrust/suite/SuiteYamlParser.java
+index 98b62db..ac36dbe 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/SuiteYamlParser.java
++++ b/backend/src/main/java/com/example/datatrust/suite/SuiteYamlParser.java
+@@ -13,6 +13,7 @@ import java.util.List;
+ import java.util.Locale;
+ import java.util.Map;
+ import java.util.Set;
++import java.util.regex.Pattern;
+ import org.springframework.stereotype.Component;
+ 
+ /**
+@@ -26,8 +27,8 @@ public class SuiteYamlParser {
+ 
+     private static final Set<String> TIERS = Set.of("core", "coverage", "showcase");
+     private static final Set<String> SEVERITIES = Set.of("CRITICAL", "HIGH", "MEDIUM", "LOW");
+-    private static final Set<String> ENGINES = Set.of("postgres", "hive", "neo4j");
+-    private static final Set<String> LANGUAGES = Set.of("SQL", "CYPHER");
++    private static final Pattern ENGINE_NAME = Pattern.compile("^[a-z0-9][a-z0-9_-]*$");
++    private static final Pattern TABLE_NAME = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
+ 
+     private final ObjectMapper yaml = new ObjectMapper(new YAMLFactory())
+             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+@@ -110,7 +111,7 @@ public class SuiteYamlParser {
+         if (raw == null) {
+             problems.add(where + " 为空");
+             return new SuiteDefinition.CaseDef("?", null, "core", defaults.severity(),
+-                    List.of(), Map.of(), List.of(), List.of(), null, Map.of(), List.of());
++                    List.of(), Map.of(), List.of(), List.of(), List.of(), null, Map.of(), List.of());
+         }
+ 
+         String queryId = raw.queryId() == null ? null : raw.queryId().trim();
+@@ -166,15 +167,13 @@ public class SuiteYamlParser {
+                     continue;
+                 }
+                 String engine = lower(impl.engine(), null);
+-                String language = upper(impl.language(), "SQL");
+-                if (engine == null || !ENGINES.contains(engine)) {
+-                    problems.add(where + " 的 engine 取值非法：" + impl.engine());
++                String language = upper(impl.language(), null);
++                if (engine == null || !ENGINE_NAME.matcher(engine).matches()) {
++                    problems.add(where + " 的 engine 取值非法：" + impl.engine()
++                            + "（小写字母/数字/下划线/连字符，且以字母或数字开头）");
+                 } else if (!engines.add(engine)) {
+                     problems.add(where + " 重复声明引擎 " + engine);
+                 }
+-                if (!LANGUAGES.contains(language)) {
+-                    problems.add(where + " 的 language 取值非法：" + impl.language());
+-                }
+                 if (impl.file() == null || impl.file().isBlank()) {
+                     problems.add(where + " 的 implementation 缺少 file");
+                 }
+@@ -186,6 +185,17 @@ public class SuiteYamlParser {
+         Map<String, String> variants = raw.goldenVariants() == null
+                 ? Map.of()
+                 : new LinkedHashMap<>(raw.goldenVariants());
++        List<String> tables = new ArrayList<>();
++        if (raw.tables() != null) {
++            for (String table : raw.tables()) {
++                String name = table == null ? "" : table.trim();
++                if (name.isEmpty() || !TABLE_NAME.matcher(name).matches()) {
++                    problems.add(where + " 的 tables 取值非法：" + table);
++                } else if (!tables.contains(name)) {
++                    tables.add(name);
++                }
++            }
++        }
+ 
+         return new SuiteDefinition.CaseDef(
+                 queryId,
+@@ -194,6 +204,7 @@ public class SuiteYamlParser {
+                 severity,
+                 raw.owners() == null ? List.of() : List.copyOf(raw.owners()),
+                 params,
++                List.copyOf(tables),
+                 raw.output() == null ? List.of() : List.copyOf(raw.output()),
+                 key,
+                 raw.golden(),
+@@ -271,6 +282,7 @@ public class SuiteYamlParser {
+             String severity,
+             List<String> owners,
+             Map<String, Object> params,
++            List<String> tables,
+             List<String> output,
+             List<String> key,
+             String golden,
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java b/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java
+index 987b963..58b531b 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java
+@@ -8,7 +8,7 @@ import java.util.List;
+  *
+  * @param engines        该用例声明的引擎实现，例如 {@code [postgres, hive, neo4j]}
+  * @param implementations 实现项数量，用于 Gate 覆盖率口径
+- * @param tables         契约读取的逻辑输入表（血缘背景输入，来自 MovieTables）
++ * @param tables         契约读取的逻辑输入表（来自 suite.yaml 的 tables）
+  */
+ public record QueryCaseView(
+         long id,
+diff --git a/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java b/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java
+index fe395db..db00e0d 100644
+--- a/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java
++++ b/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java
+@@ -45,6 +45,36 @@ class SuiteYamlParserTest {
+         assertThat(b05.output()).containsExactly(
+                 "entity_id", "display_title", "year", "version_count", "product_count", "review_count");
+         assertThat(b05.key()).containsExactly("entity_id");
++        assertThat(b05.tables()).containsExactly("entity", "entity_product", "review");
++        assertThat(definition.cases()).allSatisfy(c -> assertThat(c.tables()).isNotEmpty());
++    }
++
++    @Test
++    void acceptsArbitraryEngineNamesAndOptionalLanguage() {
++        String yaml = """
++                suite:
++                  id: demo
++                  dataset: demo_dw
++                  version: "1"
++                  cases:
++                    - queryId: Q1
++                      tables: [orders]
++                      output: [a]
++                      key: [a]
++                      golden: golden/Q1.json
++                      implementations:
++                        - { engine: mysql, file: queries/mysql/Q1.sql }
++                        - { engine: trino-2, language: sql, file: queries/trino/Q1.sql }
++                """;
++
++        SuiteDefinition definition = parser.parse(yaml);
++
++        SuiteDefinition.CaseDef q1 = caseOf(definition, "Q1");
++        assertThat(q1.implementations()).extracting(SuiteDefinition.Implementation::engine)
++                .containsExactly("mysql", "trino-2");
++        assertThat(q1.implementations().get(0).language()).isNull();
++        assertThat(q1.implementations().get(1).language()).isEqualTo("SQL");
++        assertThat(q1.tables()).containsExactly("orders");
+     }
+ 
+     @Test
+@@ -96,7 +126,7 @@ class SuiteYamlParserTest {
+                       tier: nightly
+                       output: []
+                       implementations:
+-                        - { engine: mysql, language: SQL, file: x.sql }
++                        - { engine: "bad engine", language: SQL, file: x.sql }
+                 """;
+ 
+         assertThatThrownBy(() -> parser.parse(yaml))
+diff --git a/packs/_template/README.md b/packs/_template/README.md
+new file mode 100644
+index 0000000..f56d227
+--- /dev/null
++++ b/packs/_template/README.md
+@@ -0,0 +1,48 @@
++# 模板 pack（`_template`）
++
++这是一个**最小可校验**的 pack 模板，不是可直接用于验收的数据包。目录名以下划线开头，后端扫描
++`packs/` 时会忽略它（不会被自动选中，也不会被 `check_pack.py` 默认检查）。
++
++## 复制后怎么用
++
++1. 复制整个目录并改名，例如 `packs/my-pack/`（目录名建议与 `suite.yaml` 的 `suite.id` 一致）。
++2. 修改 `suite.yaml`：`suite.id`、`dataset`、`version`、用例列表；每条用例声明 `tables`（血缘用的逻辑表名）、
++   `output`、`key`、`golden` 与 `implementations`。
++3. 在 `engines/` 下为每个引擎写一份 `<engine>.yaml`（文件名与 `name` 一致）：
++   - 任意 JDBC 数据库：`type: JDBC`，`url` / `username` / `password` 全写在 YAML，密码只写 `${ENV:default}` 占位符；
++   - 非 JDBC 引擎：需要后端有一个 `QueryExecutor` SPI 实现类，其 `engineType()` 等于这里的 `type`。
++4. 把查询文件放进 `queries/<engine>/`（SQL 用 `:name` 参数，Cypher 用 `$name` 参数；可选参数缺失时自动补 NULL）。
++5. 用可信来源生成 golden（不执行 SQL、不判定对错，只编码并登记来源）：
++
++   ```powershell
++   python scripts/make_golden.py --case-id Q01 --columns id,name --rows rows.json `
++     --out packs/my-pack/golden/Q01.json --source manual-spec `
++     --source-db spec.md --version 20261222-sample --params '{"limit": 10}'
++   ```
++
++   不要把被测引擎自己的输出当作 golden 来源；`source: candidate:*` 会被拒绝。
++6. 按需修改 `rules.yaml`（数据断言，可选 `engine`，默认 `postgres`）与 `gate.yaml`（Gate 策略）。
++7. 修改 `bootstrap.yaml`：把数据装载步骤写成 `pg` / `hive` / `neo4j` 通用 loader 或 `loader: script` 逃生口；
++   路径可用 `${DATA_DIR}`、`${ETL_REPO}` 变量。
++8. 校验：
++
++   ```powershell
++   python scripts/check_pack.py packs/_template
++   python scripts/check_pack.py my-pack
++   ```
++
++9. 重启后端（或在页面点击导入套件）后，`engines/*.yaml` 会自动注册到 `engine_profile`；
++   然后在页面「契约包」面板导入 `suite.yaml`、运行、装载数据。
++
++## 字段速查
++
++| 文件 | 作用 | 必填 |
++|---|---|---|
++| `suite.yaml` | 用例契约、参数、输出列、`tables`、golden 与实现文件 | 是 |
++| `engines/<name>.yaml` | 引擎连接配置（只读，密码用 `${ENV:default}`） | 是 |
++| `queries/<engine>/*` | 各引擎查询正文 | 是（缺失时导入不阻断，运行得 ERROR） |
++| `golden/*.json` | 标准答案（`make_golden.py` 生成或从可信来源转换） | 是 |
++| `rules.yaml` | 数据断言（24 项规则同构，可自由增减） | 否（缺失时无断言） |
++| `gate.yaml` | Gate 策略（默认 100% 口径） | 否（缺失用后端默认策略） |
++| `bootstrap.yaml` | 页面/脚本一键装载步骤 | 否（缺失时手工装载） |
++| `fixtures/recorded/*.json` | 离线回放 fixture（`demoMode: fixture` 时使用） | 否 |
+diff --git a/packs/_template/bootstrap.yaml b/packs/_template/bootstrap.yaml
+new file mode 100644
+index 0000000..f504d60
+--- /dev/null
++++ b/packs/_template/bootstrap.yaml
+@@ -0,0 +1,27 @@
++# 一键装载模板：复制后按自己的数据与容器改写。
++# 可用变量：${DATA_DIR}（页面输入的数据目录 / DATATRUST_DATA_DIR）、${ETL_REPO}、
++#           ${ENV:default}（环境变量）。路径相对于本 pack 目录或按 runner 约定解析。
++bootstrap:
++  id: template
++  description: 重建示例库并导入样例数据
++  variables:
++    sampleDb: data/sample.sqlite
++  steps:
++    - id: postgres
++      loader: pg
++      description: 重建 demo 库并导入基础表与派生表
++      options:
++        database: demo_sample
++        container: datatrust-postgres
++        user: datatrust
++        sqlite: ${DATA_DIR}/${sampleDb}
++        schema: bootstrap/schema.sql
++        derived: bootstrap/derived.sql
++        tables: [demo]
++
++    # 逃生口：任意 PowerShell 脚本，接收 DATA_DIR / ETL_REPO 环境变量。
++    - id: custom
++      loader: script
++      description: 自定义步骤示例（不需要时删除）
++      script: bootstrap/custom.ps1
++      options: {}
+diff --git a/packs/_template/bootstrap/custom.ps1 b/packs/_template/bootstrap/custom.ps1
+new file mode 100644
+index 0000000..b4f345e
+--- /dev/null
++++ b/packs/_template/bootstrap/custom.ps1
+@@ -0,0 +1,3 @@
++# Escape hatch example: any PowerShell script (keep ASCII or save with UTF-8 BOM).
++param([string]$DataDir = $env:DATA_DIR)
++Write-Host "custom bootstrap step; DATA_DIR=$DataDir"
+diff --git a/packs/_template/bootstrap/derived.sql b/packs/_template/bootstrap/derived.sql
+new file mode 100644
+index 0000000..1dc4e79
+--- /dev/null
++++ b/packs/_template/bootstrap/derived.sql
+@@ -0,0 +1,3 @@
++-- 可选：基础表导入后重算派生表；不需要时从 bootstrap.yaml 删除 derived 配置。
++-- 示例：
++-- INSERT INTO demo (id, name) VALUES (1, 'alpha'), (2, 'beta');
+diff --git a/packs/_template/bootstrap/schema.sql b/packs/_template/bootstrap/schema.sql
+new file mode 100644
+index 0000000..bbcfb4b
+--- /dev/null
++++ b/packs/_template/bootstrap/schema.sql
+@@ -0,0 +1,5 @@
++-- 示例 schema：按真实数据表替换。
++CREATE TABLE demo (
++    id INT PRIMARY KEY,
++    name TEXT NOT NULL
++);
+diff --git a/packs/_template/engines/postgres.yaml b/packs/_template/engines/postgres.yaml
+new file mode 100644
+index 0000000..964dced
+--- /dev/null
++++ b/packs/_template/engines/postgres.yaml
+@@ -0,0 +1,14 @@
++# 任意 JDBC 数据库都用 type: JDBC；连接参数全部来自这里，密码只写占位符。
++engine:
++  name: postgres
++  type: JDBC
++  language: SQL
++  dialect: postgres
++  dataset: demo
++  url: jdbc:postgresql://localhost:5432/demo_sample
++  username: datatrust
++  password: ${POSTGRES_PASSWORD}
++  readOnly: true
++  timeoutMs: 60000
++  maxRows: 10000
++  owner: M1
+diff --git a/packs/_template/gate.yaml b/packs/_template/gate.yaml
+new file mode 100644
+index 0000000..45ee44a
+--- /dev/null
++++ b/packs/_template/gate.yaml
+@@ -0,0 +1,17 @@
++# Gate 策略模板（默认 100% 验收口径）。
++# 判定顺序：任一未豁免失败 → BLOCK；全部通过且有 ACCEPTED 豁免 → WARN；全部通过 → PASS。
++gate:
++  policy:
++    requireAllPass: true
++    blockOnCaseFailure: true
++    blockOnCriticalAssertion: true
++    blockOnCoreQueryFailure: true
++    warnOnAcceptedOnly: true
++    warnOnFixtureOnly: true
++    warnPerformanceRegression: 0.20
++    ignoreSeverity: [LOW]
++
++  exitCodes:
++    PASS: 0
++    WARN: 0
++    BLOCK: 1
+diff --git a/packs/_template/golden/Q01.json b/packs/_template/golden/Q01.json
+new file mode 100644
+index 0000000..b8a0d61
+--- /dev/null
++++ b/packs/_template/golden/Q01.json
+@@ -0,0 +1,19 @@
++{
++  "caseId": "Q01",
++  "goldenVersion": "20261222-template",
++  "recordedAt": "2026-12-22T00:00:00Z",
++  "source": "manual-spec",
++  "sourceDb": "packs/_template/bootstrap/schema.sql",
++  "params": {
++    "limit": 10
++  },
++  "columns": [
++    "id",
++    "name"
++  ],
++  "rowCount": 2,
++  "rows": [
++    [1, "alpha"],
++    [2, "beta"]
++  ]
++}
+diff --git a/packs/_template/golden/README.md b/packs/_template/golden/README.md
+new file mode 100644
+index 0000000..6fcef65
+--- /dev/null
++++ b/packs/_template/golden/README.md
+@@ -0,0 +1,6 @@
++# golden — 模板
++
++模板只演示格式。真实 pack 的 golden 请用 `scripts/make_golden.py` 从可信来源编码并登记到同目录的
++`SOURCES.md`；不要用被测引擎自己的输出生成 golden，也不要把 `source: candidate:*` 的候选快照带进 pack。
++
++格式见 [`../../../docs/contracts.md`](../../../docs/contracts.md) §9.4 与 [`../README.md`](../README.md)。
+diff --git a/packs/_template/queries/postgres/Q01.sql b/packs/_template/queries/postgres/Q01.sql
+new file mode 100644
+index 0000000..c2f49e7
+--- /dev/null
++++ b/packs/_template/queries/postgres/Q01.sql
+@@ -0,0 +1,6 @@
++-- 示例查询：替换为真实 SQL。
++-- SQL 参数用 :name（可选参数缺失时自动补 NULL）；Cypher 参数用 $name。
++SELECT id, name
++FROM demo
++ORDER BY id
++LIMIT :limit
+diff --git a/packs/_template/rules.yaml b/packs/_template/rules.yaml
+new file mode 100644
+index 0000000..160600b
+--- /dev/null
++++ b/packs/_template/rules.yaml
+@@ -0,0 +1,20 @@
++# 数据断言模板：规则在规范库上按 engine（可选，默认 postgres）分组执行。
++pack:
++  id: template
++  version: 1.0.0
++  source: packs/_template 模板
++  note: 复制后按自己的数据表改写规则。
++
++rules:
++  - id: PK_demo_id
++    type: UNIQUENESS
++    target: demo
++    params: { columns: [id] }
++    severity: CRITICAL
++    # engine: postgres   # 可选；必须是 engines/ 下声明过的 JDBC 引擎
++
++  - id: null_demo_name
++    type: NULL_RATE
++    target: demo.name
++    params: { maxRate: 0.0 }
++    severity: HIGH
+diff --git a/packs/_template/suite.yaml b/packs/_template/suite.yaml
+new file mode 100644
+index 0000000..8775680
+--- /dev/null
++++ b/packs/_template/suite.yaml
+@@ -0,0 +1,25 @@
++# 模板套件契约。复制本目录到 packs/<your-pack-id>/ 后按 README 修改。
++suite:
++  id: template
++  dataset: demo
++  version: "1"
++  description: 新 pack 的最小模板（复制后替换占位内容）
++  defaults:
++    tolerance: 1e-6
++    severity: HIGH
++    timeoutMs: 60000
++    maxRows: 10000
++
++  cases:
++    - queryId: Q01
++      title: 示例查询
++      tier: core
++      severity: HIGH
++      owners: [M1]
++      params: { limit: 10 }
++      tables: [demo]
++      output: [id, name]
++      key: [id]
++      golden: golden/Q01.json
++      implementations:
++        - { engine: postgres, language: SQL, file: queries/postgres/Q01.sql }
+diff --git a/packs/movie-dw/suite.yaml b/packs/movie-dw/suite.yaml
+index da930f2..e37b705 100644
+--- a/packs/movie-dw/suite.yaml
++++ b/packs/movie-dw/suite.yaml
+@@ -21,6 +21,7 @@ suite:
+       severity: HIGH
+       owners: [M2, M3, M4]
+       params: { year_from: 1900, year_to: 2030 }
++      tables: [entity]
+       output: [year, entity_count]
+       key: [year]
+       golden: golden/B01.json
+@@ -35,6 +36,7 @@ suite:
+       severity: HIGH
+       owners: [M2, M3, M4]
+       params: { year_from: 1900, year_to: 2030 }
++      tables: [product, review]
+       output: [year, review_count, avg_rating]
+       key: [year]
+       golden: golden/B02.json
+@@ -49,6 +51,7 @@ suite:
+       severity: MEDIUM
+       owners: [M3]
+       params: { year: 2010, granularity: month }
++      tables: [product, review]
+       output: [period, review_count]
+       key: [period]
+       golden: golden/B03.json
+@@ -63,6 +66,7 @@ suite:
+       severity: MEDIUM
+       owners: [M3]
+       params: { year_from: 1900, year_to: 2030 }
++      tables: [product, review]
+       output: [weekday, review_count]
+       key: [weekday]
+       golden: golden/B04.json
+@@ -75,6 +79,7 @@ suite:
+       severity: HIGH
+       owners: [M2, M3, M4]
+       params: { keyword: Harry, limit: 20 }
++      tables: [entity, entity_product, review]
+       output: [entity_id, display_title, year, version_count, product_count, review_count]
+       key: [entity_id]
+       golden: golden/B05.json
+@@ -89,6 +94,7 @@ suite:
+       severity: HIGH
+       owners: [M2, M3, M4]
+       params: { person_name: Alfred Hitchcock, strict: true }
++      tables: [entity_person, person]
+       output: [person_id, name, directed_count]
+       key: [person_id]
+       golden: golden/B06.json
+@@ -103,6 +109,7 @@ suite:
+       severity: HIGH
+       owners: [M2, M3, M4]
+       params: { person_name: Charles King, strict: true }
++      tables: [entity_person, person]
+       output: [person_id, name, acted_count, lead_count]
+       key: [person_id]
+       golden: golden/B07.json
+@@ -117,6 +124,7 @@ suite:
+       severity: HIGH
+       owners: [M2, M3, M4]
+       params: { strict: true }
++      tables: [entity_genre, genre_dim]
+       output: [genre_id, name_zh, entity_count]
+       key: [genre_id]
+       golden: golden/B08.json
+@@ -131,6 +139,7 @@ suite:
+       severity: HIGH
+       owners: [M2, M3, M4]
+       params: { min_collaborations: 2, top_n: 20, strict: true }
++      tables: [entity_person, person, entity_genre]
+       output: [person1_id, person1_name, person2_id, person2_name, collaboration_count]
+       key: [person1_id, person2_id]
+       golden: golden/B09.json
+@@ -145,6 +154,7 @@ suite:
+       severity: MEDIUM
+       owners: [M4]
+       params: { min_collaborations: 2, top_n: 20, strict: true }
++      tables: [entity_person, person]
+       output: [director_id, director_name, actor_id, actor_name, collaboration_count]
+       key: [director_id, actor_id]
+       golden: golden/B10.json
+@@ -157,6 +167,7 @@ suite:
+       severity: HIGH
+       owners: [M2, M3, M4]
+       params: { min_reviews: 5, min_rating: 4.0, top_n: 20 }
++      tables: [entity, entity_product, review]
+       output: [entity_id, display_title, year, review_count, avg_rating]
+       key: [entity_id]
+       golden: golden/B11.json
+@@ -171,6 +182,7 @@ suite:
+       severity: MEDIUM
+       owners: [M2]
+       params: { genre_id: G_DRAMA, year_from: 1900, year_to: 2030 }
++      tables: [entity, entity_genre, entity_product, review]
+       output: [year, entity_count, review_count, avg_rating]
+       key: [year]
+       golden: golden/B12.json
+@@ -183,6 +195,7 @@ suite:
+       severity: MEDIUM
+       owners: [M2]
+       params: {}
++      tables: [product]
+       output: [v8_class, product_count, share]
+       key: [v8_class]
+       golden: golden/B13.json
+@@ -195,6 +208,7 @@ suite:
+       severity: MEDIUM
+       owners: [M2]
+       params: { keyword: Harry Potter }
++      tables: [entity, entity_product, review]
+       output: [entity_count, product_count, review_count, first_entity_id, first_title, first_year, first_version_count, first_product_count, first_review_count]
+       key: []
+       golden: golden/B14.json
+@@ -209,6 +223,7 @@ suite:
+       severity: LOW
+       owners: [M4]
+       params: { entity_id: EB000L212HC }
++      tables: [entity, entity_genre, genre_dim, entity_person, person, entity_product, review]
+       output: [entity_id, display_title, year, runtime_minutes, imdb_title_type, genres, directors, cast, review_count, avg_rating]
+       key: [entity_id]
+       golden: golden/S01.json
+@@ -221,6 +236,7 @@ suite:
+       severity: LOW
+       owners: [M4]
+       params: { genre_id: G_DRAMA, top_n: 20, strict: true }
++      tables: [entity_genre, entity_person, person, entity_product, review]
+       output: [person1_id, person1_name, person2_id, person2_name, entity_count, review_count]
+       key: [person1_id, person2_id]
+       golden: golden/S02.json
+@@ -233,6 +249,7 @@ suite:
+       severity: LOW
+       owners: [M4]
+       params: { year_from: 1900, year_to: 2030, top_n: 20 }
++      tables: [entity, entity_genre, entity_product, review]
+       output: [entity_id, display_title, review_count, positive_count, positive_ratio]
+       key: [entity_id]
+       golden: golden/S03.json
+diff --git a/scripts/check_pack.py b/scripts/check_pack.py
+new file mode 100644
+index 0000000..5597309
+--- /dev/null
++++ b/scripts/check_pack.py
+@@ -0,0 +1,783 @@
++#!/usr/bin/env python3
++"""通用 pack 契约校验器（不绑定任何具体 pack 或样本数据）。
++
++用法：
++    python scripts/check_pack.py                 # 检查 packs/ 下所有非 _ 前缀的 pack
++    python scripts/check_pack.py movie-dw        # 检查单个 pack（id 或目录）
++    python scripts/check_pack.py packs/_template # 显式检查模板
++
++检查项：
++  - suite.yaml：结构、用例/实现数量、engine 名格式、tables、golden 引用、query 文件
++  - engines/*.yaml：字段完整、只读、密码只写 ${ENV:default} 占位符、文件名与 name 一致
++  - golden/*.json 与 goldenVariants：JSON 合法、rowCount 与行宽一致、列名与 output 一致
++  - fixtures/recorded 与 fixtures/dev：JSON 合法、行宽一致、来源标记与录制元数据
++  - rules.yaml：规则类型、目标、参数、severity，engine 必须已在 engines/ 声明
++  - gate.yaml：策略字段类型
++  - bootstrap.yaml：步骤 id 唯一、loader 已知、script 逃生口文件存在
++
++退出码：0 全部通过（允许有警告）；1 存在错误。
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import re
++import sys
++from pathlib import Path
++from typing import Any
++
++from packyaml import YamlError, load_file
++
++ROOT = Path(__file__).resolve().parents[1]
++PACKS_DIR = ROOT / "packs"
++
++ENGINE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
++TABLE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
++COLUMN_REF = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$")
++RULE_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
++PLACEHOLDER = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*(?::[^}]*)?\}$")
++
++TIERS = {"core", "coverage", "showcase"}
++SEVERITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW"}
++RULE_TYPES = {"UNIQUENESS", "FOREIGN_KEY", "NULL_RATE", "VALUE_RANGE"}
++LOADERS = {"pg", "hive", "neo4j", "script"}
++
++
++def _is_text(value: Any) -> bool:
++    return isinstance(value, str) and bool(value.strip())
++
++
++def _is_number(value: Any) -> bool:
++    return isinstance(value, (int, float)) and not isinstance(value, bool)
++
++
++def _is_int(value: Any) -> bool:
++    return isinstance(value, int) and not isinstance(value, bool)
++
++
++def _inside_pack(pack_dir: Path, relative: str) -> Path | None:
++    if not _is_text(relative) or Path(relative).is_absolute():
++        return None
++    target = (pack_dir / relative).resolve()
++    try:
++        target.relative_to(pack_dir.resolve())
++    except ValueError:
++        return None
++    return target
++
++
++class Report:
++    def __init__(self, pack_dir: Path) -> None:
++        self.pack_dir = pack_dir
++        self.errors: list[str] = []
++        self.warnings: list[str] = []
++        self.stats: dict[str, Any] = {}
++
++    def error(self, message: str) -> None:
++        self.errors.append(message)
++
++    def warn(self, message: str) -> None:
++        self.warnings.append(message)
++
++    def load_yaml(self, path: Path, label: str) -> Any | None:
++        try:
++            return load_file(path)
++        except YamlError as exc:
++            self.error(f"{label}: YAML 解析失败：{exc}")
++        except OSError as exc:
++            self.error(f"{label}: 读取失败：{exc}")
++        return None
++
++    def load_json(self, path: Path, label: str) -> Any | None:
++        try:
++            return json.loads(path.read_text(encoding="utf-8"))
++        except (OSError, json.JSONDecodeError) as exc:
++            self.error(f"{label}: 非法 JSON：{exc}")
++        return None
++
++
++def check_pack(pack_dir: Path) -> Report:
++    report = Report(pack_dir)
++    if not pack_dir.is_dir():
++        report.error(f"pack 目录不存在：{pack_dir}")
++        return report
++
++    engines = _check_engines(report)
++    suite = _check_suite(report, engines)
++    _check_goldens(report, suite)
++    _check_fixtures(report)
++    _check_rules(report, suite, engines)
++    _check_gate(report)
++    _check_bootstrap(report, suite)
++    return report
++
++
++# ---------------------------------------------------------------------------
++# engines/*.yaml
++# ---------------------------------------------------------------------------
++
++
++def _check_engines(report: Report) -> dict[str, dict[str, Any]]:
++    engines_dir = report.pack_dir / "engines"
++    engines: dict[str, dict[str, Any]] = {}
++    if not engines_dir.is_dir():
++        report.error("缺少 engines/ 目录（至少需要一个 engines/<name>.yaml）")
++        return engines
++    files = sorted(engines_dir.glob("*.yaml"))
++    if not files:
++        report.error("engines/ 目录下没有 *.yaml")
++        return engines
++    for path in files:
++        label = f"engines/{path.name}"
++        data = report.load_yaml(path, label)
++        if data is None:
++            continue
++        engine = data.get("engine") if isinstance(data, dict) else None
++        if not isinstance(engine, dict):
++            report.error(f"{label}: 缺少顶层 engine 映射")
++            continue
++        name = engine.get("name")
++        if not _is_text(name):
++            report.error(f"{label}: 缺少 name")
++            continue
++        name = name.strip().lower()
++        if not ENGINE_NAME.match(name):
++            report.error(f"{label}: name 非法：{name!r}")
++        if name != path.stem:
++            report.error(f"{label}: 文件名应与 name 一致（name={name}）")
++        if name in engines:
++            report.error(f"{label}: 引擎 {name} 重复声明")
++        if not _is_text(engine.get("type")):
++            report.error(f"{label}: 缺少 type")
++        if not _is_text(engine.get("language")):
++            report.error(f"{label}: 缺少 language")
++        if engine.get("readOnly") is not True:
++            report.error(f"{label}: readOnly 必须为 true（平台只做只读查询）")
++        if not (_is_text(engine.get("url")) or _is_text(engine.get("uri"))):
++            report.error(f"{label}: 缺少 url（JDBC）或 uri（Neo4j）")
++        password = engine.get("password")
++        if password is not None and not (isinstance(password, str) and PLACEHOLDER.match(password)):
++            report.error(f"{label}: password 必须写成 ${{ENV}} 或 ${{ENV:default}} 占位符，不能明文")
++        for key in ("timeoutMs", "maxRows"):
++            if key in engine and engine[key] is not None and not (_is_int(engine[key]) and engine[key] > 0):
++                report.error(f"{label}: {key} 必须是正整数")
++        engines[name] = engine
++    return engines
++
++
++# ---------------------------------------------------------------------------
++# suite.yaml
++# ---------------------------------------------------------------------------
++
++
++def _check_suite(report: Report, engines: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
++    path = report.pack_dir / "suite.yaml"
++    if not path.is_file():
++        report.error("缺少 suite.yaml")
++        return None
++    data = report.load_yaml(path, "suite.yaml")
++    if data is None:
++        return None
++    suite = data.get("suite") if isinstance(data, dict) else None
++    if not isinstance(suite, dict):
++        report.error("suite.yaml: 缺少顶层 suite 映射")
++        return None
++
++    for key in ("id", "dataset", "version"):
++        if not _is_text(suite.get(key)):
++            report.error(f"suite.yaml: 缺少 suite.{key}")
++    suite_id = str(suite.get("id", "")).strip()
++
++    defaults = suite.get("defaults")
++    default_severity = "HIGH"
++    if defaults is not None:
++        if not isinstance(defaults, dict):
++            report.error("suite.yaml: suite.defaults 必须是映射")
++        else:
++            if "tolerance" in defaults and not _is_number(defaults["tolerance"]):
++                report.error("suite.yaml: defaults.tolerance 必须是数字")
++            if "severity" in defaults:
++                severity = str(defaults["severity"]).upper()
++                if severity not in SEVERITIES:
++                    report.error(f"suite.yaml: defaults.severity 非法：{defaults['severity']!r}")
++                else:
++                    default_severity = severity
++            for key in ("timeoutMs", "maxRows"):
++                if key in defaults and not (_is_int(defaults[key]) and defaults[key] > 0):
++                    report.error(f"suite.yaml: defaults.{key} 必须是正整数")
++
++    cases = suite.get("cases")
++    if not isinstance(cases, list) or not cases:
++        report.error("suite.yaml: suite.cases 不能为空")
++        return {"id": suite_id, "cases": []}
++
++    seen_ids: set[str] = set()
++    engine_counts: dict[str, int] = {}
++    missing_queries: list[str] = []
++    parsed_cases: list[dict[str, Any]] = []
++
++    for index, case in enumerate(cases):
++        where = f"suite.yaml: cases[{index}]"
++        if not isinstance(case, dict):
++            report.error(f"{where} 必须是映射")
++            continue
++        query_id = case.get("queryId")
++        if not _is_text(query_id):
++            report.error(f"{where}: 缺少 queryId")
++            continue
++        query_id = query_id.strip()
++        where = f"suite.yaml: 用例 {query_id}"
++        if query_id in seen_ids:
++            report.error(f"{where} 重复定义")
++        seen_ids.add(query_id)
++
++        tier = str(case.get("tier", "core")).lower()
++        if tier not in TIERS:
++            report.error(f"{where}: tier 非法：{case.get('tier')!r}")
++        severity = str(case.get("severity", default_severity)).upper()
++        if severity not in SEVERITIES:
++            report.error(f"{where}: severity 非法：{case.get('severity')!r}")
++
++        tables = case.get("tables")
++        table_names: list[str] = []
++        if tables is None:
++            report.warn(f"{where}: 未声明 tables（血缘将没有表节点）")
++        elif not isinstance(tables, list) or not tables:
++            report.error(f"{where}: tables 必须是非空列表")
++        else:
++            for table in tables:
++                if not _is_text(table) or not TABLE_NAME.match(str(table).strip()):
++                    report.error(f"{where}: tables 含非法表名：{table!r}")
++                elif str(table).strip() in table_names:
++                    report.error(f"{where}: tables 重复声明 {table}")
++                else:
++                    table_names.append(str(table).strip())
++
++        output = case.get("output")
++        if not isinstance(output, list) or not output:
++            report.error(f"{where}: 缺少 output 列定义")
++            output = []
++        else:
++            if any(not _is_text(col) for col in output):
++                report.error(f"{where}: output 含空列名")
++            if len(output) != len(set(output)):
++                report.error(f"{where}: output 有重复列")
++        key = case.get("key")
++        if not isinstance(key, list):
++            report.error(f"{where}: 缺少 key（单行结果写 key: []）")
++            key = []
++        if len(key) != len(set(key)):
++            report.error(f"{where}: key 有重复列：{key}")
++        for column in key:
++            if column not in output:
++                report.error(f"{where}: key 列 {column!r} 不在 output 中")
++
++        golden = case.get("golden")
++        golden_path = None
++        if not _is_text(golden):
++            report.error(f"{where}: 缺少 golden")
++        else:
++            golden_path = _inside_pack(report.pack_dir, str(golden).strip())
++            if golden_path is None:
++                report.error(f"{where}: golden 路径越出 pack 目录：{golden!r}")
++            elif not golden_path.is_file():
++                report.error(f"{where}: golden 文件不存在：{golden}")
++
++        variants = case.get("goldenVariants")
++        variant_files: list[tuple[str, str, Path | None]] = []
++        if variants is not None:
++            if not isinstance(variants, dict):
++                report.error(f"{where}: goldenVariants 必须是映射")
++            else:
++                for variant, rel in variants.items():
++                    if not _is_text(variant) or not _is_text(rel):
++                        report.error(f"{where}: goldenVariants 条目非法：{variant!r}")
++                        continue
++                    target = _inside_pack(report.pack_dir, str(rel).strip())
++                    if target is None:
++                        report.error(f"{where}: 变体 {variant} 路径越出 pack 目录：{rel!r}")
++                    elif not target.is_file():
++                        report.error(f"{where}: 变体 {variant} 的 golden 不存在：{rel}")
++                    variant_files.append((str(variant), str(rel), target))
++
++        implementations = case.get("implementations")
++        declared_engines: set[str] = set()
++        if not isinstance(implementations, list) or not implementations:
++            report.error(f"{where}: 至少需要一个 implementations 条目")
++        else:
++            for impl in implementations:
++                if not isinstance(impl, dict):
++                    report.error(f"{where}: implementation 必须是映射")
++                    continue
++                engine = impl.get("engine")
++                if not _is_text(engine) or not ENGINE_NAME.match(str(engine).strip().lower()):
++                    report.error(f"{where}: implementation.engine 非法：{engine!r}")
++                    engine_name = None
++                else:
++                    engine_name = str(engine).strip().lower()
++                    if engine_name in declared_engines:
++                        report.error(f"{where}: 重复声明引擎 {engine_name}")
++                    declared_engines.add(engine_name)
++                    engine_counts[engine_name] = engine_counts.get(engine_name, 0) + 1
++                    if engine_name not in engines:
++                        report.error(f"{where}: 实现引擎 {engine_name} 没有对应的 engines/{engine_name}.yaml")
++                language = impl.get("language")
++                if language is not None and not _is_text(language):
++                    report.error(f"{where}: implementation.language 非法：{language!r}")
++                file_rel = impl.get("file")
++                if not _is_text(file_rel):
++                    report.error(f"{where}: implementation 缺少 file")
++                else:
++                    query_path = _inside_pack(report.pack_dir, str(file_rel).strip())
++                    if query_path is None:
++                        report.error(f"{where}: 查询文件路径越出 pack 目录：{file_rel!r}")
++                    elif not query_path.is_file():
++                        missing_queries.append(str(file_rel).strip())
++
++        parsed_cases.append(
++            {
++                "queryId": query_id,
++                "output": list(output),
++                "golden": str(golden).strip() if _is_text(golden) else None,
++                "goldenPath": golden_path,
++                "variants": variant_files,
++            }
++        )
++
++    for rel in missing_queries:
++        report.warn(f"查询文件尚未提供（导入不阻断，运行会得到 ERROR）：{rel}")
++
++    report.stats.update(
++        {
++            "id": suite_id,
++            "cases": len(parsed_cases),
++            "implementations": sum(engine_counts.values()),
++            "engineCounts": engine_counts,
++        }
++    )
++    return {"id": suite_id, "cases": parsed_cases}
++
++
++# ---------------------------------------------------------------------------
++# golden / fixtures
++# ---------------------------------------------------------------------------
++
++
++def _check_golden_payload(report: Report, label: str, payload: Any) -> tuple[list[str], list[Any]] | None:
++    if not isinstance(payload, dict):
++        report.error(f"{label}: 顶层必须是对象")
++        return None
++    columns = payload.get("columns")
++    rows = payload.get("rows")
++    if not isinstance(columns, list) or not columns or any(not _is_text(col) for col in columns):
++        report.error(f"{label}: columns 必须是非空字符串列表")
++        return None
++    if len(columns) != len(set(columns)):
++        report.error(f"{label}: columns 有重复列")
++    if not isinstance(rows, list):
++        report.error(f"{label}: rows 必须是数组")
++        return None
++    row_count = payload.get("rowCount")
++    if not _is_int(row_count):
++        report.error(f"{label}: 缺少整数 rowCount")
++    elif row_count != len(rows):
++        report.error(f"{label}: rowCount={row_count} 但 rows 实际 {len(rows)} 行")
++    for index, row in enumerate(rows):
++        if not isinstance(row, list):
++            report.error(f"{label}: 第 {index} 行不是数组")
++            break
++        if len(row) != len(columns):
++            report.error(f"{label}: 第 {index} 行 {len(row)} 列，应为 {len(columns)}")
++            break
++    for key in ("caseId", "goldenVersion", "recordedAt", "source"):
++        if not _is_text(payload.get(key)):
++            report.error(f"{label}: 缺少 {key}")
++    source = payload.get("source")
++    if isinstance(source, str) and source.strip().lower().startswith("candidate:"):
++        report.error(f"{label}: 候选快照（candidate:*）必须人工复核后才能进入 pack")
++    return columns, rows
++
++
++def _check_goldens(report: Report, suite: dict[str, Any] | None) -> None:
++    golden_dir = report.pack_dir / "golden"
++    files = sorted(golden_dir.glob("*.json")) if golden_dir.is_dir() else []
++    report.stats["goldenFiles"] = len(files)
++    for path in files:
++        label = f"golden/{path.name}"
++        payload = report.load_json(path, label)
++        if payload is not None:
++            _check_golden_payload(report, label, payload)
++
++    if suite is None:
++        return
++    for case in suite.get("cases", []):
++        query_id = case["queryId"]
++        expected = case["output"]
++        targets: list[tuple[str, Path | None]] = [("golden", case["goldenPath"])]
++        for variant, rel, target in case["variants"]:
++            targets.append((f"goldenVariants.{variant}（{rel}）", target))
++        for label, path in targets:
++            if path is None or not path.is_file():
++                continue
++            payload = report.load_json(path, f"{query_id} {label}")
++            if not isinstance(payload, dict):
++                continue
++            columns = payload.get("columns")
++            if isinstance(columns, list) and expected and list(columns) != list(expected):
++                report.error(
++                    f"用例 {query_id}: {label} 的 columns 与 suite output 不一致："
++                    f"{columns} != {expected}"
++                )
++
++
++def _check_fixture_rows(report: Report, label: str, payload: Any) -> None:
++    if not isinstance(payload, dict):
++        report.error(f"{label}: 顶层必须是对象")
++        return
++    columns = payload.get("columns")
++    rows = payload.get("rows")
++    if not isinstance(columns, list) or not columns:
++        report.error(f"{label}: columns 必须是非空列表")
++        return
++    if not isinstance(rows, list):
++        report.error(f"{label}: rows 必须是数组")
++        return
++    for index, row in enumerate(rows):
++        if not isinstance(row, list) or len(row) != len(columns):
++            report.error(f"{label}: 第 {index} 行列数与 columns 不一致")
++            break
++
++
++def _check_fixtures(report: Report) -> None:
++    recorded_dir = report.pack_dir / "fixtures" / "recorded"
++    dev_dir = report.pack_dir / "fixtures" / "dev"
++    recorded = sorted(recorded_dir.glob("*.json")) if recorded_dir.is_dir() else []
++    dev = sorted(dev_dir.glob("*.json")) if dev_dir.is_dir() else []
++    report.stats["recordedFixtures"] = len(recorded)
++    report.stats["devFixtures"] = len(dev)
++
++    for path in recorded:
++        label = f"fixtures/recorded/{path.name}"
++        payload = report.load_json(path, label)
++        if payload is None:
++            continue
++        _check_fixture_rows(report, label, payload)
++        if isinstance(payload, dict):
++            if payload.get("source") != "recorded":
++                report.error(f"{label}: source 应为 recorded，实际 {payload.get('source')!r}")
++            for key in ("recordedAt", "engineVersion", "queryHash"):
++                if not _is_text(payload.get(key)):
++                    report.error(f"{label}: 录制 fixture 缺少 {key}")
++
++    for path in dev:
++        label = f"fixtures/dev/{path.name}"
++        payload = report.load_json(path, label)
++        if payload is None:
++            continue
++        _check_fixture_rows(report, label, payload)
++        if isinstance(payload, dict) and payload.get("source") != "dev":
++            report.error(f"{label}: source 应为 dev，实际 {payload.get('source')!r}")
++
++
++# ---------------------------------------------------------------------------
++# rules.yaml
++# ---------------------------------------------------------------------------
++
++
++def _check_rules(
++    report: Report, suite: dict[str, Any] | None, engines: dict[str, dict[str, Any]]
++) -> None:
++    path = report.pack_dir / "rules.yaml"
++    if not path.is_file():
++        report.warn("未提供 rules.yaml（该 pack 没有数据断言）")
++        report.stats["rules"] = 0
++        return
++    data = report.load_yaml(path, "rules.yaml")
++    if data is None:
++        report.stats["rules"] = 0
++        return
++    if not isinstance(data, dict):
++        report.error("rules.yaml: 顶层必须是映射")
++        return
++    pack_info = data.get("pack")
++    if isinstance(pack_info, dict) and suite and suite.get("id"):
++        declared = pack_info.get("id")
++        if declared is not None and str(declared).strip() != suite["id"]:
++            report.error(f"rules.yaml: pack.id={declared!r} 与 suite.id={suite['id']!r} 不一致")
++    rules = data.get("rules")
++    if not isinstance(rules, list):
++        report.error("rules.yaml: 缺少 rules 列表")
++        report.stats["rules"] = 0
++        return
++    report.stats["rules"] = len(rules)
++    seen: set[str] = set()
++    for index, rule in enumerate(rules):
++        where = f"rules.yaml: rules[{index}]"
++        if not isinstance(rule, dict):
++            report.error(f"{where} 必须是映射")
++            continue
++        rule_id = rule.get("id")
++        if not _is_text(rule_id) or not RULE_ID.match(str(rule_id).strip()):
++            report.error(f"{where}: id 非法：{rule_id!r}")
++        else:
++            rule_id = str(rule_id).strip()
++            where = f"rules.yaml: 规则 {rule_id}"
++            if rule_id in seen:
++                report.error(f"{where} 重复定义")
++            seen.add(rule_id)
++        rule_type = rule.get("type")
++        if rule_type not in RULE_TYPES:
++            report.error(f"{where}: type 必须是 {sorted(RULE_TYPES)} 之一，收到 {rule_type!r}")
++        severity = rule.get("severity")
++        if severity not in SEVERITIES:
++            report.error(f"{where}: severity 必须是 {sorted(SEVERITIES)} 之一，收到 {severity!r}")
++        engine = rule.get("engine")
++        if engine is not None:
++            if not _is_text(engine) or str(engine).strip().lower() not in engines:
++                report.error(f"{where}: engine={engine!r} 未在 engines/ 声明")
++        target = rule.get("target")
++        if not _is_text(target):
++            report.error(f"{where}: 缺少 target")
++        elif rule_type in ("UNIQUENESS", "FOREIGN_KEY"):
++            if not TABLE_NAME.match(str(target).strip()):
++                report.error(f"{where}: target 应为表名：{target!r}")
++        elif rule_type in ("NULL_RATE", "VALUE_RANGE"):
++            if not COLUMN_REF.match(str(target).strip()):
++                report.error(f"{where}: target 应为 表.列：{target!r}")
++        params = rule.get("params")
++        if not isinstance(params, dict):
++            report.error(f"{where}: 缺少 params 映射")
++            continue
++        if rule_type == "UNIQUENESS":
++            columns = params.get("columns")
++            if not isinstance(columns, list) or not columns or any(not _is_text(c) for c in columns):
++                report.error(f"{where}: UNIQUENESS 需要非空 columns 列表")
++        elif rule_type == "FOREIGN_KEY":
++            child = params.get("childColumns")
++            parent = params.get("parentColumns")
++            parent_table = params.get("parentTable")
++            if not isinstance(child, list) or not child or any(not _is_text(c) for c in child):
++                report.error(f"{where}: FOREIGN_KEY 需要非空 childColumns")
++            if not isinstance(parent, list) or not parent or any(not _is_text(c) for c in parent):
++                report.error(f"{where}: FOREIGN_KEY 需要非空 parentColumns")
++            if isinstance(child, list) and isinstance(parent, list) and len(child) != len(parent):
++                report.error(f"{where}: childColumns 与 parentColumns 长度不一致")
++            if not _is_text(parent_table) or not TABLE_NAME.match(str(parent_table).strip()):
++                report.error(f"{where}: FOREIGN_KEY 需要合法 parentTable")
++        elif rule_type == "NULL_RATE":
++            max_rate = params.get("maxRate")
++            if not _is_number(max_rate) or not 0 <= float(max_rate) <= 1:
++                report.error(f"{where}: NULL_RATE 需要 0..1 的 maxRate")
++        elif rule_type == "VALUE_RANGE":
++            allowed = params.get("allowed")
++            has_allowed = isinstance(allowed, list) and bool(allowed)
++            if "allowed" in params and not has_allowed:
++                report.error(f"{where}: VALUE_RANGE 的 allowed 必须是非空列表")
++            minimum = params.get("min")
++            maximum = params.get("max")
++            if minimum is not None and not _is_number(minimum):
++                report.error(f"{where}: VALUE_RANGE 的 min 必须是数字")
++            if maximum is not None and not _is_number(maximum):
++                report.error(f"{where}: VALUE_RANGE 的 max 必须是数字")
++            if _is_number(minimum) and _is_number(maximum) and minimum > maximum:
++                report.error(f"{where}: VALUE_RANGE 的 min 不能大于 max")
++            if not has_allowed and minimum is None and maximum is None:
++                report.error(f"{where}: VALUE_RANGE 需要 allowed 或 min/max")
++
++
++# ---------------------------------------------------------------------------
++# gate.yaml
++# ---------------------------------------------------------------------------
++
++
++def _check_gate(report: Report) -> None:
++    path = report.pack_dir / "gate.yaml"
++    if not path.is_file():
++        report.warn("未提供 gate.yaml（将使用后端默认 Gate 策略）")
++        return
++    data = report.load_yaml(path, "gate.yaml")
++    if data is None:
++        return
++    gate = data.get("gate") if isinstance(data, dict) else None
++    if not isinstance(gate, dict):
++        report.error("gate.yaml: 缺少顶层 gate 映射")
++        return
++    policy = gate.get("policy")
++    if not isinstance(policy, dict):
++        report.error("gate.yaml: 缺少 gate.policy 映射")
++    else:
++        for key in (
++            "requireAllPass",
++            "blockOnCaseFailure",
++            "blockOnCriticalAssertion",
++            "blockOnCoreQueryFailure",
++            "warnOnAcceptedOnly",
++            "warnOnFixtureOnly",
++        ):
++            if key in policy and not isinstance(policy[key], bool):
++                report.error(f"gate.yaml: policy.{key} 必须是布尔值")
++        if "warnPerformanceRegression" in policy and not _is_number(policy["warnPerformanceRegression"]):
++            report.error("gate.yaml: policy.warnPerformanceRegression 必须是数字")
++        if "ignoreSeverity" in policy:
++            ignored = policy["ignoreSeverity"]
++            if not isinstance(ignored, list) or any(not _is_text(item) for item in ignored):
++                report.error("gate.yaml: policy.ignoreSeverity 必须是字符串列表")
++    exit_codes = gate.get("exitCodes")
++    if exit_codes is not None:
++        if not isinstance(exit_codes, dict):
++            report.error("gate.yaml: exitCodes 必须是映射")
++        else:
++            for key, value in exit_codes.items():
++                if not _is_int(value):
++                    report.error(f"gate.yaml: exitCodes.{key} 必须是整数")
++
++
++# ---------------------------------------------------------------------------
++# bootstrap.yaml
++# ---------------------------------------------------------------------------
++
++
++def _check_bootstrap(report: Report, suite: dict[str, Any] | None) -> None:
++    path = report.pack_dir / "bootstrap.yaml"
++    if not path.is_file():
++        report.warn("未提供 bootstrap.yaml（页面一键装载不可用，可用脚本手工装载）")
++        report.stats["bootstrapSteps"] = 0
++        return
++    data = report.load_yaml(path, "bootstrap.yaml")
++    if data is None:
++        report.stats["bootstrapSteps"] = 0
++        return
++    bootstrap = data.get("bootstrap") if isinstance(data, dict) else None
++    if not isinstance(bootstrap, dict):
++        report.error("bootstrap.yaml: 缺少顶层 bootstrap 映射")
++        report.stats["bootstrapSteps"] = 0
++        return
++    bootstrap_id = bootstrap.get("id")
++    if bootstrap_id is not None and suite and suite.get("id"):
++        if str(bootstrap_id).strip() != suite["id"]:
++            report.error(
++                f"bootstrap.yaml: id={bootstrap_id!r} 与 suite.id={suite['id']!r} 不一致"
++            )
++    variables = bootstrap.get("variables")
++    if variables is not None:
++        if not isinstance(variables, dict):
++            report.error("bootstrap.yaml: variables 必须是映射")
++        else:
++            for key, value in variables.items():
++                if not _is_text(key) or not isinstance(value, (str, int, float, bool)):
++                    report.error(f"bootstrap.yaml: variables.{key} 必须是标量")
++    steps = bootstrap.get("steps")
++    if not isinstance(steps, list) or not steps:
++        report.error("bootstrap.yaml: bootstrap.steps 不能为空")
++        report.stats["bootstrapSteps"] = 0
++        return
++    report.stats["bootstrapSteps"] = len(steps)
++    seen: set[str] = set()
++    for index, step in enumerate(steps):
++        where = f"bootstrap.yaml: steps[{index}]"
++        if not isinstance(step, dict):
++            report.error(f"{where} 必须是映射")
++            continue
++        step_id = step.get("id")
++        if not _is_text(step_id):
++            report.error(f"{where}: 缺少 id")
++        else:
++            step_id = str(step_id).strip()
++            where = f"bootstrap.yaml: 步骤 {step_id}"
++            if step_id in seen:
++                report.error(f"{where} 重复定义")
++            seen.add(step_id)
++        loader = step.get("loader")
++        if not _is_text(loader) or str(loader).strip().lower() not in LOADERS:
++            report.error(f"{where}: loader 必须是 {sorted(LOADERS)} 之一，收到 {loader!r}")
++            continue
++        loader = str(loader).strip().lower()
++        options = step.get("options")
++        if options is not None and not isinstance(options, dict):
++            report.error(f"{where}: options 必须是映射")
++        if loader == "script":
++            script = step.get("script")
++            if not _is_text(script):
++                report.error(f"{where}: loader=script 需要 script 字段")
++            elif "${" not in str(script):
++                target = _inside_pack(report.pack_dir, str(script).strip())
++                if target is None:
++                    report.error(f"{where}: script 路径越出 pack 目录：{script!r}")
++                elif not target.is_file():
++                    report.error(f"{where}: script 不存在：{script}")
++
++
++# ---------------------------------------------------------------------------
++# CLI
++# ---------------------------------------------------------------------------
++
++
++def _resolve_targets(names: list[str]) -> tuple[list[Path], list[str]]:
++    if not names:
++        if not PACKS_DIR.is_dir():
++            return [], [f"packs 目录不存在：{PACKS_DIR}"]
++        targets = [
++            path
++            for path in sorted(PACKS_DIR.iterdir())
++            if path.is_dir() and not path.name.startswith("_")
++        ]
++        if not targets:
++            return [], ["packs/ 下没有可检查的 pack"]
++        return targets, []
++    targets: list[Path] = []
++    problems: list[str] = []
++    for name in names:
++        direct = Path(name)
++        if direct.is_dir():
++            targets.append(direct.resolve())
++        elif (PACKS_DIR / name).is_dir():
++            targets.append((PACKS_DIR / name).resolve())
++        else:
++            problems.append(f"找不到 pack：{name}")
++    return targets, problems
++
++
++def main(argv: list[str] | None = None) -> int:
++    parser = argparse.ArgumentParser(description="通用 pack 契约校验器")
++    parser.add_argument("packs", nargs="*", help="pack id 或目录；省略则检查 packs/ 下所有非 _ 前缀 pack")
++    parser.add_argument("--quiet", action="store_true", help="只输出错误与汇总")
++    args = parser.parse_args(argv)
++
++    targets, problems = _resolve_targets(args.packs)
++    for problem in problems:
++        print(f"ERROR: {problem}")
++    if problems:
++        return 1
++
++    failed = False
++    for pack_dir in targets:
++        report = check_pack(pack_dir)
++        stats = report.stats
++        header = f"[{pack_dir.name}]"
++        if report.errors:
++            failed = True
++            print(f"{header} FAILED（{len(report.errors)} 个错误，{len(report.warnings)} 个警告）")
++            for error in report.errors:
++                print(f"  ERROR: {error}")
++        elif not args.quiet:
++            counts = stats.get("engineCounts", {})
++            engine_text = " / ".join(f"{name} {count}" for name, count in sorted(counts.items()))
++            print(
++                f"{header} OK: {stats.get('cases', 0)} cases, "
++                f"{stats.get('implementations', 0)} implementations"
++                + (f" ({engine_text})" if engine_text else "")
++                + f", {stats.get('goldenFiles', 0)} golden, "
++                f"{stats.get('recordedFixtures', 0)} recorded fixtures, "
++                f"{stats.get('devFixtures', 0)} dev fixtures, "
++                f"{stats.get('rules', 0)} rules, "
++                f"{stats.get('bootstrapSteps', 0)} bootstrap steps"
++            )
++        if not args.quiet or report.errors:
++            for warning in report.warnings:
++                print(f"  WARN: {warning}")
++    return 1 if failed else 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/make_golden.py b/scripts/make_golden.py
+new file mode 100644
+index 0000000..7bd9dff
+--- /dev/null
++++ b/scripts/make_golden.py
+@@ -0,0 +1,286 @@
++#!/usr/bin/env python3
++"""把一份可信来源的结果编码成 DataTrust golden，并登记来源。
++
++定位：**格式编码器 + 校验器 + 来源登记器**。
++- 不执行 SQL，也不连接任何数据库；
++- 不判定数值对错，只校验结构（列唯一、行宽、rowCount）与来源声明；
++- 拒绝 `source: candidate:*`（候选快照属于 P1，必须人工复核后才能登记）；
++- 不应用被测查询自身的输出生成 golden，除非该结果已由独立 oracle 或人工确认。
++
++用法示例：
++    python scripts/make_golden.py \\
++      --case-id Q01 --columns id,name --rows rows.json \\
++      --out packs/my-pack/golden/Q01.json \\
++      --source independent-oracle --source-db data/sample.sqlite \\
++      --version 20261222-sample \\
++      --params '{"id": 1}'
++
++`--rows` 支持：
++- JSON 数组：`[[1, "alpha"], [2, null]]`
++- JSON 对象：`{"columns": ["id", "name"], "rows": [[1, "alpha"]]}`（columns 必须与 --columns 一致）
++- JSON 对象数组：`[{"id": 1, "name": "alpha"}]`（按 --columns 取值）
++- CSV：首行为表头，必须与 --columns 一致；非空单元格保留为字符串，空单元格为 null。
++  需要保留数字/布尔/null 类型时请用 JSON。
++
++`--out` 以 `.json` 结尾时作为输出文件，否则视为目录并写入 `<caseId>.json`。
++同目录下的 `SOURCES.md` 会被幂等更新（同一文件重复生成只替换对应行）。
++"""
++
++from __future__ import annotations
++
++import argparse
++import csv
++import json
++import sys
++from datetime import datetime, timezone
++from pathlib import Path
++from typing import Any
++
++
++def parse_columns(raw: str) -> list[str]:
++    text = raw.strip()
++    if text.startswith("["):
++        try:
++            value = json.loads(text)
++        except json.JSONDecodeError as exc:
++            raise ValueError(f"--columns 不是合法 JSON 数组：{exc}") from exc
++        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
++            raise ValueError("--columns 必须是字符串数组")
++        columns = [item.strip() for item in value]
++    else:
++        columns = [item.strip() for item in text.split(",")]
++    if not columns or any(not column for column in columns):
++        raise ValueError("--columns 不能为空，且列名不能为空")
++    duplicates = sorted({column for column in columns if columns.count(column) > 1})
++    if duplicates:
++        raise ValueError(f"columns 有重复列：{duplicates}")
++    return columns
++
++
++def parse_params(raw: str | None) -> dict[str, Any]:
++    if raw is None or not raw.strip():
++        return {}
++    try:
++        value = json.loads(raw)
++    except json.JSONDecodeError as exc:
++        raise ValueError(f"--params 不是合法 JSON：{exc}") from exc
++    if not isinstance(value, dict):
++        raise ValueError("--params 必须是 JSON 对象")
++    return value
++
++
++def load_rows(path: Path, columns: list[str]) -> list[list[Any]]:
++    if not path.is_file():
++        raise ValueError(f"rows 文件不存在：{path}")
++    suffix = path.suffix.lower()
++    if suffix == ".csv":
++        return _load_csv(path, columns)
++    if suffix == ".json":
++        return _load_json(path, columns)
++    raise ValueError(f"rows 文件只支持 .json 或 .csv，收到：{path.name}")
++
++
++def _load_csv(path: Path, columns: list[str]) -> list[list[Any]]:
++    with path.open("r", encoding="utf-8-sig", newline="") as handle:
++        reader = csv.reader(handle)
++        rows_raw = list(reader)
++    if not rows_raw:
++        raise ValueError(f"{path.name}: CSV 为空（至少需要表头）")
++    header = [cell.strip() for cell in rows_raw[0]]
++    if header != columns:
++        raise ValueError(f"{path.name}: CSV 表头 {header} 与 --columns {columns} 不一致")
++    rows: list[list[Any]] = []
++    for index, raw_row in enumerate(rows_raw[1:], 2):
++        if len(raw_row) != len(columns):
++            raise ValueError(
++                f"{path.name}: 第 {index} 行 {len(raw_row)} 列，应为 {len(columns)} 列"
++            )
++        rows.append([None if cell == "" else cell for cell in raw_row])
++    return rows
++
++
++def _load_json(path: Path, columns: list[str]) -> list[list[Any]]:
++    try:
++        payload = json.loads(path.read_text(encoding="utf-8"))
++    except (OSError, json.JSONDecodeError) as exc:
++        raise ValueError(f"{path.name}: 非法 JSON：{exc}") from exc
++    if isinstance(payload, dict):
++        if "columns" not in payload or "rows" not in payload:
++            raise ValueError(f"{path.name}: JSON 对象需要同时包含 columns 与 rows")
++        if list(payload["columns"]) != columns:
++            raise ValueError(
++                f"{path.name}: 文件里的 columns {payload['columns']} 与 --columns {columns} 不一致"
++            )
++        raw_rows = payload["rows"]
++    elif isinstance(payload, list):
++        raw_rows = payload
++    else:
++        raise ValueError(f"{path.name}: 顶层必须是数组或含 columns/rows 的对象")
++    if not isinstance(raw_rows, list):
++        raise ValueError(f"{path.name}: rows 必须是数组")
++
++    rows: list[list[Any]] = []
++    for index, row in enumerate(raw_rows):
++        if isinstance(row, dict):
++            missing = [column for column in columns if column not in row]
++            if missing:
++                raise ValueError(f"{path.name}: 第 {index} 行缺少列 {missing}")
++            rows.append([row[column] for column in columns])
++        elif isinstance(row, list):
++            if len(row) != len(columns):
++                raise ValueError(
++                    f"{path.name}: 第 {index} 行 {len(row)} 列，应为 {len(columns)} 列"
++                )
++            rows.append(row)
++        else:
++            raise ValueError(f"{path.name}: 第 {index} 行必须是数组或对象")
++    return rows
++
++
++def validate_rows(rows: list[list[Any]], columns: list[str]) -> None:
++    for index, row in enumerate(rows):
++        if len(row) != len(columns):
++            raise ValueError(f"第 {index} 行 {len(row)} 列，应为 {len(columns)} 列")
++    # 确认所有值都能写成 JSON（不允许 NaN/Infinity 以外的自定义对象等）。
++    try:
++        json.dumps(rows, ensure_ascii=False, allow_nan=False)
++    except (TypeError, ValueError) as exc:
++        raise ValueError(f"rows 含无法编码为 JSON 的值：{exc}") from exc
++
++
++def validate_source(source: str) -> str:
++    cleaned = source.strip()
++    if not cleaned:
++        raise ValueError("--source 必须显式填写（例如 manual-spec / independent-oracle / etl-bench）")
++    if cleaned.lower().startswith("candidate:"):
++        raise ValueError(
++            "source: candidate:* 是候选快照，属于 P1 且必须人工复核；"
++            "请先用独立 oracle 或人工确认，再以可信来源登记"
++        )
++    return cleaned
++
++
++def _cell(value: str) -> str:
++    return value.replace("|", "\\|").replace("\n", " ")
++
++
++def update_sources(sources_path: Path, file_name: str, row: dict[str, Any]) -> None:
++    begin = "<!-- make_golden:begin -->"
++    end = "<!-- make_golden:end -->"
++    table_header = (
++        "| 文件 | 用例 | 变体 | source | sourceDb | goldenVersion | recordedAt | 行数 |\n"
++        "|---|---|---|---|---|---|---|---|"
++    )
++    existing: dict[str, str] = {}
++    if sources_path.exists():
++        text = sources_path.read_text(encoding="utf-8")
++        if begin in text and end in text:
++            before, remainder = text.split(begin, 1)
++            middle, after = remainder.split(end, 1)
++            for line in middle.splitlines():
++                stripped = line.strip()
++                if not stripped.startswith("|") or stripped.startswith("|---"):
++                    continue
++                cells = [cell.strip() for cell in stripped.strip("|").split("|")]
++                if not cells or cells[0] in ("文件", ""):
++                    continue
++                existing[cells[0].strip("`")] = stripped
++        else:
++            before = text.rstrip() + "\n\n"
++            after = "\n"
++    else:
++        before = (
++            "# golden 来源登记\n\n"
++            "> 由 `scripts/make_golden.py` 幂等维护，请勿手工修改下表。\n"
++            "> 只登记格式合法的 golden 与来源声明，不代表脚本验证过数值正确性。\n\n"
++        )
++        after = "\n"
++
++    cells = [
++        f"`{file_name}`",
++        _cell(str(row["caseId"])),
++        _cell(str(row.get("variant") or "—")),
++        _cell(str(row["source"])),
++        _cell(str(row.get("sourceDb") or "—")),
++        _cell(str(row["goldenVersion"])),
++        _cell(str(row["recordedAt"])),
++        str(row["rowCount"]),
++    ]
++    existing[file_name] = "| " + " | ".join(cells) + " |"
++    body = "\n".join([begin, table_header] + [existing[key] for key in sorted(existing)] + [end])
++    sources_path.write_text(before + body + after, encoding="utf-8")
++
++
++def build_payload(args: argparse.Namespace) -> dict[str, Any]:
++    columns = parse_columns(args.columns)
++    source = validate_source(args.source)
++    if not args.case_id.strip():
++        raise ValueError("--case-id 不能为空")
++    if not args.version.strip():
++        raise ValueError("--version 不能为空")
++    recorded_at = args.recorded_at.strip() if args.recorded_at else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
++    if not recorded_at:
++        raise ValueError("--recorded-at 不能为空")
++    params = parse_params(args.params)
++    rows = load_rows(Path(args.rows), columns)
++    validate_rows(rows, columns)
++    payload: dict[str, Any] = {
++        "caseId": args.case_id.strip(),
++        "goldenVersion": args.version.strip(),
++        "recordedAt": recorded_at,
++        "source": source,
++        "sourceDb": args.source_db.strip() if args.source_db else "",
++        "params": params,
++        "columns": columns,
++        "rowCount": len(rows),
++        "rows": rows,
++    }
++    if args.variant and args.variant.strip():
++        payload["variant"] = args.variant.strip()
++    return payload
++
++
++def resolve_output(out: str, case_id: str) -> Path:
++    target = Path(out)
++    if target.suffix.lower() == ".json":
++        return target
++    return target / f"{case_id.strip()}.json"
++
++
++def main(argv: list[str] | None = None) -> int:
++    parser = argparse.ArgumentParser(description="编码并登记 DataTrust golden（不执行 SQL）")
++    parser.add_argument("--case-id", required=True, help="用例编号，如 B01")
++    parser.add_argument("--columns", required=True, help="输出列，逗号分隔或 JSON 数组")
++    parser.add_argument("--rows", required=True, help="rows 文件（.json 或 .csv）")
++    parser.add_argument("--out", required=True, help="输出 .json 文件，或 golden 目录")
++    parser.add_argument("--source", required=True, help="可信来源，如 manual-spec / independent-oracle / etl-bench")
++    parser.add_argument("--source-db", default="", help="来源库或数据文件说明")
++    parser.add_argument("--version", required=True, help="goldenVersion，如 20261222-sample")
++    parser.add_argument("--params", default="{}", help="生成 golden 时使用的参数（JSON 对象）")
++    parser.add_argument("--recorded-at", default="", help="ISO8601 UTC 时间，默认当前时间")
++    parser.add_argument("--variant", default="", help="可选变体名，如 quarter / series")
++    args = parser.parse_args(argv)
++
++    try:
++        payload = build_payload(args)
++        output = resolve_output(args.out, payload["caseId"])
++    except ValueError as exc:
++        print(f"ERROR: {exc}", file=sys.stderr)
++        return 1
++
++    output.parent.mkdir(parents=True, exist_ok=True)
++    output.write_text(
++        json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
++        encoding="utf-8",
++    )
++    update_sources(output.parent / "SOURCES.md", output.name, payload)
++    print(
++        f"wrote {output} (caseId={payload['caseId']}, rows={payload['rowCount']}, "
++        f"source={payload['source']}, version={payload['goldenVersion']})"
++    )
++    print(f"updated {output.parent / 'SOURCES.md'}")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/packyaml.py b/scripts/packyaml.py
+new file mode 100644
+index 0000000..b005560
+--- /dev/null
++++ b/scripts/packyaml.py
+@@ -0,0 +1,368 @@
++"""极简 YAML 子集解析器（仅标准库）。
++
++用途：让 `scripts/check_pack.py` 等脚本在未安装 PyYAML 的环境里读取 pack 配置。
++支持范围（覆盖 `packs/*` 里的 `suite.yaml`、`rules.yaml`、`gate.yaml`、`engines/*.yaml`、
++`bootstrap.yaml`）：
++
++- 缩进嵌套的映射与列表（`- key: value` 与后续同缩进条目）
++- 行内 flow 映射 `{a: 1, b: [x, y]}` 与 flow 列表 `[a, b]`
++- 单引号 / 双引号字符串、整数、小数、布尔、null
++- 整行注释与行尾 `#` 注释（引号内与前面无空白的 `#` 保留）
++
++不支持：块标量（`|` / `>`）、锚点/别名、多文档、Tab 缩进。遇到这些会抛出 YamlError。
++"""
++
++from __future__ import annotations
++
++import json
++import re
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Any
++
++
++class YamlError(ValueError):
++    """YAML 语法或超出支持范围。"""
++
++
++@dataclass(frozen=True)
++class _Line:
++    indent: int
++    content: str
++    lineno: int
++
++
++_INT = re.compile(r"^[-+]?[0-9]+$")
++_FLOAT = re.compile(
++    r"^[-+]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$|^[-+]?[0-9]+[eE][-+]?[0-9]+$"
++)
++
++
++def load_file(path: Path | str) -> Any:
++    return load(Path(path).read_text(encoding="utf-8"))
++
++
++def load(text: str) -> Any:
++    lines = _tokenize(text)
++    if not lines:
++        return None
++    value, index = _parse_node(lines, 0, lines[0].indent)
++    if index != len(lines):
++        line = lines[index]
++        raise YamlError(f"第 {line.lineno} 行缩进无法归属：{line.content}")
++    return value
++
++
++# ---------------------------------------------------------------------------
++# 词法：去注释、去空行、记录缩进
++# ---------------------------------------------------------------------------
++
++
++def _strip_comment(raw: str) -> str:
++    out: list[str] = []
++    quote: str | None = None
++    i = 0
++    while i < len(raw):
++        ch = raw[i]
++        if quote == "'":
++            out.append(ch)
++            if ch == "'":
++                if i + 1 < len(raw) and raw[i + 1] == "'":
++                    out.append("'")
++                    i += 2
++                    continue
++                quote = None
++        elif quote == '"':
++            out.append(ch)
++            if ch == '"':
++                backslashes = 0
++                j = i - 1
++                while j >= 0 and raw[j] == "\\":
++                    backslashes += 1
++                    j -= 1
++                if backslashes % 2 == 0:
++                    quote = None
++        else:
++            if ch in ("'", '"'):
++                quote = ch
++                out.append(ch)
++            elif ch == "#" and (i == 0 or raw[i - 1] in " \t"):
++                break
++            else:
++                out.append(ch)
++        i += 1
++    return "".join(out).rstrip()
++
++
++def _tokenize(text: str) -> list[_Line]:
++    lines: list[_Line] = []
++    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
++    for lineno, raw in enumerate(normalized.split("\n"), 1):
++        leading = raw[: len(raw) - len(raw.lstrip(" \t"))]
++        if "\t" in leading:
++            raise YamlError(f"第 {lineno} 行使用了 Tab 缩进")
++        stripped = _strip_comment(raw)
++        if not stripped.strip():
++            continue
++        if stripped.strip() in ("---", "..."):
++            continue
++        indent = len(stripped) - len(stripped.lstrip(" "))
++        lines.append(_Line(indent, stripped.strip(), lineno))
++    return lines
++
++
++# ---------------------------------------------------------------------------
++# 语法：块映射 / 块列表
++# ---------------------------------------------------------------------------
++
++
++def _is_sequence(line: _Line) -> bool:
++    return line.content == "-" or line.content.startswith("- ")
++
++
++def _parse_node(lines: list[_Line], index: int, indent: int) -> tuple[Any, int]:
++    if _is_sequence(lines[index]):
++        return _parse_sequence(lines, index, indent)
++    return _parse_mapping(lines, index, indent)
++
++
++def _parse_mapping(
++    lines: list[_Line], index: int, indent: int
++) -> tuple[dict[str, Any], int]:
++    mapping: dict[str, Any] = {}
++    while index < len(lines):
++        line = lines[index]
++        if line.indent < indent:
++            break
++        if line.indent > indent:
++            raise YamlError(f"第 {line.lineno} 行缩进过深：{line.content}")
++        if _is_sequence(line):
++            break
++        if _split_key_value(line.content) is None:
++            raise YamlError(f"第 {line.lineno} 行应为 key: value，实际为 {line.content!r}")
++        key, value, index = _parse_entry(lines, index, indent, line.content)
++        mapping[key] = value
++    return mapping, index
++
++
++def _parse_entry(
++    lines: list[_Line], index: int, indent: int, content: str
++) -> tuple[str, Any, int]:
++    line = lines[index]
++    split = _split_key_value(content)
++    if split is None:
++        raise YamlError(f"第 {line.lineno} 行应为 key: value，实际为 {content!r}")
++    key_raw, value_raw = split
++    key = _parse_key(key_raw, line.lineno)
++    index += 1
++    if value_raw == "":
++        if index < len(lines) and lines[index].indent > indent:
++            value, index = _parse_node(lines, index, lines[index].indent)
++        else:
++            value = None
++    else:
++        value = _parse_inline(value_raw, line.lineno)
++        if index < len(lines) and lines[index].indent > indent:
++            raise YamlError(
++                f"第 {lines[index].lineno} 行存在无法归属的缩进：{lines[index].content}"
++            )
++    return key, value, index
++
++
++def _parse_sequence(
++    lines: list[_Line], index: int, indent: int
++) -> tuple[list[Any], int]:
++    items: list[Any] = []
++    while index < len(lines):
++        line = lines[index]
++        if line.indent != indent or not _is_sequence(line):
++            break
++        content = line.content
++        rest = content[1:].strip()
++        if not rest:
++            index += 1
++            if index < len(lines) and lines[index].indent > indent:
++                value, index = _parse_node(lines, index, lines[index].indent)
++            else:
++                value = None
++            items.append(value)
++            continue
++        # 列表项内容（"- " 之后）的列位置，后续同缩进的条目属于同一个映射。
++        item_indent = indent + len(content) - len(content[1:].lstrip(" "))
++        if _split_key_value(rest) is not None:
++            mapping: dict[str, Any] = {}
++            key, value, index = _parse_entry(lines, index, item_indent, rest)
++            mapping[key] = value
++            while (
++                index < len(lines)
++                and lines[index].indent == item_indent
++                and not _is_sequence(lines[index])
++            ):
++                key, value, index = _parse_entry(
++                    lines, index, item_indent, lines[index].content
++                )
++                mapping[key] = value
++            if index < len(lines) and lines[index].indent > item_indent:
++                raise YamlError(
++                    f"第 {lines[index].lineno} 行缩进无法归属：{lines[index].content}"
++                )
++            items.append(mapping)
++        else:
++            value = _parse_inline(rest, line.lineno)
++            index += 1
++            if index < len(lines) and lines[index].indent > indent:
++                raise YamlError(
++                    f"第 {lines[index].lineno} 行缩进无法归属：{lines[index].content}"
++                )
++            items.append(value)
++    return items, index
++
++
++# ---------------------------------------------------------------------------
++# 行内：flow 映射 / flow 列表 / 标量
++# ---------------------------------------------------------------------------
++
++
++def _split_key_value(content: str) -> tuple[str, str] | None:
++    quote: str | None = None
++    depth = 0
++    i = 0
++    while i < len(content):
++        ch = content[i]
++        if quote == "'":
++            if ch == "'":
++                if i + 1 < len(content) and content[i + 1] == "'":
++                    i += 2
++                    continue
++                quote = None
++        elif quote == '"':
++            if ch == '"':
++                backslashes = 0
++                j = i - 1
++                while j >= 0 and content[j] == "\\":
++                    backslashes += 1
++                    j -= 1
++                if backslashes % 2 == 0:
++                    quote = None
++        else:
++            if ch in ("'", '"'):
++                quote = ch
++            elif ch in "{[(":
++                depth += 1
++            elif ch in "}])":
++                depth -= 1
++            elif ch == ":" and depth == 0:
++                if i + 1 == len(content) or content[i + 1] in " \t":
++                    key = content[:i].strip()
++                    if not key:
++                        return None
++                    return key, content[i + 1 :].strip()
++        i += 1
++    return None
++
++
++def _parse_inline(raw: str, lineno: int) -> Any:
++    value = raw.strip()
++    if not value:
++        return None
++    if value[0] in "|>":
++        raise YamlError(f"第 {lineno} 行使用了不支持的块标量：{value!r}")
++    if value[0] == "{":
++        if not value.endswith("}"):
++            raise YamlError(f"第 {lineno} 行 flow 映射缺少右花括号：{value!r}")
++        inner = value[1:-1].strip()
++        if not inner:
++            return {}
++        result: dict[str, Any] = {}
++        for part in _split_flow(inner, lineno):
++            split = _split_key_value(part)
++            if split is None:
++                raise YamlError(f"第 {lineno} 行 flow 映射条目缺少冒号：{part!r}")
++            key = _parse_key(split[0], lineno)
++            result[key] = _parse_inline(split[1], lineno) if split[1] else None
++        return result
++    if value[0] == "[":
++        if not value.endswith("]"):
++            raise YamlError(f"第 {lineno} 行 flow 列表缺少右方括号：{value!r}")
++        inner = value[1:-1].strip()
++        if not inner:
++            return []
++        return [_parse_inline(part, lineno) for part in _split_flow(inner, lineno)]
++    return _parse_scalar(value)
++
++
++def _split_flow(inner: str, lineno: int) -> list[str]:
++    parts: list[str] = []
++    start = 0
++    depth = 0
++    quote: str | None = None
++    i = 0
++    while i < len(inner):
++        ch = inner[i]
++        if quote == "'":
++            if ch == "'":
++                if i + 1 < len(inner) and inner[i + 1] == "'":
++                    i += 2
++                    continue
++                quote = None
++        elif quote == '"':
++            if ch == '"':
++                backslashes = 0
++                j = i - 1
++                while j >= 0 and inner[j] == "\\":
++                    backslashes += 1
++                    j -= 1
++                if backslashes % 2 == 0:
++                    quote = None
++        else:
++            if ch in ("'", '"'):
++                quote = ch
++            elif ch in "{[(":
++                depth += 1
++            elif ch in "}])":
++                depth -= 1
++                if depth < 0:
++                    raise YamlError(f"第 {lineno} 行括号不匹配：{inner!r}")
++            elif ch == "," and depth == 0:
++                parts.append(inner[start:i].strip())
++                start = i + 1
++        i += 1
++    if quote is not None or depth != 0:
++        raise YamlError(f"第 {lineno} 行 flow 结构未闭合：{inner!r}")
++    tail = inner[start:].strip()
++    if tail:
++        parts.append(tail)
++    return parts
++
++
++def _parse_key(raw: str, lineno: int) -> str:
++    key = raw.strip()
++    if len(key) >= 2 and key[0] == key[-1] and key[0] in ("'", '"'):
++        parsed = _parse_scalar(key)
++        return str(parsed)
++    if not key:
++        raise YamlError(f"第 {lineno} 行存在空 key")
++    return key
++
++
++def _parse_scalar(raw: str) -> Any:
++    value = raw.strip()
++    if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
++        return value[1:-1].replace("''", "'")
++    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
++        try:
++            return json.loads(value)
++        except json.JSONDecodeError:
++            return value[1:-1]
++    lowered = value.lower()
++    if lowered in ("null", "~"):
++        return None
++    if lowered == "true":
++        return True
++    if lowered == "false":
++        return False
++    if _INT.match(value):
++        return int(value)
++    if _FLOAT.match(value):
++        return float(value)
++    return value
+diff --git a/scripts/validate_pack.py b/scripts/validate_pack.py
+index 4d100a2..9b601af 100644
+--- a/scripts/validate_pack.py
++++ b/scripts/validate_pack.py
+@@ -1,144 +1,15 @@
+-"""校验 packs/movie-dw 的结构一致性。
++#!/usr/bin/env python3
++"""兼容入口：等价于 `python scripts/check_pack.py movie-dw`。
+ 
+-用法：
+-    python scripts/validate_pack.py
+-
+-检查项：
+-  1. golden/*.json 可解析，rowCount 与 rows 长度一致，每行列数与 columns 一致。
+-  2. fixtures/recorded/*.json 可解析，带录制元数据；fixtures/dev/*.json 可解析。
+-     两者每行列数都与 columns 一致。
+-  3. suite.yaml 用例数 = 17，实现数 = 33。
+-  4. suite.yaml 引用的 golden / fixture / 查询文件都存在。
+-  5. 每条用例的 implementations 与 docs/roles.md 的 33 条分配一致（数量层面）。
+-  6. 每条用例都有 key，且 key 列都在 output 内、无重复（差异视图靠它对齐行）。
+-
+-不依赖 PyYAML：只做行级解析，够用即可。
++通用校验逻辑在 `scripts/check_pack.py`；本文件只保留旧命令，避免已有文档和习惯失效。
+ """
+ 
+-import json
+-import re
+ import sys
+ from pathlib import Path
+ 
+-CASE_COUNT = 17
+-IMPLEMENTATION_COUNT = 33
+-
+-root = Path(__file__).resolve().parent.parent
+-pack = root / "packs" / "movie-dw"
+-errors = []
+-
+-
+-def fail(message):
+-    errors.append(message)
+-
+-
+-def load_json(path):
+-    try:
+-        return json.loads(path.read_text(encoding="utf-8"))
+-    except Exception as exc:  # noqa: BLE001
+-        fail(f"{path.relative_to(root)}: 非法 JSON: {exc}")
+-        return None
+-
+-
+-golden_dir = pack / "golden"
+-fixture_recorded_dir = pack / "fixtures" / "recorded"
+-fixture_dev_dir = pack / "fixtures" / "dev"
+-suite_path = pack / "suite.yaml"
+-
+-for path in sorted(golden_dir.glob("*.json")):
+-    payload = load_json(path)
+-    if payload is None:
+-        continue
+-    columns = payload.get("columns") or []
+-    rows = payload.get("rows") or []
+-    if payload.get("rowCount") != len(rows):
+-        fail(f"{path.relative_to(root)}: rowCount={payload.get('rowCount')} 但 rows={len(rows)}")
+-    for index, row in enumerate(rows):
+-        if len(row) != len(columns):
+-            fail(f"{path.relative_to(root)}: 第 {index} 行 {len(row)} 列，应为 {len(columns)}")
+-            break
+-
+-def check_rows(path, payload):
+-    columns = payload.get("columns") or []
+-    for index, row in enumerate(payload.get("rows") or []):
+-        if len(row) != len(columns):
+-            fail(f"{path.relative_to(root)}: 第 {index} 行 {len(row)} 列，应为 {len(columns)}")
+-            break
+-
+-
+-for path in sorted(fixture_recorded_dir.glob("*.json")):
+-    payload = load_json(path)
+-    if payload is None:
+-        continue
+-    check_rows(path, payload)
+-    if payload.get("source") != "recorded":
+-        fail(f"{path.relative_to(root)}: source 应为 recorded，实际 {payload.get('source')!r}")
+-    for key in ("recordedAt", "engineVersion", "queryHash"):
+-        if not payload.get(key):
+-            fail(f"{path.relative_to(root)}: 录制 fixture 缺少 {key}")
+-
+-for path in sorted(fixture_dev_dir.glob("*.json")):
+-    payload = load_json(path)
+-    if payload is None:
+-        continue
+-    check_rows(path, payload)
+-    if payload.get("source") != "dev":
+-        fail(f"{path.relative_to(root)}: source 应为 dev，实际 {payload.get('source')!r}")
+-
+-if not suite_path.exists():
+-    fail("packs/movie-dw/suite.yaml 不存在")
+-else:
+-    text = suite_path.read_text(encoding="utf-8")
+-    cases = text.count("- queryId:")
+-    implementations = text.count("- { engine:")
+-    if cases != CASE_COUNT:
+-        fail(f"suite.yaml: 用例 {cases} 条，应为 {CASE_COUNT}")
+-    if implementations != IMPLEMENTATION_COUNT:
+-        fail(f"suite.yaml: 实现 {implementations} 条，应为 {IMPLEMENTATION_COUNT}")
+-
+-    # 引用文件必须存在
+-    for match in re.finditer(r"golden:\s*(\S+)", text):
+-        target = pack / match.group(1)
+-        if not target.exists():
+-            fail(f"suite.yaml 引用的 golden 不存在: {match.group(1)}")
+-    for match in re.finditer(r"file:\s*(\S+)", text):
+-        target = pack / match.group(1)
+-        if not target.exists():
+-            # 查询文件尚未编写时允许缺失，但要在输出里提示
+-            pass
+-
+-    for engine in ("postgres", "hive", "neo4j"):
+-        count = len(re.findall(rf"engine:\s*{engine}", text))
+-        expected = {"postgres": 11, "hive": 10, "neo4j": 12}[engine]
+-        if count != expected:
+-            fail(f"suite.yaml: {engine} 实现 {count} 条，应为 {expected}")
+-
+-    # key 是差异视图的行标识，必须存在且是 output 的子集
+-    for block in re.split(r"\n\s*- queryId:\s*", text)[1:]:
+-        query_id = block.split("\n", 1)[0].strip()
+-        output_match = re.search(r"output:\s*\[(.*?)\]", block)
+-        key_match = re.search(r"key:\s*\[(.*?)\]", block)
+-        if not key_match:
+-            fail(f"suite.yaml: {query_id} 缺少 key")
+-            continue
+-        output = [c.strip() for c in output_match.group(1).split(",") if c.strip()] if output_match else []
+-        keys = [c.strip() for c in key_match.group(1).split(",") if c.strip()]
+-        if len(keys) != len(set(keys)):
+-            fail(f"suite.yaml: {query_id} 的 key 有重复列: {keys}")
+-        for column in keys:
+-            if column not in output:
+-                fail(f"suite.yaml: {query_id} 的 key 列 {column} 不在 output 中")
++sys.path.insert(0, str(Path(__file__).resolve().parent))
+ 
+-if errors:
+-    print("FAILED")
+-    for error in errors:
+-        print(" -", error)
+-    sys.exit(1)
++from check_pack import main  # noqa: E402
+ 
+-print(
+-    f"OK: {CASE_COUNT} cases, {IMPLEMENTATION_COUNT} implementations "
+-    f"(postgres 11 / hive 10 / neo4j 12), "
+-    f"{len(list(golden_dir.glob('*.json')))} golden, "
+-    f"{len(list(fixture_recorded_dir.glob('*.json')))} recorded fixtures, "
+-    f"{len(list(fixture_dev_dir.glob('*.json')))} dev fixtures"
+-)
++if __name__ == "__main__":
++    raise SystemExit(main(["movie-dw"]))

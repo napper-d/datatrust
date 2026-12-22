@@ -1,0 +1,1837 @@
+commit 1efad3ce2d6a09a9926f6139fe2ad9a024392cca
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Tue Dec 22 18:37:42 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Tue Dec 22 18:37:42 2026 +0800
+
+    feat(p0): 通用数据 loader、bootstrap.yaml 与统一装载入口
+    
+    - 新增 scripts/loaders/pg_load.py（SQLite -> PostgreSQL，schema/derived/表顺序/守卫全部参数化）、
+      scripts/loaders/hive_load.ps1（Parquet -> Spark/Hive，按目录 col=value 自动发现分区，
+      可选调用外部 export_parquet.py 先导出）、scripts/loaders/neo4j_load.ps1（neo4j-admin 导入，
+      节点/关系文件可显式指定或按 CSV 表头自动识别）
+    - 新增 scripts/run_bootstrap.py：解析 packs/<id>/bootstrap.yaml，展开 ${DATA_DIR}/${ETL_REPO}/
+      ${ENV:default} 等变量，拼装并执行 pg/hive/neo4j/script 步骤，支持 --steps/--var/--force/--dry-run
+    - 新增 scripts/bootstrap_pack.ps1（薄封装）；scripts/bootstrap_demo.ps1 改为 compose 起容器后
+      调用 bootstrap_pack.ps1 -Pack movie-dw
+    - 新增 packs/movie-dw/bootstrap.yaml 与 packs/movie-dw/bootstrap/{schema.sql,derived.sql,hive_ddl.sql}；
+      原 scripts/sql/movie_dw_sample_schema.sql 与 docker/hive/01_create_tables.sql 迁入 pack
+    - scripts/load_sample_pg.py、docker/hive/load_sample.ps1、docker/neo4j/load_sample.ps1
+      保留为兼容薄封装，转发到通用 loader
+    - 实测：scripts/bootstrap_pack.ps1 -Pack movie-dw 三个步骤全部 exit 0（PG 10 表行数一致 +
+      3 派生表、Neo4j 5 节点文件 + 4 关系文件、Hive 10 表 / 178 分区）；load_sample_pg.py 薄封装
+      与 _sample 守卫实测通过；所有 .ps1 通过 PowerShell 语法解析
+---
+ docker/hive/load_sample.ps1                        | 124 ++----
+ docker/neo4j/load_sample.ps1                       |  85 +----
+ packs/movie-dw/bootstrap.yaml                      |  52 +++
+ packs/movie-dw/bootstrap/derived.sql               |  30 ++
+ .../movie-dw/bootstrap/hive_ddl.sql                |   3 +-
+ .../movie-dw/bootstrap/schema.sql                  |   0
+ scripts/bootstrap_demo.ps1                         |  94 ++---
+ scripts/bootstrap_pack.ps1                         |  38 ++
+ scripts/load_sample_pg.py                          | 219 ++---------
+ scripts/loaders/hive_load.ps1                      | 139 +++++++
+ scripts/loaders/neo4j_load.ps1                     | 120 ++++++
+ scripts/loaders/pg_load.py                         | 311 +++++++++++++++
+ scripts/run_bootstrap.py                           | 423 +++++++++++++++++++++
+ 13 files changed, 1225 insertions(+), 413 deletions(-)
+
+diff --git a/docker/hive/load_sample.ps1 b/docker/hive/load_sample.ps1
+index 7c10b77..4c81f00 100644
+--- a/docker/hive/load_sample.ps1
++++ b/docker/hive/load_sample.ps1
+@@ -1,97 +1,41 @@
+-﻿<#
+-.SYNOPSIS
+-  把 ETL 的 sample Parquet 装进 DataTrust 的单机 Spark (datatrust-spark) 并注册分区。
+-
+-.DESCRIPTION
+-  只读 DataTrust 验收口径的 sample（golden=20261202-sample）；不要用全量 movie_dw 跑验收。
+-  步骤：复制 Parquet 到容器 /tmp/spark-warehouse/movie_dw.db -> 生成 drop/create/add partition
+-  SQL -> 用容器内 beeline 通过 HiveServer2 (localhost:10000) 执行 -> 查询行数。
+-
+-  ParquetDir 指向 ETL 的 warehouse/distributed/data/sample_dw/movie_dw.db（10 张表各一个子目录，
+-  product/review 已有 Hive 风格分区目录）。仓库不提交 Parquet 数据。
+-
+-.EXAMPLE
+-  docker compose -f docker/docker-compose.yml --profile hive up -d spark
+-  pwsh docker/hive/load_sample.ps1 -ParquetDir 'C:\dev\amazon-movie-warehouse\warehouse\distributed\data\sample_dw\movie_dw.db'
+-#>
++﻿#
++# Compatibility wrapper for movie-dw: forwards to scripts/loaders/hive_load.ps1.
++#
++# Usage (from the DataTrust repository root):
++#   powershell -ExecutionPolicy Bypass -File docker/hive/load_sample.ps1 `
++#       -ParquetDir 'D:\path\to\sample_dw\movie_dw.db'
++#
+ param(
+     [Parameter(Mandatory = $true)][string]$ParquetDir,
+     [string]$Container = 'datatrust-spark',
+     [string]$JdbcUrl = 'jdbc:hive2://localhost:10000',
+-    [string]$ContainerRoot = '/tmp/spark-warehouse/movie_dw.db'
++    [string]$ContainerRoot = '/tmp/spark-warehouse/movie_dw.db',
++    [string]$Sqlite = '',
++    [string]$ExportScript = '',
++    [string]$ExportPython = '',
++    [switch]$ForceExport
+ )
+ 
+-$ErrorActionPreference = 'Stop'
+-if (-not (Test-Path -LiteralPath $ParquetDir -PathType Container)) { throw "Parquet 目录不存在：$ParquetDir" }
+-if (-not (Test-Path -LiteralPath (Join-Path $ParquetDir 'review') -PathType Container)) { throw "ParquetDir 里没有 review/：$ParquetDir" }
+-
+-$state = docker inspect -f '{{.State.Running}}' $Container 2>$null
+-if ($state -ne 'true') { throw "容器 $Container 未运行。先执行 docker compose -f docker/docker-compose.yml --profile hive up -d spark" }
+-
+-$tables = @('genre_dim', 'product', 'review', 'entity', 'entity_product', 'product_genre', 'entity_genre', 'person', 'person_alias', 'entity_person')
+-foreach ($t in $tables) { if (-not (Test-Path -LiteralPath (Join-Path $ParquetDir $t) -PathType Container)) { throw "ParquetDir 缺少表目录：$t" } }
+-
+-Write-Host "[1/4] 复制 Parquet 到容器 $Container`:$ContainerRoot ..."
+-docker exec -u root $Container sh -lc "rm -rf '$ContainerRoot' && mkdir -p /tmp/spark-warehouse"
+-if ($LASTEXITCODE -ne 0) { throw '准备容器目录失败' }
+-docker cp (Join-Path $ParquetDir '.') "${Container}:$ContainerRoot"
+-if ($LASTEXITCODE -ne 0) { throw 'docker cp Parquet 失败' }
+-# docker cp 落到容器里的文件属主是 root；Spark Thrift Server 以 spark(185) 运行，
+-# 不 chown 的话下一次重跑 rm -rf 会 Permission denied。
+-docker exec -u root $Container chown -R spark:spark /tmp/spark-warehouse
+-if ($LASTEXITCODE -ne 0) { throw '修正容器目录属主失败' }
+-
+-Write-Host '[2/4] 生成 Hive DDL（替换 __DATA_ROOT__，附带显式 ADD PARTITION）...'
+-$ddlPath = Join-Path $PSScriptRoot '01_create_tables.sql'
+-$sql = [IO.File]::ReadAllText($ddlPath, [Text.Encoding]::UTF8)
+-$sql = $sql.Replace('__DATA_ROOT__', "file://$ContainerRoot")
+-
+-$builder = [System.Text.StringBuilder]::new()
+-[void]$builder.AppendLine("CREATE DATABASE IF NOT EXISTS movie_dw;")
+-foreach ($t in $tables) { [void]$builder.AppendLine("DROP TABLE IF EXISTS movie_dw.$t;") }
+-[void]$builder.AppendLine($sql)
+-
+-# Hive 风格分区目录是 col=value/；DDL 是外部表，Spark 不会自动发现分区，显式 ADD PARTITION。
+-$partitionCount = 0
+-foreach ($file in Get-ChildItem -LiteralPath (Join-Path $ParquetDir 'product') -Recurse -File -Filter '*.parquet') {
+-    $rel = $file.FullName.Substring((Join-Path $ParquetDir 'product').Length + 1)
+-    $parts = $rel -split '[\\/]'
+-    foreach ($part in $parts[0..($parts.Length - 2)]) {
+-        if ($part -match '^v8_class=(.+)$') {
+-            [void]$builder.AppendLine("ALTER TABLE movie_dw.product ADD PARTITION (v8_class='$($Matches[1])');")
+-            $partitionCount++
+-        }
+-    }
+-}
+-$reviewSeen = [System.Collections.Generic.HashSet[string]]::new()
+-foreach ($file in Get-ChildItem -LiteralPath (Join-Path $ParquetDir 'review') -Recurse -File -Filter '*.parquet') {
+-    $rel = $file.FullName.Substring((Join-Path $ParquetDir 'review').Length + 1)
+-    $parts = $rel -split '[\\/]'
+-    $year = $null; $month = $null
+-    foreach ($part in $parts[0..($parts.Length - 2)]) {
+-        if ($part -match '^review_year=(\d+)$') { $year = $Matches[1] }
+-        if ($part -match '^review_month=(\d+)$') { $month = $Matches[1] }
+-    }
+-    if ($null -ne $year -and $null -ne $month) {
+-        $spec = "review_year=$year, review_month=$month"
+-        if ($reviewSeen.Add($spec)) {
+-            [void]$builder.AppendLine("ALTER TABLE movie_dw.review ADD PARTITION ($spec);")
+-            $partitionCount++
+-        }
+-    }
+-}
+-[void]$builder.AppendLine('SELECT count(*) AS entity_rows FROM movie_dw.entity;')
+-[void]$builder.AppendLine('SELECT count(*) AS review_rows FROM movie_dw.review;')
+-
+-$localSql = Join-Path $env:TEMP 'datatrust_load_sample.sql'
+-[IO.File]::WriteAllText($localSql, $builder.ToString(), [Text.UTF8Encoding]::new($false))
+-docker cp $localSql "${Container}:/tmp/datatrust_load_sample.sql"
+-if ($LASTEXITCODE -ne 0) { throw '复制装载 SQL 失败' }
+-
+-Write-Host "[3/4] 用 beeline 执行 DDL + $partitionCount 条 ADD PARTITION ..."
+-docker exec $Container /opt/spark/bin/beeline -u $JdbcUrl -f /tmp/datatrust_load_sample.sql
+-if ($LASTEXITCODE -ne 0) { throw 'beeline 执行装载失败（看上面的报错；确认 Spark 已 healthy、Parquet 路径可读）' }
+-Remove-Item -LiteralPath $localSql -ErrorAction SilentlyContinue
++$ErrorActionPreference = 'Continue'
++$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
++$loader = Join-Path $repoRoot 'scripts\loaders\hive_load.ps1'
++$ddl = Join-Path $repoRoot 'packs\movie-dw\bootstrap\hive_ddl.sql'
++$tables = 'genre_dim,product,review,entity,entity_product,product_genre,entity_genre,person,person_alias,entity_person'
++
++$arguments = @(
++    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $loader,
++    '-ParquetDir', $ParquetDir,
++    '-DdlFile', $ddl,
++    '-Container', $Container,
++    '-JdbcUrl', $JdbcUrl,
++    '-Database', 'movie_dw',
++    '-ContainerRoot', $ContainerRoot,
++    '-Tables', $tables
++)
++if ($Sqlite) { $arguments += @('-Sqlite', $Sqlite) }
++if ($ExportScript) { $arguments += @('-ExportScript', $ExportScript) }
++if ($ExportPython) { $arguments += @('-ExportPython', $ExportPython) }
++if ($ForceExport) { $arguments += '-ForceExport' }
+ 
+-Write-Host "[4/4] 行数冒烟（sample 预期：entity=5000, review=63740；上一步 SQL 最后两行会打印）"
+-Write-Host '完成。若容器被重建，/tmp/spark-warehouse 不会保留，需要重跑本脚本。'
++& powershell @arguments
++exit $LASTEXITCODE
+diff --git a/docker/neo4j/load_sample.ps1 b/docker/neo4j/load_sample.ps1
+index 7be5db6..929aa5c 100644
+--- a/docker/neo4j/load_sample.ps1
++++ b/docker/neo4j/load_sample.ps1
+@@ -1,9 +1,8 @@
+ #
+-# Load the ETL sample graph CSV export into the compose-managed Neo4j volume.
++# Compatibility wrapper for movie-dw: forwards to scripts/loaders/neo4j_load.ps1.
+ #
+-# Data source: ETL project warehouse/graph/output/sample (CSV export of sample.sqlite).
++# Load the ETL sample graph CSV export into the compose-managed Neo4j volume.
+ # The 9 files below are the exact set verified by Neo4jSampleIT (94,790 nodes / 141,163 rels).
+-# Existing data in the target volume is overwritten; the full graph can be re-imported later.
+ #
+ # Usage (from the DataTrust repository root):
+ #   docker compose -f docker/docker-compose.yml up -d neo4j
+@@ -18,72 +17,16 @@ param(
+     [string]$Password = 'datatrust123'
+ )
+ 
+-$ErrorActionPreference = 'Stop'
+-if (-not (Test-Path -LiteralPath $CsvDir -PathType Container)) { throw "CSV directory not found: $CsvDir" }
+-$csvRoot = (Resolve-Path -LiteralPath $CsvDir).Path
+-
+-$nodes = @('Entity', 'Product', 'Genre', 'Person', 'Reviewer')
+-$rels = @('BELONGS_TO', 'HAS_GENRE', 'REVIEWED')
+-foreach ($name in ($nodes + $rels + @('credits'))) {
+-    $file = Join-Path $csvRoot ($name + '.csv')
+-    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing CSV file: $file" }
+-}
+-
+-# Prefer the volume actually mounted by the compose container (project prefix datatrust_).
+-$info = docker inspect $Container 2>$null | ConvertFrom-Json
+-if ($info) {
+-    $mount = $info[0].Mounts | Where-Object { $_.Destination -eq '/data' } | Select-Object -First 1
+-    if ($mount -and $mount.Name) { $Volume = $mount.Name }
+-}
+-
+-$running = docker inspect -f '{{.State.Running}}' $Container 2>$null
+-if ($LASTEXITCODE -eq 0 -and $running -eq 'true') {
+-    Write-Host "[1/3] Stopping $Container ..."
+-    docker stop $Container | Out-Null
+-    if ($LASTEXITCODE -ne 0) { throw "Failed to stop $Container" }
+-} else {
+-    Write-Host "[1/3] $Container is not running."
+-}
+-
+-$argsList = @(
+-    'database', 'import', 'full', 'neo4j',
+-    '--id-type=string',
+-    '--multiline-fields=true',
+-    '--legacy-style-quoting=false',
+-    '--bad-tolerance=0',
+-    '--threads=4',
+-    '--max-off-heap-memory=512m',
+-    '--overwrite-destination=true',
+-    '--report-file=/tmp/import.report'
+-)
+-foreach ($label in $nodes) { $argsList += "--nodes=$label=/sample/$label.csv" }
+-foreach ($rel in $rels) { $argsList += "--relationships=$rel=/sample/$rel.csv" }
+-$argsList += '--relationships=/sample/credits.csv'
+-
+-Write-Host "[2/3] Importing sample graph into volume $Volume ..."
+-& docker run --rm --entrypoint neo4j-admin `
+-    -v "${Volume}:/data" `
+-    -v "${csvRoot}:/sample:ro" `
+-    $Image @argsList
+-if ($LASTEXITCODE -ne 0) { throw 'neo4j-admin import failed' }
+-
+-Write-Host "[3/3] Starting $Container ..."
+-docker start $Container | Out-Null
+-if ($LASTEXITCODE -ne 0) { throw "Failed to start $Container" }
+-
+-$deadline = (Get-Date).AddSeconds(120)
+-$ready = $false
+-$previous = $ErrorActionPreference
+ $ErrorActionPreference = 'Continue'
+-while ((Get-Date) -lt $deadline) {
+-    docker exec $Container cypher-shell -u neo4j -p $Password --format plain 'RETURN 1 AS ok' *> $null
+-    if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+-    Start-Sleep -Seconds 3
+-}
+-$ErrorActionPreference = $previous
+-if (-not $ready) { throw "Neo4j did not become ready in time. Check: docker logs $Container --tail 50" }
+-
+-docker exec $Container cypher-shell -u neo4j -p $Password --format plain `
+-    'MATCH (n) RETURN labels(n)[0] AS label, count(*) AS c ORDER BY label'
+-if ($LASTEXITCODE -ne 0) { throw 'Neo4j smoke query failed' }
+-Write-Host 'Done. Sample graph is ready (Product=10228, Entity=5000, ...).'
++$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
++$loader = Join-Path $repoRoot 'scripts\loaders\neo4j_load.ps1'
++
++& powershell -NoProfile -ExecutionPolicy Bypass -File $loader `
++    -CsvDir $CsvDir `
++    -Container $Container `
++    -Volume $Volume `
++    -Image $Image `
++    -Password $Password `
++    -Nodes 'Entity,Product,Genre,Person,Reviewer' `
++    -Rels 'BELONGS_TO,HAS_GENRE,REVIEWED,credits'
++exit $LASTEXITCODE
+diff --git a/packs/movie-dw/bootstrap.yaml b/packs/movie-dw/bootstrap.yaml
+new file mode 100644
+index 0000000..75dc575
+--- /dev/null
++++ b/packs/movie-dw/bootstrap.yaml
+@@ -0,0 +1,52 @@
++# movie-dw 抽样验收环境的一键装载步骤。
++# 执行入口：scripts/bootstrap_pack.ps1（或 scripts/bootstrap_demo.ps1 先起容器再调用）。
++# 变量：${DATA_DIR} 数据目录（含 data/sample.sqlite 与 warehouse/graph/output/sample）；
++#       ${ETL_REPO} ETL 仓库目录；${REPO_ROOT} 本仓库根目录；${ENV:default} 读环境变量。
++bootstrap:
++  id: movie-dw
++  description: 重建三引擎抽样验收环境（PG movie_dw_sample、Neo4j sample 图、Spark/Hive movie_dw）
++  variables:
++    sampleSqlite: ${DATA_DIR}/data/sample.sqlite
++    graphCsv: ${DATA_DIR}/warehouse/graph/output/sample
++    parquetDir: ${REPO_ROOT}/tmp/sample_dw/movie_dw.db
++
++  steps:
++    - id: postgres
++      loader: pg
++      description: 重建 movie_dw_sample 并导入 sample.sqlite（10 张基础表 + 3 张派生表）
++      options:
++        database: movie_dw_sample
++        container: datatrust-postgres
++        user: datatrust
++        sqlite: ${sampleSqlite}
++        schema: bootstrap/schema.sql
++        derived: bootstrap/derived.sql
++        guardSuffix: _sample
++        tables: [genre_dim, product, entity, entity_product, review, entity_genre, person, person_alias, entity_person, product_genre]
++
++    - id: neo4j
++      loader: neo4j
++      description: 用 neo4j-admin 全量导入 sample 图 CSV（9 个文件）
++      options:
++        csvDir: ${graphCsv}
++        container: datatrust-neo4j
++        volume: datatrust_neo4jdata
++        image: neo4j:5.26-community
++        password: ${DATATRUST_NEO4J_PASSWORD:datatrust123}
++        nodes: [Entity, Product, Genre, Person, Reviewer]
++        rels: [BELONGS_TO, HAS_GENRE, REVIEWED, credits]
++
++    - id: hive
++      loader: hive
++      description: 必要时导出 sample parquet，再装载 Spark/Hive 的 movie_dw 外部表（10 张表 / 178 分区）
++      options:
++        database: movie_dw
++        container: datatrust-spark
++        jdbcUrl: jdbc:hive2://localhost:10000
++        ddl: bootstrap/hive_ddl.sql
++        containerRoot: /tmp/spark-warehouse/movie_dw.db
++        parquetDir: ${parquetDir}
++        sqlite: ${sampleSqlite}
++        exportScript: ${ETL_REPO}/warehouse/distributed/load/export_parquet.py
++        exportPython: ${ETL_REPO}/.venv/Scripts/python.exe
++        tables: [genre_dim, product, review, entity, entity_product, product_genre, entity_genre, person, person_alias, entity_person]
+diff --git a/packs/movie-dw/bootstrap/derived.sql b/packs/movie-dw/bootstrap/derived.sql
+new file mode 100644
+index 0000000..e107839
+--- /dev/null
++++ b/packs/movie-dw/bootstrap/derived.sql
+@@ -0,0 +1,30 @@
++-- movie_dw_sample 派生表重算（基础表导入后执行）。
++-- B02 / B08 / B11 依赖这三张派生表；与 scripts/load_sample_pg.py 早期内嵌 SQL 等价。
++INSERT INTO public.entity_review_score (entity_id, review_count, avg_rating_raw)
++SELECT ep.entity_id, COUNT(*), AVG(r.rating::numeric)
++FROM public.entity_product AS ep
++JOIN public.review AS r ON r.asin = ep.asin
++GROUP BY ep.entity_id;
++
++INSERT INTO public.movie_review_year (year, review_count, rated_count, rating_sum)
++SELECT EXTRACT(YEAR FROM r.review_date::date)::integer,
++       COUNT(*),
++       COUNT(r.rating),
++       SUM(r.rating::numeric)
++FROM public.review AS r
++JOIN public.product AS p ON p.asin = r.asin
++WHERE p.v8_class = 'movie' AND r.review_date IS NOT NULL
++GROUP BY 1;
++
++INSERT INTO public.genre_entity_count (genre_id, imdb_entity_count, covered_entity_count)
++SELECT genre_id,
++       COUNT(*) FILTER (WHERE has_imdb),
++       COUNT(*)
++FROM (
++    SELECT genre_id, entity_id, BOOL_OR(source = 'imdb') AS has_imdb
++    FROM public.entity_genre
++    GROUP BY genre_id, entity_id
++) AS distinct_pairs
++GROUP BY genre_id;
++
++ANALYZE;
+diff --git a/docker/hive/01_create_tables.sql b/packs/movie-dw/bootstrap/hive_ddl.sql
+similarity index 96%
+rename from docker/hive/01_create_tables.sql
+rename to packs/movie-dw/bootstrap/hive_ddl.sql
+index f5b93c5..884af5c 100644
+--- a/docker/hive/01_create_tables.sql
++++ b/packs/movie-dw/bootstrap/hive_ddl.sql
+@@ -1,5 +1,6 @@
+ -- DataTrust M3 · Hive 外部表 DDL（来自 ETL R3 warehouse/distributed/ddl/01_create_tables.sql；
+--- __DATA_ROOT__ 由 docker/hive/load_sample.ps1 替换为容器内 file:///tmp/spark-warehouse/movie_dw.db）
++-- __DATA_ROOT__ 由 scripts/loaders/hive_load.ps1 替换为容器内 file:///tmp/spark-warehouse/movie_dw.db；
++-- __DATABASE__ 若出现会被替换为 bootstrap.yaml 里的 database（本文件直接写 movie_dw）
+ -- =====================================================================
+ -- 分布式数仓 DDL（Hive 3.x / Spark SQL 兼容语法）
+ -- 负责人：R3
+diff --git a/scripts/sql/movie_dw_sample_schema.sql b/packs/movie-dw/bootstrap/schema.sql
+similarity index 100%
+rename from scripts/sql/movie_dw_sample_schema.sql
+rename to packs/movie-dw/bootstrap/schema.sql
+diff --git a/scripts/bootstrap_demo.ps1 b/scripts/bootstrap_demo.ps1
+index 1e3d15e..d3e27ad 100644
+--- a/scripts/bootstrap_demo.ps1
++++ b/scripts/bootstrap_demo.ps1
+@@ -1,15 +1,15 @@
+ #
+-# One-command local demo bootstrap for DataTrust.
++# One-command local demo bootstrap for DataTrust (compose + pack bootstrap.yaml).
+ #
+ # Starts the compose-managed infrastructure and loads the SAME sample data
+-# (20261202-sample) into all three target engines:
++# (20261202-sample) into all three target engines through packs/movie-dw/bootstrap.yaml:
+ #   - PostgreSQL : movie_dw_sample  (from ETL data/sample.sqlite)
+ #   - Neo4j      : compose volume   (from ETL warehouse/graph/output/sample CSV)
+-#   - Spark/Hive : datatrust-spark  (from ETL sample parquet, exported on demand)
++#   - Spark/Hive : datatrust-spark  (sample parquet exported on demand)
+ #
+ # Requirements:
+ #   - Docker Desktop running, `docker compose` available
+-#   - Python 3 on PATH (stdlib only for scripts/load_sample_pg.py)
++#   - Python 3 on PATH (stdlib only)
+ #   - ETL repository checkout with data/sample.sqlite and graph sample CSV
+ #     (pyarrow is only needed when the sample parquet has to be exported;
+ #      the ETL .venv is used automatically when present)
+@@ -46,13 +46,6 @@ if (-not (Test-Path -LiteralPath $SampleSqlite -PathType Leaf)) { throw "sample.
+ # Use Continue and check $LASTEXITCODE explicitly after every native call.
+ $ErrorActionPreference = 'Continue'
+ 
+-function Invoke-Checked {
+-    param([string]$Label, [scriptblock]$Command)
+-    Write-Host "==> $Label"
+-    & $Command
+-    if ($LASTEXITCODE -ne 0) { throw "$Label failed (exit $LASTEXITCODE)" }
+-}
+-
+ function Wait-Healthy {
+     param([string]$Name, [int]$TimeoutSeconds = 180)
+     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+@@ -75,69 +68,40 @@ if ($LASTEXITCODE -ne 0) { throw 'docker compose up failed' }
+ if (-not (Wait-Healthy -Name 'datatrust-postgres' -TimeoutSeconds 120)) { throw 'datatrust-postgres is not healthy' }
+ if (-not (Wait-Healthy -Name 'datatrust-neo4j' -TimeoutSeconds 120)) { throw 'datatrust-neo4j is not healthy' }
+ 
+-if (-not $SkipPostgres) {
+-    Push-Location $repoRoot
+-    try {
+-        Invoke-Checked -Label 'Loading PostgreSQL movie_dw_sample from sample.sqlite' -Command {
+-            & $Python -X utf8 -B 'scripts/load_sample_pg.py' --sqlite $SampleSqlite
+-        }
+-    } finally {
+-        Pop-Location
+-    }
+-}
+-
+-if (-not $SkipNeo4j) {
+-    $graphCsv = Join-Path $EtlRepo 'warehouse\graph\output\sample'
+-    Invoke-Checked -Label 'Loading Neo4j sample graph from ETL CSV export' -Command {
+-        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'docker\neo4j\load_sample.ps1') -CsvDir $graphCsv
+-    }
+-}
+-
+ if (-not $SkipSpark) {
+     Write-Host ''
+     Write-Host '==> Starting Spark Thrift Server (profile hive)'
+     docker compose -f $composeFile --profile hive up -d spark
+     if ($LASTEXITCODE -ne 0) { throw 'docker compose --profile hive up spark failed' }
+     if (-not (Wait-Healthy -Name 'datatrust-spark' -TimeoutSeconds 240)) { throw 'datatrust-spark is not healthy' }
++}
+ 
+-    # Export into DataTrust's own gitignored tmp/ so the ETL checkout stays untouched.
+-    $parquetDir = Join-Path $repoRoot 'tmp\sample_dw\movie_dw.db'
+-    $needExport = $ForceExportParquet -or -not (Test-Path -LiteralPath (Join-Path $parquetDir 'review'))
+-    if ($needExport) {
+-        $etlExport = Join-Path $EtlRepo 'warehouse\distributed\load\export_parquet.py'
+-        if (-not (Test-Path -LiteralPath $etlExport -PathType Leaf)) { throw "ETL export script not found: $etlExport" }
+-        $etlPython = Join-Path $EtlRepo '.venv\Scripts\python.exe'
+-        if (-not (Test-Path -LiteralPath $etlPython -PathType Leaf)) { $etlPython = $Python }
+-        Write-Host "==> Exporting sample parquet from sample.sqlite (pyarrow, $etlPython)"
+-        # export_parquet.py prints paths relative to the ETL repo root, so it must
+-        # write under the ETL checkout; export to a temp dir there and move the
+-        # result into DataTrust's tmp/ immediately (ETL repo is left as found).
+-        $etlTempRoot = Join-Path $EtlRepo 'warehouse\distributed\data\_datatrust_export_tmp'
+-        $etlTempOut = Join-Path $etlTempRoot 'movie_dw.db'
+-        if (Test-Path -LiteralPath $etlTempRoot) { Remove-Item -LiteralPath $etlTempRoot -Recurse -Force }
+-        Push-Location $EtlRepo
+-        try {
+-            & $etlPython -X utf8 -B $etlExport --source $SampleSqlite --output $etlTempOut
+-            if ($LASTEXITCODE -ne 0) { throw 'sample parquet export failed' }
+-        } finally {
+-            Pop-Location
+-        }
+-        if (-not (Test-Path -LiteralPath (Join-Path $etlTempOut 'review'))) { throw 'sample parquet export produced no review/ data' }
+-        $parquetParent = Split-Path -Parent $parquetDir
+-        New-Item -ItemType Directory -Force -Path $parquetParent | Out-Null
+-        if (Test-Path -LiteralPath $parquetDir) { Remove-Item -LiteralPath $parquetDir -Recurse -Force }
+-        Move-Item -LiteralPath $etlTempOut -Destination $parquetDir
+-        Remove-Item -LiteralPath $etlTempRoot -Recurse -Force
+-        Write-Host "==> Sample parquet ready at $parquetDir"
+-    } else {
+-        Write-Host "==> Reusing existing sample parquet: $parquetDir"
+-    }
+-
+-    Invoke-Checked -Label 'Loading Spark/Hive movie_dw tables from sample parquet' -Command {
+-        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'docker\hive\load_sample.ps1') -ParquetDir $parquetDir
+-    }
++$steps = @()
++if (-not $SkipPostgres) { $steps += 'postgres' }
++if (-not $SkipNeo4j) { $steps += 'neo4j' }
++if (-not $SkipSpark) { $steps += 'hive' }
++if ($steps.Count -eq 0) {
++    Write-Host 'All targets skipped; nothing to load.'
++    exit 0
+ }
+ 
++$arguments = @(
++    '-NoProfile', '-ExecutionPolicy', 'Bypass',
++    '-File', (Join-Path $repoRoot 'scripts\bootstrap_pack.ps1'),
++    '-Pack', 'movie-dw',
++    '-DataDir', $EtlRepo,
++    '-EtlRepo', $EtlRepo,
++    '-Steps', ($steps -join ','),
++    '-Var', "sampleSqlite=$SampleSqlite",
++    '-Python', $Python
++)
++if ($ForceExportParquet) { $arguments += '-Force' }
++
++Write-Host ''
++Write-Host "==> Loading sample data via packs/movie-dw/bootstrap.yaml ($($steps -join ', '))"
++& powershell @arguments
++if ($LASTEXITCODE -ne 0) { throw "bootstrap_pack failed (exit $LASTEXITCODE)" }
++
+ Write-Host ''
+ Write-Host 'Bootstrap finished. Start the app with:'
+ Write-Host '  mvn -f backend/pom.xml spring-boot:run'
+diff --git a/scripts/bootstrap_pack.ps1 b/scripts/bootstrap_pack.ps1
+new file mode 100644
+index 0000000..fa854c8
+--- /dev/null
++++ b/scripts/bootstrap_pack.ps1
+@@ -0,0 +1,38 @@
++#
++# One-command pack bootstrap wrapper (PowerShell 5.1 compatible).
++#
++# Reads packs/<Pack>/bootstrap.yaml through scripts/run_bootstrap.py and runs its
++# steps (pg / hive / neo4j / script). Containers are NOT started here; use
++# scripts/bootstrap_demo.ps1 for compose up + load, or start compose manually.
++#
++# Usage (from the DataTrust repository root):
++#   powershell -ExecutionPolicy Bypass -File scripts/bootstrap_pack.ps1 `
++#       -Pack movie-dw -DataDir 'D:\path\to\amazon-movie-warehouse' `
++#       -EtlRepo 'D:\path\to\amazon-movie-warehouse'
++#
++param(
++    [string]$Pack = 'movie-dw',
++    [string]$DataDir = '',
++    [string]$EtlRepo = '',
++    [string]$Steps = '',
++    [string[]]$Var = @(),
++    [switch]$Force,
++    [switch]$DryRun,
++    [string]$Python = 'python'
++)
++
++$ErrorActionPreference = 'Continue'
++$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
++$runner = Join-Path $repoRoot 'scripts\run_bootstrap.py'
++if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) { throw "runner not found: $runner" }
++
++$arguments = @('-X', 'utf8', '-B', $runner, '--pack', $Pack)
++if ($DataDir) { $arguments += @('--data-dir', $DataDir) }
++if ($EtlRepo) { $arguments += @('--etl-repo', $EtlRepo) }
++if ($Steps) { $arguments += @('--steps', $Steps) }
++foreach ($item in $Var) { $arguments += @('--var', $item) }
++if ($Force) { $arguments += '--force' }
++if ($DryRun) { $arguments += '--dry-run' }
++
++& $Python @arguments
++exit $LASTEXITCODE
+diff --git a/scripts/load_sample_pg.py b/scripts/load_sample_pg.py
+index 6e8ad44..86229b2 100644
+--- a/scripts/load_sample_pg.py
++++ b/scripts/load_sample_pg.py
+@@ -1,40 +1,25 @@
+ #!/usr/bin/env python3
+-"""把 sample.sqlite 装进 PostgreSQL，建成验收用的 movie_dw_sample。
++"""兼容入口：等价于 `python scripts/loaders/pg_load.py --database movie_dw_sample --guard-suffix _sample ...`。
+ 
+-为什么要单独一个库：19 份 golden 全部来自 `sample.sqlite`（product 10,228 /
+-review 63,740 / entity 5,000）。拿全量库 `movie_dw` 去跑，B01 这类计数查询会
+-全部误报不一致。两个库各司其职：
+-
+-    movie_dw         全量，只能展示
+-    movie_dw_sample  抽样，验收运行必须连它
++把 sample.sqlite 装进 PostgreSQL 的 movie_dw_sample（10 张基础表 + 3 张派生表 + 行数核对）。
++建表与派生表 SQL 位于 `packs/movie-dw/bootstrap/`；通用装载逻辑在 `scripts/loaders/pg_load.py`。
+ 
+ 用法（在仓库根目录）：
+-
+     python scripts/load_sample_pg.py --sqlite "D:/.../final/data/sample.sqlite"
+-
+-脚本做四件事：
+-  1. 建库（已存在则重建，只允许名字以 `_sample` 结尾，防止误删 movie_dw）
+-  2. 建表（scripts/sql/movie_dw_sample_schema.sql，与 movie_dw 完全一致）
+-  3. 装载 10 张基础表（metadata 不在 PG 里）
+-  4. 重算 3 张派生表（B02 / B08 / B11 要用）
+-
+-依赖：Docker 里跑着 datatrust-postgres，容器内能执行 psql。
+ """
++
+ from __future__ import annotations
+ 
+ import argparse
+-import csv
+-import os
+-import shutil
+-import sqlite3
+-import subprocess
+ import sys
+-import tempfile
+ from pathlib import Path
+ 
+-REPO_ROOT = Path(__file__).resolve().parents[1]
+-SCHEMA_SQL = REPO_ROOT / "scripts" / "sql" / "movie_dw_sample_schema.sql"
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / "scripts" / "loaders"))
++
++import pg_load  # noqa: E402
+ 
++PACK_BOOTSTRAP = ROOT / "packs" / "movie-dw" / "bootstrap"
+ # 装载顺序受外键约束：被引用的表先来。
+ LOAD_ORDER = [
+     "genre_dim",
+@@ -49,175 +34,37 @@ LOAD_ORDER = [
+     "product_genre",
+ ]
+ 
+-DERIVED_SQL = """
+-INSERT INTO public.entity_review_score (entity_id, review_count, avg_rating_raw)
+-SELECT ep.entity_id, COUNT(*), AVG(r.rating::numeric)
+-FROM public.entity_product AS ep
+-JOIN public.review AS r ON r.asin = ep.asin
+-GROUP BY ep.entity_id;
+-
+-INSERT INTO public.movie_review_year (year, review_count, rated_count, rating_sum)
+-SELECT EXTRACT(YEAR FROM r.review_date::date)::integer,
+-       COUNT(*),
+-       COUNT(r.rating),
+-       SUM(r.rating::numeric)
+-FROM public.review AS r
+-JOIN public.product AS p ON p.asin = r.asin
+-WHERE p.v8_class = 'movie' AND r.review_date IS NOT NULL
+-GROUP BY 1;
+-
+-INSERT INTO public.genre_entity_count (genre_id, imdb_entity_count, covered_entity_count)
+-SELECT genre_id,
+-       COUNT(*) FILTER (WHERE has_imdb),
+-       COUNT(*)
+-FROM (
+-    SELECT genre_id, entity_id, BOOL_OR(source = 'imdb') AS has_imdb
+-    FROM public.entity_genre
+-    GROUP BY genre_id, entity_id
+-) AS distinct_pairs
+-GROUP BY genre_id;
+-
+-ANALYZE;
+-"""
+-
+-
+-def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", **kwargs)
+-
+-
+-def psql(container: str, user: str, database: str, sql: str, check: bool = True):
+-    result = run(["docker", "exec", container, "psql", "-U", user, "-d", database,
+-                  "-v", "ON_ERROR_STOP=1", "-c", sql])
+-    if check and result.returncode != 0:
+-        raise RuntimeError(f"psql 失败：{result.stderr.strip()}")
+-    return result
+-
+ 
+-def export_csv(sqlite_path: Path, out_dir: Path) -> dict[str, int]:
+-    counts: dict[str, int] = {}
+-    connection = sqlite3.connect(f"file:{sqlite_path.as_posix()}?mode=ro", uri=True)
+-    try:
+-        for table in LOAD_ORDER:
+-            cursor = connection.execute(f'SELECT * FROM "{table}"')
+-            columns = [d[0] for d in cursor.description]
+-            target = out_dir / f"{table}.csv"
+-            rows = 0
+-            with target.open("w", encoding="utf-8", newline="") as handle:
+-                writer = csv.writer(handle, lineterminator="\n")
+-                for row in cursor:
+-                    # None 写成 \N，PG 端用 NULL '\N' 识别；空串保持空串。
+-                    writer.writerow([r"\N" if value is None else value for value in row])
+-                    rows += 1
+-            counts[table] = rows
+-            print(f"  导出 {table:16s} {rows:>8d} 行（{len(columns)} 列）")
+-    finally:
+-        connection.close()
+-    return counts
+-
+-
+-def build_copy_sql() -> str:
+-    lines = []
+-    for table in LOAD_ORDER:
+-        lines.append(
+-            f"COPY public.\"{table}\" FROM '/tmp/datatrust-load/{table}.csv' "
+-            f"WITH (FORMAT csv, NULL '\\N');"
+-        )
+-    return "\n".join(lines) + "\n"
+-
+-
+-def main() -> int:
++def main(argv: list[str] | None = None) -> int:
+     parser = argparse.ArgumentParser(description="把 sample.sqlite 装进 movie_dw_sample")
+     parser.add_argument("--sqlite", type=Path, required=True, help="sample.sqlite 路径")
+     parser.add_argument("--database", default="movie_dw_sample")
+     parser.add_argument("--container", default="datatrust-postgres")
+     parser.add_argument("--user", default="datatrust")
+     parser.add_argument("--force", action="store_true", help="允许重建不以 _sample 结尾的库")
+-    args = parser.parse_args()
+-
+-    if not args.sqlite.exists():
+-        print(f"找不到 {args.sqlite}", file=sys.stderr)
+-        return 1
+-    if not SCHEMA_SQL.exists():
+-        print(f"找不到建表脚本 {SCHEMA_SQL}", file=sys.stderr)
+-        return 1
+-
+-    # 守卫：绝不默认重建全量库。
+-    if not args.database.endswith("_sample") and not args.force:
+-        print(
+-            f"拒绝重建 {args.database}：库名不以 _sample 结尾。\n"
+-            f"这是为了防止把全量 movie_dw 删掉。确认要这么做请加 --force。",
+-            file=sys.stderr,
+-        )
+-        return 1
+-
+-    print(f"容器 {args.container} / 库 {args.database}")
+-    psql(args.container, args.user, "postgres",
+-         f'DROP DATABASE IF EXISTS "{args.database}" WITH (FORCE);')
+-    psql(args.container, args.user, "postgres",
+-         f'CREATE DATABASE "{args.database}";')
+-    print("  建库完成")
+-
+-    result = run(["docker", "cp", str(SCHEMA_SQL),
+-                  f"{args.container}:/tmp/movie_dw_sample_schema.sql"])
+-    if result.returncode != 0:
+-        raise RuntimeError(f"docker cp 建表脚本失败：{result.stderr.strip()}")
+-    result = run(["docker", "exec", args.container, "psql", "-U", args.user,
+-                  "-d", args.database, "-v", "ON_ERROR_STOP=1",
+-                  "-f", "/tmp/movie_dw_sample_schema.sql"])
+-    if result.returncode != 0:
+-        raise RuntimeError(f"建表失败：{result.stderr.strip()}")
+-    print("  建表完成（13 张表 + 索引 + 外键）")
+-
+-    work_dir = Path(tempfile.mkdtemp(prefix="datatrust-load-"))
+-    try:
+-        expected = export_csv(args.sqlite, work_dir)
+-        (work_dir / "load.sql").write_text(build_copy_sql(), encoding="utf-8")
+-
+-        run(["docker", "exec", args.container, "rm", "-rf", "/tmp/datatrust-load"])
+-        result = run(["docker", "cp", str(work_dir),
+-                      f"{args.container}:/tmp/datatrust-load"])
+-        if result.returncode != 0:
+-            raise RuntimeError(f"docker cp 数据失败：{result.stderr.strip()}")
+-        run(["docker", "exec", "-u", "root", args.container,
+-             "chmod", "-R", "a+rX", "/tmp/datatrust-load"])
+-
+-        result = run(["docker", "exec", args.container, "psql", "-U", args.user,
+-                      "-d", args.database, "-v", "ON_ERROR_STOP=1",
+-                      "-f", "/tmp/datatrust-load/load.sql"])
+-        if result.returncode != 0:
+-            raise RuntimeError(f"装载失败：{result.stderr.strip()}")
+-        print("  基础表装载完成")
+-
+-        result = run(["docker", "exec", args.container, "psql", "-U", args.user,
+-                      "-d", args.database, "-v", "ON_ERROR_STOP=1",
+-                      "-c", DERIVED_SQL])
+-        if result.returncode != 0:
+-            raise RuntimeError(f"派生表计算失败：{result.stderr.strip()}")
+-        print("  派生表重算完成（entity_review_score / movie_review_year / genre_entity_count）")
+-    finally:
+-        shutil.rmtree(work_dir, ignore_errors=True)
+-        run(["docker", "exec", args.container, "rm", "-rf", "/tmp/datatrust-load"])
+-
+-    print("\n核对行数（目标 = sample.sqlite）：")
+-    ok = True
+-    for table, wanted in expected.items():
+-        result = run(["docker", "exec", args.container, "psql", "-U", args.user,
+-                      "-d", args.database, "-t", "-A", "-c",
+-                      f'SELECT count(*) FROM public."{table}";'])
+-        got = int(result.stdout.strip())
+-        flag = "OK " if got == wanted else "BAD"
+-        if got != wanted:
+-            ok = False
+-        print(f"  {flag} {table:16s} sqlite={wanted:>8d} pg={got:>8d}")
+-
+-    print("\n派生表：")
+-    for table in ("entity_review_score", "movie_review_year", "genre_entity_count"):
+-        result = run(["docker", "exec", args.container, "psql", "-U", args.user,
+-                      "-d", args.database, "-t", "-A", "-c",
+-                      f'SELECT count(*) FROM public."{table}";'])
+-        print(f"  {table:24s} {int(result.stdout.strip()):>8d} 行")
+-
+-    return 0 if ok else 2
++    args = parser.parse_args(argv)
++
++    forwarded = [
++        "--sqlite",
++        str(args.sqlite),
++        "--database",
++        args.database,
++        "--container",
++        args.container,
++        "--user",
++        args.user,
++        "--schema",
++        str(PACK_BOOTSTRAP / "schema.sql"),
++        "--derived",
++        str(PACK_BOOTSTRAP / "derived.sql"),
++        "--tables",
++        ",".join(LOAD_ORDER),
++        "--guard-suffix",
++        "_sample",
++    ]
++    if args.force:
++        forwarded.append("--force")
++    return pg_load.main(forwarded)
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/scripts/loaders/hive_load.ps1 b/scripts/loaders/hive_load.ps1
+new file mode 100644
+index 0000000..3bf3f08
+--- /dev/null
++++ b/scripts/loaders/hive_load.ps1
+@@ -0,0 +1,139 @@
++#
++# Generic Spark/Hive loader for DataTrust.
++#
++# Copies a parquet directory into the compose-managed Spark container, generates
++# Hive DDL (__DATA_ROOT__ / __DATABASE__ replaced) plus explicit ADD PARTITION
++# statements discovered from the parquet layout, and runs it through beeline.
++#
++# Optionally exports the parquet directory from a SQLite file first, using an
++# external export script (used by packs/movie-dw/bootstrap.yaml).
++#
++# Usage:
++#   powershell -ExecutionPolicy Bypass -File scripts/loaders/hive_load.ps1 `
++#       -ParquetDir <dir> -DdlFile <sql> -Tables 'genre_dim,product,review'
++#
++param(
++    [Parameter(Mandatory = $true)][string]$ParquetDir,
++    [Parameter(Mandatory = $true)][string]$DdlFile,
++    [string]$Container = 'datatrust-spark',
++    [string]$JdbcUrl = 'jdbc:hive2://localhost:10000',
++    [string]$Database = 'movie_dw',
++    [string]$ContainerRoot = '/tmp/spark-warehouse/movie_dw.db',
++    [string]$Tables = '',
++    [string]$Sqlite = '',
++    [string]$ExportScript = '',
++    [string]$ExportPython = '',
++    [switch]$ForceExport
++)
++
++$ErrorActionPreference = 'Continue'
++if (-not (Test-Path -LiteralPath $DdlFile -PathType Leaf)) { throw "DDL file not found: $DdlFile" }
++
++function Invoke-Checked {
++    param([string]$Label, [scriptblock]$Command)
++    & $Command
++    if ($LASTEXITCODE -ne 0) { throw "$Label failed (exit $LASTEXITCODE)" }
++}
++
++# ---------------------------------------------------------------------------
++# Optional parquet export from SQLite (only when the parquet dir is missing).
++# ---------------------------------------------------------------------------
++if ($Sqlite -and $ExportScript -and ($ForceExport -or -not (Test-Path -LiteralPath (Join-Path $ParquetDir 'review') -PathType Container))) {
++    if (-not (Test-Path -LiteralPath $Sqlite -PathType Leaf)) { throw "SQLite file not found: $Sqlite" }
++    if (-not (Test-Path -LiteralPath $ExportScript -PathType Leaf)) { throw "Export script not found: $ExportScript" }
++    if (-not $ExportPython -or -not (Test-Path -LiteralPath $ExportPython -PathType Leaf)) { $ExportPython = 'python' }
++    # ExportScript is <etlRepo>/warehouse/distributed/load/export_parquet.py
++    $etlRepo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $ExportScript)))
++    $etlTempRoot = Join-Path $etlRepo 'warehouse\distributed\data\_datatrust_export_tmp'
++    $etlTempOut = Join-Path $etlTempRoot 'movie_dw.db'
++    Write-Host "[export] Exporting sample parquet from $Sqlite (python: $ExportPython)"
++    if (Test-Path -LiteralPath $etlTempRoot) { Remove-Item -LiteralPath $etlTempRoot -Recurse -Force }
++    Push-Location $etlRepo
++    try {
++        & $ExportPython -X utf8 -B $ExportScript --source $Sqlite --output $etlTempOut
++        if ($LASTEXITCODE -ne 0) { throw 'parquet export failed' }
++    } finally {
++        Pop-Location
++    }
++    if (-not (Test-Path -LiteralPath (Join-Path $etlTempOut 'review') -PathType Container)) { throw 'parquet export produced no review/ data' }
++    $parquetParent = Split-Path -Parent $ParquetDir
++    New-Item -ItemType Directory -Force -Path $parquetParent | Out-Null
++    if (Test-Path -LiteralPath $ParquetDir) { Remove-Item -LiteralPath $ParquetDir -Recurse -Force }
++    Move-Item -LiteralPath $etlTempOut -Destination $ParquetDir
++    Remove-Item -LiteralPath $etlTempRoot -Recurse -Force
++    Write-Host "[export] Parquet ready at $ParquetDir"
++}
++
++if (-not (Test-Path -LiteralPath $ParquetDir -PathType Container)) { throw "Parquet directory not found: $ParquetDir" }
++
++$state = docker inspect -f '{{.State.Running}}' $Container 2>$null
++if ($LASTEXITCODE -ne 0 -or $state -ne 'true') { throw "Container $Container is not running. Start it first (docker compose -f docker/docker-compose.yml --profile hive up -d spark)" }
++
++if ($Tables) {
++    $tableList = @($Tables -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
++} else {
++    $tableList = @(Get-ChildItem -LiteralPath $ParquetDir -Directory | Where-Object {
++        (Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Filter '*.parquet' | Select-Object -First 1) -ne $null
++    } | Select-Object -ExpandProperty Name | Sort-Object)
++}
++if ($tableList.Count -eq 0) { throw "No tables found in $ParquetDir" }
++foreach ($t in $tableList) {
++    if (-not (Test-Path -LiteralPath (Join-Path $ParquetDir $t) -PathType Container)) { throw "ParquetDir is missing table directory: $t" }
++}
++
++Write-Host "[1/4] Copying parquet into $Container`:$ContainerRoot ..."
++docker exec -u root $Container sh -lc "rm -rf '$ContainerRoot' && mkdir -p /tmp/spark-warehouse"
++if ($LASTEXITCODE -ne 0) { throw 'Failed to prepare container directory' }
++docker cp (Join-Path $ParquetDir '.') "${Container}:$ContainerRoot"
++if ($LASTEXITCODE -ne 0) { throw 'docker cp parquet failed' }
++# docker cp writes as root; Spark Thrift Server runs as spark(185) and must be able to clean up on rerun.
++docker exec -u root $Container chown -R spark:spark /tmp/spark-warehouse
++if ($LASTEXITCODE -ne 0) { throw 'Failed to fix container ownership' }
++
++Write-Host '[2/4] Generating Hive DDL (replace __DATA_ROOT__, add explicit ADD PARTITION) ...'
++$sql = [IO.File]::ReadAllText($DdlFile, [Text.Encoding]::UTF8)
++$sql = $sql.Replace('__DATA_ROOT__', "file://$ContainerRoot").Replace('__DATABASE__', $Database)
++
++$builder = [System.Text.StringBuilder]::new()
++[void]$builder.AppendLine("CREATE DATABASE IF NOT EXISTS $Database;")
++foreach ($t in $tableList) { [void]$builder.AppendLine("DROP TABLE IF EXISTS $Database.$t;") }
++[void]$builder.AppendLine($sql)
++
++# Discover partitions from col=value directory segments below each table directory.
++$partitionCount = 0
++foreach ($t in $tableList) {
++    $tableDir = Join-Path $ParquetDir $t
++    $seen = [System.Collections.Generic.HashSet[string]]::new()
++    foreach ($file in Get-ChildItem -LiteralPath $tableDir -Recurse -File -Filter '*.parquet') {
++        $relDir = $file.DirectoryName.Substring($tableDir.Length).TrimStart('\', '/')
++        if (-not $relDir) { continue }
++        $specs = @()
++        foreach ($part in ($relDir -split '[\\/]')) {
++            if ($part -match '^([A-Za-z_][A-Za-z0-9_]*)=(.+)$') { $specs += "$($Matches[1])='$($Matches[2])'" }
++        }
++        if ($specs.Count -gt 0) {
++            $spec = $specs -join ', '
++            if ($seen.Add($spec)) {
++                [void]$builder.AppendLine("ALTER TABLE $Database.$t ADD PARTITION ($spec);")
++                $partitionCount++
++            }
++        }
++    }
++}
++foreach ($t in $tableList) {
++    [void]$builder.AppendLine("SELECT '$t' AS table_name, count(*) AS row_count FROM $Database.$t;")
++}
++
++$localSql = Join-Path $env:TEMP ("datatrust_load_" + [Guid]::NewGuid().ToString('N') + '.sql')
++[IO.File]::WriteAllText($localSql, $builder.ToString(), [Text.UTF8Encoding]::new($false))
++docker cp $localSql "${Container}:/tmp/datatrust_load.sql"
++if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $localSql -ErrorAction SilentlyContinue; throw 'Failed to copy load SQL' }
++
++Write-Host "[3/4] Running DDL + $partitionCount ADD PARTITION statements through beeline ..."
++docker exec $Container /opt/spark/bin/beeline -u $JdbcUrl -f /tmp/datatrust_load.sql
++if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $localSql -ErrorAction SilentlyContinue; throw 'beeline load failed (check that Spark is healthy and the parquet path is readable)' }
++Remove-Item -LiteralPath $localSql -ErrorAction SilentlyContinue
++
++Write-Host "[4/4] Done: $($tableList.Count) tables, $partitionCount partitions, row counts printed by beeline above."
++Write-Host 'Note: /tmp/spark-warehouse is inside the container; if the container is recreated, rerun this loader.'
++exit 0
+diff --git a/scripts/loaders/neo4j_load.ps1 b/scripts/loaders/neo4j_load.ps1
+new file mode 100644
+index 0000000..db28c25
+--- /dev/null
++++ b/scripts/loaders/neo4j_load.ps1
+@@ -0,0 +1,120 @@
++#
++# Generic Neo4j loader for DataTrust.
++#
++# Imports CSV files into the compose-managed Neo4j volume with `neo4j-admin database import full`.
++# Node / relationship files are either given explicitly (Nodes / Rels, comma separated base names)
++# or auto-detected from the CSV header (:ID => node file, :START_ID + :END_ID => relationship file).
++#
++# Usage:
++#   powershell -ExecutionPolicy Bypass -File scripts/loaders/neo4j_load.ps1 -CsvDir <dir>
++#   powershell -ExecutionPolicy Bypass -File scripts/loaders/neo4j_load.ps1 -CsvDir <dir> `
++#       -Nodes 'Entity,Product' -Rels 'BELONGS_TO,HAS_GENRE'
++#
++param(
++    [Parameter(Mandatory = $true)][string]$CsvDir,
++    [string]$Container = 'datatrust-neo4j',
++    [string]$Volume = 'datatrust_neo4jdata',
++    [string]$Image = 'neo4j:5.26-community',
++    [string]$Password = 'datatrust123',
++    [string]$Nodes = '',
++    [string]$Rels = '',
++    [string]$IdType = 'string'
++)
++
++$ErrorActionPreference = 'Stop'
++if (-not (Test-Path -LiteralPath $CsvDir -PathType Container)) { throw "CSV directory not found: $CsvDir" }
++$csvRoot = (Resolve-Path -LiteralPath $CsvDir).Path
++
++function Split-List([string]$text) {
++    if (-not $text) { return @() }
++    return @($text -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
++}
++
++function Get-Header([string]$path) {
++    return [IO.File]::ReadLines($path) | Select-Object -First 1
++}
++
++$nodeList = Split-List $Nodes
++$relList = Split-List $Rels
++if ($nodeList.Count -eq 0 -and $relList.Count -eq 0) {
++    foreach ($file in (Get-ChildItem -LiteralPath $csvRoot -File -Filter '*.csv' | Sort-Object Name)) {
++        $header = Get-Header $file.FullName
++        if ($header -match ':START_ID' -and $header -match ':END_ID') {
++            $relList += $file.BaseName
++        } elseif ($header -match ':ID') {
++            $nodeList += $file.BaseName
++        }
++    }
++}
++if ($nodeList.Count -eq 0 -and $relList.Count -eq 0) { throw "No CSV files found in $csvRoot" }
++foreach ($name in ($nodeList + $relList)) {
++    $file = Join-Path $csvRoot ($name + '.csv')
++    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing CSV file: $file" }
++}
++
++# Prefer the volume actually mounted by the compose container (project prefix datatrust_).
++$info = docker inspect $Container 2>$null | ConvertFrom-Json
++if ($info) {
++    $mount = $info[0].Mounts | Where-Object { $_.Destination -eq '/data' } | Select-Object -First 1
++    if ($mount -and $mount.Name) { $Volume = $mount.Name }
++}
++
++$running = docker inspect -f '{{.State.Running}}' $Container 2>$null
++if ($LASTEXITCODE -eq 0 -and $running -eq 'true') {
++    Write-Host "[1/3] Stopping $Container ..."
++    docker stop $Container | Out-Null
++    if ($LASTEXITCODE -ne 0) { throw "Failed to stop $Container" }
++} else {
++    Write-Host "[1/3] $Container is not running."
++}
++
++$argsList = @(
++    'database', 'import', 'full', 'neo4j',
++    "--id-type=$IdType",
++    '--multiline-fields=true',
++    '--legacy-style-quoting=false',
++    '--bad-tolerance=0',
++    '--threads=4',
++    '--max-off-heap-memory=512m',
++    '--overwrite-destination=true',
++    '--report-file=/tmp/import.report'
++)
++foreach ($label in $nodeList) { $argsList += "--nodes=$label=/sample/$label.csv" }
++foreach ($rel in $relList) {
++    $header = Get-Header (Join-Path $csvRoot ($rel + '.csv'))
++    if ($header -match ':TYPE') {
++        # The file carries its own :TYPE column; do not pass a type name.
++        $argsList += "--relationships=/sample/$rel.csv"
++    } else {
++        $argsList += "--relationships=$rel=/sample/$rel.csv"
++    }
++}
++
++Write-Host "[2/3] Importing graph into volume $Volume ($($nodeList.Count) node files, $($relList.Count) relationship files) ..."
++& docker run --rm --entrypoint neo4j-admin `
++    -v "${Volume}:/data" `
++    -v "${csvRoot}:/sample:ro" `
++    $Image @argsList
++if ($LASTEXITCODE -ne 0) { throw 'neo4j-admin import failed' }
++
++Write-Host "[3/3] Starting $Container ..."
++docker start $Container | Out-Null
++if ($LASTEXITCODE -ne 0) { throw "Failed to start $Container" }
++
++$deadline = (Get-Date).AddSeconds(120)
++$ready = $false
++$previous = $ErrorActionPreference
++$ErrorActionPreference = 'Continue'
++while ((Get-Date) -lt $deadline) {
++    docker exec $Container cypher-shell -u neo4j -p $Password --format plain 'RETURN 1 AS ok' *> $null
++    if ($LASTEXITCODE -eq 0) { $ready = $true; break }
++    Start-Sleep -Seconds 3
++}
++$ErrorActionPreference = $previous
++if (-not $ready) { throw "Neo4j did not become ready in time. Check: docker logs $Container --tail 50" }
++
++docker exec $Container cypher-shell -u neo4j -p $Password --format plain `
++    'MATCH (n) RETURN labels(n)[0] AS label, count(*) AS c ORDER BY label'
++if ($LASTEXITCODE -ne 0) { throw 'Neo4j smoke query failed' }
++Write-Host "Done. Graph loaded ($($nodeList.Count) node files, $($relList.Count) relationship files)."
++exit 0
+diff --git a/scripts/loaders/pg_load.py b/scripts/loaders/pg_load.py
+new file mode 100644
+index 0000000..cb15864
+--- /dev/null
++++ b/scripts/loaders/pg_load.py
+@@ -0,0 +1,311 @@
++#!/usr/bin/env python3
++"""通用 PostgreSQL 装载器：把 SQLite 表装进 Docker 里的 PostgreSQL 库。
++
++定位：**与具体 pack 无关**的 loader，由 `bootstrap.yaml` 的 `loader: pg` 步骤或命令行调用。
++它不知道 movie_dw / movie_dw_sample 这些名字，只做：
++
++  1. 校验参数与守卫（可选 `--guard-suffix`，防止误删生产库）
++  2. 重建目标库（DROP + CREATE）
++  3. 在目标库执行 `--schema` 指定的建表 SQL
++  4. 把 SQLite 里的表按 `--tables` 顺序导出 CSV，`COPY` 进 PostgreSQL
++  5. 可选：执行 `--derived` 指定的派生表重算 SQL
++  6. 逐表核对行数（SQLite vs PostgreSQL）
++
++依赖：本机 `docker` 可执行；目标容器内能执行 `psql`。仅用 Python 标准库。
++
++用法示例：
++    python scripts/loaders/pg_load.py --sqlite data/sample.sqlite \\
++      --database movie_dw_sample --guard-suffix _sample \\
++      --schema packs/movie-dw/bootstrap/schema.sql \\
++      --derived packs/movie-dw/bootstrap/derived.sql \\
++      --tables genre_dim,product,review
++"""
++
++from __future__ import annotations
++
++import argparse
++import csv
++import re
++import shutil
++import sqlite3
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++
++DEFAULT_CONTAINER = "datatrust-postgres"
++DEFAULT_USER = "datatrust"
++INSERT_TARGET = re.compile(r"INSERT\s+INTO\s+(?:public\.)?\"?([A-Za-z_][A-Za-z0-9_]*)\"?", re.IGNORECASE)
++
++
++def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
++    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **kwargs)
++
++
++def psql(container: str, user: str, database: str, sql: str, check: bool = True) -> subprocess.CompletedProcess:
++    result = run(
++        [
++            "docker",
++            "exec",
++            container,
++            "psql",
++            "-U",
++            user,
++            "-d",
++            database,
++            "-v",
++            "ON_ERROR_STOP=1",
++            "-c",
++            sql,
++        ]
++    )
++    if check and result.returncode != 0:
++        raise RuntimeError(f"psql 失败：{result.stderr.strip() or result.stdout.strip()}")
++    return result
++
++
++def run_sql_file(container: str, user: str, database: str, local_path: Path, label: str) -> None:
++    """把 SQL 文件复制进容器再执行（避免管道喂 SQL 的编码/换行问题）。"""
++    remote = f"/tmp/datatrust-load/{label}"
++    run(["docker", "exec", container, "rm", "-rf", "/tmp/datatrust-load"])
++    mkdir = run(["docker", "exec", container, "mkdir", "-p", "/tmp/datatrust-load"])
++    if mkdir.returncode != 0:
++        raise RuntimeError(f"准备容器目录失败：{mkdir.stderr.strip()}")
++    result = run(["docker", "cp", str(local_path), f"{container}:{remote}"])
++    if result.returncode != 0:
++        raise RuntimeError(f"docker cp {label} 失败：{result.stderr.strip()}")
++    result = run(
++        [
++            "docker",
++            "exec",
++            container,
++            "psql",
++            "-U",
++            user,
++            "-d",
++            database,
++            "-v",
++            "ON_ERROR_STOP=1",
++            "-f",
++            remote,
++        ]
++    )
++    if result.returncode != 0:
++        raise RuntimeError(f"执行 {label} 失败：{result.stderr.strip() or result.stdout.strip()}")
++
++
++def sqlite_tables(sqlite_path: Path) -> list[str]:
++    connection = sqlite3.connect(f"file:{sqlite_path.as_posix()}?mode=ro", uri=True)
++    try:
++        rows = connection.execute(
++            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY rowid"
++        ).fetchall()
++    finally:
++        connection.close()
++    return [row[0] for row in rows]
++
++
++def export_csv(sqlite_path: Path, tables: list[str], out_dir: Path) -> dict[str, int]:
++    counts: dict[str, int] = {}
++    connection = sqlite3.connect(f"file:{sqlite_path.as_posix()}?mode=ro", uri=True)
++    try:
++        existing = {
++            row[0]
++            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
++        }
++        missing = [table for table in tables if table not in existing]
++        if missing:
++            raise RuntimeError(f"SQLite 里没有这些表：{', '.join(missing)}")
++        for table in tables:
++            cursor = connection.execute(f'SELECT * FROM "{table}"')
++            columns = [d[0] for d in cursor.description]
++            target = out_dir / f"{table}.csv"
++            rows = 0
++            with target.open("w", encoding="utf-8", newline="") as handle:
++                writer = csv.writer(handle, lineterminator="\n")
++                for row in cursor:
++                    # None 写成 \N，PG 端用 NULL '\N' 识别；空串保持空串。
++                    writer.writerow([r"\N" if value is None else value for value in row])
++                    rows += 1
++            counts[table] = rows
++            print(f"  导出 {table:16s} {rows:>8d} 行（{len(columns)} 列）")
++    finally:
++        connection.close()
++    return counts
++
++
++def build_copy_sql(tables: list[str]) -> str:
++    lines = []
++    for table in tables:
++        lines.append(
++            f"COPY public.\"{table}\" FROM '/tmp/datatrust-load/{table}.csv' "
++            f"WITH (FORMAT csv, NULL '\\N');"
++        )
++    return "\n".join(lines) + "\n"
++
++
++def derived_targets(derived_sql: str) -> list[str]:
++    """从派生 SQL 里提取 INSERT INTO 的目标表，用于核对行数（仅诊断）。"""
++    targets: list[str] = []
++    for match in INSERT_TARGET.finditer(derived_sql):
++        table = match.group(1)
++        if table.lower() not in {t.lower() for t in targets}:
++            targets.append(table)
++    return targets
++
++
++def load(args: argparse.Namespace) -> int:
++    sqlite_path = Path(args.sqlite).resolve()
++    schema_sql = Path(args.schema).resolve()
++    derived_sql = Path(args.derived).resolve() if args.derived else None
++    if not sqlite_path.is_file():
++        print(f"找不到 SQLite 文件：{sqlite_path}", file=sys.stderr)
++        return 1
++    if not schema_sql.is_file():
++        print(f"找不到建表 SQL：{schema_sql}", file=sys.stderr)
++        return 1
++    if derived_sql is not None and not derived_sql.is_file():
++        print(f"找不到派生表 SQL：{derived_sql}", file=sys.stderr)
++        return 1
++
++    # 守卫：可选的库名后缀限制，防止把非抽样库当成一次性库重建。
++    if args.guard_suffix and not args.database.endswith(args.guard_suffix) and not args.force:
++        print(
++            f"拒绝重建 {args.database}：库名不以 {args.guard_suffix} 结尾。\n"
++            f"确认要重建请加 --force。",
++            file=sys.stderr,
++        )
++        return 1
++
++    tables = [t.strip() for t in (args.tables or "").split(",") if t.strip()]
++    if not tables:
++        tables = sqlite_tables(sqlite_path)
++    if not tables:
++        print(f"SQLite 里没有可装载的表：{sqlite_path}", file=sys.stderr)
++        return 1
++
++    print(f"容器 {args.container} / 库 {args.database}")
++    psql(args.container, args.user, "postgres", f'DROP DATABASE IF EXISTS "{args.database}" WITH (FORCE);')
++    psql(args.container, args.user, "postgres", f'CREATE DATABASE "{args.database}";')
++    print("  建库完成")
++
++    run_sql_file(args.container, args.user, args.database, schema_sql, "schema.sql")
++    print("  建表完成")
++
++    work_dir = Path(tempfile.mkdtemp(prefix="datatrust-load-"))
++    try:
++        expected = export_csv(sqlite_path, tables, work_dir)
++        (work_dir / "load.sql").write_text(build_copy_sql(tables), encoding="utf-8")
++
++        run(["docker", "exec", args.container, "rm", "-rf", "/tmp/datatrust-load"])
++        result = run(["docker", "cp", str(work_dir), f"{args.container}:/tmp/datatrust-load"])
++        if result.returncode != 0:
++            raise RuntimeError(f"docker cp 数据失败：{result.stderr.strip()}")
++        run(["docker", "exec", "-u", "root", args.container, "chmod", "-R", "a+rX", "/tmp/datatrust-load"])
++
++        result = run(
++            [
++                "docker",
++                "exec",
++                args.container,
++                "psql",
++                "-U",
++                args.user,
++                "-d",
++                args.database,
++                "-v",
++                "ON_ERROR_STOP=1",
++                "-f",
++                "/tmp/datatrust-load/load.sql",
++            ]
++        )
++        if result.returncode != 0:
++            raise RuntimeError(f"装载失败：{result.stderr.strip()}")
++        print("  基础表装载完成")
++
++        derived_names: list[str] = []
++        if derived_sql is not None:
++            text = derived_sql.read_text(encoding="utf-8")
++            run_sql_file(args.container, args.user, args.database, derived_sql, "derived.sql")
++            derived_names = derived_targets(text)
++            print("  派生表重算完成" + (f"（{', '.join(derived_names)}）" if derived_names else ""))
++    finally:
++        shutil.rmtree(work_dir, ignore_errors=True)
++        run(["docker", "exec", args.container, "rm", "-rf", "/tmp/datatrust-load"])
++
++    print("\n核对行数（目标 = SQLite）：")
++    ok = True
++    for table, wanted in expected.items():
++        result = run(
++            [
++                "docker",
++                "exec",
++                args.container,
++                "psql",
++                "-U",
++                args.user,
++                "-d",
++                args.database,
++                "-t",
++                "-A",
++                "-c",
++                f'SELECT count(*) FROM public."{table}";',
++            ]
++        )
++        raw = result.stdout.strip()
++        got = int(raw) if raw.isdigit() else -1
++        flag = "OK " if got == wanted else "BAD"
++        if got != wanted:
++            ok = False
++        print(f"  {flag} {table:16s} sqlite={wanted:>8d} pg={got:>8d}")
++
++    if derived_names:
++        print("\n派生表：")
++        for table in derived_names:
++            result = run(
++                [
++                    "docker",
++                    "exec",
++                    args.container,
++                    "psql",
++                    "-U",
++                    args.user,
++                    "-d",
++                    args.database,
++                    "-t",
++                    "-A",
++                    "-c",
++                    f'SELECT count(*) FROM public."{table}";',
++                ]
++            )
++            raw = result.stdout.strip()
++            print(f"  {table:24s} {raw:>8s} 行")
++
++    return 0 if ok else 2
++
++
++def build_parser() -> argparse.ArgumentParser:
++    parser = argparse.ArgumentParser(description="把 SQLite 表装进 Docker 中的 PostgreSQL 库（通用 loader）")
++    parser.add_argument("--sqlite", required=True, help="SQLite 文件路径")
++    parser.add_argument("--database", required=True, help="目标库名（会被重建）")
++    parser.add_argument("--container", default=DEFAULT_CONTAINER, help="运行 PostgreSQL 的容器名")
++    parser.add_argument("--user", default=DEFAULT_USER, help="psql 用户名")
++    parser.add_argument("--schema", required=True, help="建表 SQL 文件")
++    parser.add_argument("--derived", default="", help="可选：基础表导入后执行的派生表 SQL 文件")
++    parser.add_argument("--tables", default="", help="逗号分隔的装载顺序；省略时用 SQLite 里的全部表")
++    parser.add_argument("--guard-suffix", default="", help="可选：库名必须以此结尾，否则拒绝重建")
++    parser.add_argument("--force", action="store_true", help="忽略 --guard-suffix 守卫")
++    return parser
++
++
++def main(argv: list[str] | None = None) -> int:
++    args = build_parser().parse_args(argv)
++    try:
++        return load(args)
++    except RuntimeError as exc:
++        print(f"ERROR: {exc}", file=sys.stderr)
++        return 1
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/run_bootstrap.py b/scripts/run_bootstrap.py
+new file mode 100644
+index 0000000..6e483d1
+--- /dev/null
++++ b/scripts/run_bootstrap.py
+@@ -0,0 +1,423 @@
++#!/usr/bin/env python3
++"""按 pack 的 `bootstrap.yaml` 执行数据装载步骤（与具体 pack 无关的编排器）。
++
++设计：
++- 通用 loader 只有三种：`pg`（scripts/loaders/pg_load.py）、`hive`、`neo4j`
++  （scripts/loaders/*.ps1）；另有 `script` 逃生口执行 pack 内任意脚本。
++- `bootstrap.yaml` 只描述步骤与选项，具体命令由本脚本拼装。
++- 变量：内置 `${REPO_ROOT}`、`${PACK_DIR}`、`${DATA_DIR}`、`${ETL_REPO}`；
++  `bootstrap.variables` 可定义派生变量；`${ENV:default}` 读环境变量。
++- 不启动容器（由 scripts/bootstrap_demo.ps1 或人工负责）。
++
++用法：
++    python scripts/run_bootstrap.py --pack movie-dw --data-dir <ETL 仓库> --etl-repo <ETL 仓库>
++    python scripts/run_bootstrap.py --pack movie-dw --data-dir <dir> --steps postgres,hive
++    python scripts/run_bootstrap.py --pack packs/_template --dry-run
++"""
++
++from __future__ import annotations
++
++import argparse
++import os
++import re
++import subprocess
++import sys
++from pathlib import Path
++from typing import Any
++
++ROOT = Path(__file__).resolve().parents[1]
++PACKS_DIR = ROOT / "packs"
++LOADERS_DIR = Path(__file__).resolve().parent / "loaders"
++
++sys.path.insert(0, str(Path(__file__).resolve().parent))
++from packyaml import YamlError, load_file  # noqa: E402
++
++PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::([^}]*))?\}")
++
++ALLOWED_OPTIONS: dict[str, set[str]] = {
++    "pg": {"database", "container", "user", "sqlite", "schema", "derived", "tables", "guardSuffix"},
++    "hive": {
++        "database",
++        "container",
++        "jdbcUrl",
++        "ddl",
++        "containerRoot",
++        "tables",
++        "parquetDir",
++        "sqlite",
++        "exportScript",
++        "exportPython",
++    },
++    "neo4j": {"csvDir", "container", "volume", "image", "password", "nodes", "rels", "idType"},
++    "script": set(),
++}
++PACK_RELATIVE_PATHS = {"schema", "derived", "ddl"}
++REPO_RELATIVE_PATHS = {"sqlite", "parquetDir", "csvDir", "exportScript", "exportPython"}
++
++
++class BootstrapError(RuntimeError):
++    pass
++
++
++def resolve_pack(name: str | None) -> Path:
++    if name:
++        direct = Path(name)
++        if direct.is_dir():
++            return direct.resolve()
++        candidate = PACKS_DIR / name
++        if candidate.is_dir():
++            return candidate.resolve()
++        raise BootstrapError(f"找不到 pack：{name}")
++    candidates = [
++        path
++        for path in sorted(PACKS_DIR.iterdir())
++        if path.is_dir() and not path.name.startswith("_") and (path / "bootstrap.yaml").is_file()
++    ]
++    if len(candidates) == 1:
++        return candidates[0].resolve()
++    if not candidates:
++        raise BootstrapError("packs/ 下没有带 bootstrap.yaml 的 pack，请用 --pack 指定")
++    names = ", ".join(path.name for path in candidates)
++    raise BootstrapError(f"packs/ 下有多个 pack（{names}），请用 --pack 指定")
++
++
++def resolve_placeholders(text: str, variables: dict[str, str], where: str) -> str:
++    current = text
++    for _ in range(10):
++        def replace(match: re.Match[str]) -> str:
++            name, default = match.group(1), match.group(2)
++            if name in variables:
++                return variables[name]
++            if name in os.environ:
++                return os.environ[name]
++            if default is not None:
++                return default
++            raise BootstrapError(f"{where}: 未定义变量 ${{{name}}}（可通过 --data-dir/--etl-repo/--var 或环境变量提供）")
++
++        updated = PLACEHOLDER.sub(replace, current)
++        if updated == current:
++            return updated
++        current = updated
++    raise BootstrapError(f"{where}: 变量展开层数过多：{text}")
++
++
++def resolve_value(value: Any, variables: dict[str, str], where: str) -> Any:
++    if isinstance(value, str):
++        return resolve_placeholders(value, variables, where)
++    if isinstance(value, list):
++        return [resolve_value(item, variables, where) for item in value]
++    if isinstance(value, dict):
++        return {key: resolve_value(item, variables, where) for key, item in value.items()}
++    return value
++
++
++def as_list(value: Any) -> list[str]:
++    if value is None:
++        return []
++    if isinstance(value, list):
++        return [str(item).strip() for item in value if str(item).strip()]
++    return [item.strip() for item in str(value).split(",") if item.strip()]
++
++
++def load_bootstrap(pack_dir: Path) -> dict[str, Any]:
++    path = pack_dir / "bootstrap.yaml"
++    if not path.is_file():
++        raise BootstrapError(f"{pack_dir} 没有 bootstrap.yaml")
++    try:
++        data = load_file(path)
++    except YamlError as exc:
++        raise BootstrapError(f"{path} 解析失败：{exc}") from exc
++    bootstrap = data.get("bootstrap") if isinstance(data, dict) else None
++    if not isinstance(bootstrap, dict):
++        raise BootstrapError(f"{path}: 缺少顶层 bootstrap 映射")
++    steps = bootstrap.get("steps")
++    if not isinstance(steps, list) or not steps:
++        raise BootstrapError(f"{path}: bootstrap.steps 不能为空")
++    return bootstrap
++
++
++def build_variables(
++    pack_dir: Path,
++    bootstrap: dict[str, Any],
++    data_dir: str | None,
++    etl_repo: str | None,
++    overrides: list[str],
++    python: str,
++    powershell: str,
++) -> dict[str, str]:
++    env_data = os.environ.get("DATATRUST_DATA_DIR") or os.environ.get("DATATRUST_ETL_REPO")
++    env_etl = os.environ.get("DATATRUST_ETL_REPO") or os.environ.get("DATATRUST_DATA_DIR")
++    data = data_dir or env_data or etl_repo or ""
++    etl = etl_repo or env_etl or data_dir or ""
++    variables: dict[str, str] = {
++        "REPO_ROOT": str(ROOT),
++        "PACK_DIR": str(pack_dir),
++        "PYTHON": python,
++        "POWERSHELL": powershell,
++    }
++    if data:
++        variables["DATA_DIR"] = str(Path(data).resolve())
++    if etl:
++        variables["ETL_REPO"] = str(Path(etl).resolve())
++
++    declared = bootstrap.get("variables")
++    if isinstance(declared, dict):
++        for key, value in declared.items():
++            if not isinstance(key, str) or not key.strip():
++                raise BootstrapError("bootstrap.yaml: variables 的 key 必须是非空字符串")
++            if not isinstance(value, (str, int, float, bool)):
++                raise BootstrapError(f"bootstrap.yaml: variables.{key} 必须是标量")
++            text = str(value)
++            if isinstance(value, bool):
++                text = "true" if value else "false"
++            variables[key.strip()] = resolve_placeholders(text, variables, f"bootstrap.yaml: variables.{key}")
++
++    for item in overrides:
++        if "=" not in item:
++            raise BootstrapError(f"--var 需要 KEY=VALUE 形式，收到：{item!r}")
++        key, value = item.split("=", 1)
++        key = key.strip()
++        if not key:
++            raise BootstrapError(f"--var 的 KEY 不能为空：{item!r}")
++        variables[key] = value
++    return variables
++
++
++def resolve_path(value: str, base: Path, where: str, must_exist: bool = True) -> str:
++    path = Path(value)
++    if not path.is_absolute():
++        path = base / path
++    path = path.resolve()
++    if must_exist and not path.exists():
++        raise BootstrapError(f"{where}: 找不到路径 {path}")
++    return str(path)
++
++
++def build_command(
++    step: dict[str, Any],
++    step_id: str,
++    pack_dir: Path,
++    variables: dict[str, str],
++    force: bool,
++    python: str,
++    powershell: str,
++) -> tuple[list[str], dict[str, str] | None]:
++    where = f"步骤 {step_id}"
++    loader = step.get("loader")
++    if not isinstance(loader, str) or loader.strip().lower() not in ALLOWED_OPTIONS:
++        raise BootstrapError(f"{where}: 未知 loader：{loader!r}")
++    loader = loader.strip().lower()
++    raw_options = step.get("options") or {}
++    if not isinstance(raw_options, dict):
++        raise BootstrapError(f"{where}: options 必须是映射")
++    options = resolve_value(raw_options, variables, where)
++
++    if loader == "script":
++        script = step.get("script")
++        if not isinstance(script, str) or not script.strip():
++            raise BootstrapError(f"{where}: loader=script 需要 script 字段")
++        script_path = resolve_path(script.strip(), pack_dir, where)
++        if script_path.lower().endswith(".py"):
++            cmd = [python, "-X", "utf8", "-B", script_path]
++        else:
++            cmd = [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script_path]
++        env = os.environ.copy()
++        env.update({key: value for key, value in variables.items()})
++        env["BOOTSTRAP_STEP_ID"] = step_id
++        env["BOOTSTRAP_PACK_DIR"] = str(pack_dir)
++        for key, value in options.items():
++            env["BOOTSTRAP_" + str(key).upper()] = str(value)
++        return cmd, env
++
++    unknown = sorted(set(options) - ALLOWED_OPTIONS[loader])
++    if unknown:
++        raise BootstrapError(f"{where}: loader={loader} 不支持选项 {unknown}")
++
++    def text(key: str, required: bool = False, default: str = "") -> str:
++        value = options.get(key)
++        if value is None:
++            if required:
++                raise BootstrapError(f"{where}: loader={loader} 缺少选项 {key}")
++            return default
++        if isinstance(value, bool):
++            return "true" if value else "false"
++        result = str(value).strip()
++        if required and not result:
++            raise BootstrapError(f"{where}: loader={loader} 缺少选项 {key}")
++        return result
++
++    def path_option(key: str, required: bool = False, base: Path | None = None, must_exist: bool = True) -> str:
++        value = text(key, required)
++        if not value:
++            return ""
++        return resolve_path(value, base or ROOT, f"{where}.{key}", must_exist=must_exist)
++
++    if loader == "pg":
++        cmd = [
++            python,
++            "-X",
++            "utf8",
++            "-B",
++            str(LOADERS_DIR / "pg_load.py"),
++            "--sqlite",
++            path_option("sqlite", required=True),
++            "--database",
++            text("database", required=True),
++            "--container",
++            text("container", default="datatrust-postgres"),
++            "--user",
++            text("user", default="datatrust"),
++            "--schema",
++            path_option("schema", required=True, base=pack_dir),
++        ]
++        derived = path_option("derived", base=pack_dir)
++        if derived:
++            cmd += ["--derived", derived]
++        tables = as_list(options.get("tables"))
++        if tables:
++            cmd += ["--tables", ",".join(tables)]
++        guard = text("guardSuffix")
++        if guard:
++            cmd += ["--guard-suffix", guard]
++        if force:
++            cmd.append("--force")
++        return cmd, None
++
++    if loader == "hive":
++        cmd = [
++            powershell,
++            "-NoProfile",
++            "-ExecutionPolicy",
++            "Bypass",
++            "-File",
++            str(LOADERS_DIR / "hive_load.ps1"),
++            "-ParquetDir",
++            path_option("parquetDir", required=True),
++            "-DdlFile",
++            path_option("ddl", required=True, base=pack_dir),
++            "-Container",
++            text("container", default="datatrust-spark"),
++            "-JdbcUrl",
++            text("jdbcUrl", default="jdbc:hive2://localhost:10000"),
++            "-Database",
++            text("database", default="movie_dw"),
++            "-ContainerRoot",
++            text("containerRoot", default="/tmp/spark-warehouse/movie_dw.db"),
++        ]
++        tables = as_list(options.get("tables"))
++        if tables:
++            cmd += ["-Tables", ",".join(tables)]
++        sqlite = path_option("sqlite")
++        if sqlite:
++            cmd += ["-Sqlite", sqlite]
++        export_script = path_option("exportScript")
++        if export_script:
++            cmd += ["-ExportScript", export_script]
++        export_python = path_option("exportPython", must_exist=False)
++        if export_python:
++            cmd += ["-ExportPython", export_python]
++        if force:
++            cmd.append("-ForceExport")
++        return cmd, None
++
++    # neo4j
++    cmd = [
++        powershell,
++        "-NoProfile",
++        "-ExecutionPolicy",
++        "Bypass",
++        "-File",
++        str(LOADERS_DIR / "neo4j_load.ps1"),
++        "-CsvDir",
++        path_option("csvDir", required=True),
++        "-Container",
++        text("container", default="datatrust-neo4j"),
++        "-Volume",
++        text("volume", default="datatrust_neo4jdata"),
++        "-Image",
++        text("image", default="neo4j:5.26-community"),
++        "-Password",
++        text("password", default="datatrust123"),
++    ]
++    nodes = as_list(options.get("nodes"))
++    rels = as_list(options.get("rels"))
++    if nodes:
++        cmd += ["-Nodes", ",".join(nodes)]
++    if rels:
++        cmd += ["-Rels", ",".join(rels)]
++    id_type = text("idType")
++    if id_type:
++        cmd += ["-IdType", id_type]
++    return cmd, None
++
++
++def format_command(cmd: list[str], env: dict[str, str] | None) -> str:
++    text = subprocess.list2cmdline(cmd)
++    if env is not None:
++        text = f"DATA_DIR={env.get('DATA_DIR', '')} ETL_REPO={env.get('ETL_REPO', '')} " + text
++    return text
++
++
++def main(argv: list[str] | None = None) -> int:
++    parser = argparse.ArgumentParser(description="按 bootstrap.yaml 执行 pack 数据装载")
++    parser.add_argument("--pack", default="", help="pack id 或目录；省略时要求 packs/ 下只有一个带 bootstrap.yaml 的 pack")
++    parser.add_argument("--data-dir", default="", help="数据目录（默认 DATATRUST_DATA_DIR / DATATRUST_ETL_REPO 环境变量）")
++    parser.add_argument("--etl-repo", default="", help="ETL 仓库目录（默认 DATATRUST_ETL_REPO / DATATRUST_DATA_DIR 环境变量）")
++    parser.add_argument("--steps", default="", help="只执行这些步骤（逗号分隔的 id）；省略则执行全部")
++    parser.add_argument("--var", action="append", default=[], help="覆盖/补充变量：KEY=VALUE，可重复")
++    parser.add_argument("--force", action="store_true", help="强制重建（传给 loader 的 force 开关）")
++    parser.add_argument("--dry-run", action="store_true", help="只打印解析后的命令，不执行")
++    parser.add_argument("--python", default=sys.executable, help="Python 可执行文件")
++    parser.add_argument("--powershell", default="powershell", help="PowerShell 可执行文件")
++    args = parser.parse_args(argv)
++
++    try:
++        pack_dir = resolve_pack(args.pack or None)
++        bootstrap = load_bootstrap(pack_dir)
++        variables = build_variables(
++            pack_dir, bootstrap, args.data_dir or None, args.etl_repo or None, args.var, args.python, args.powershell
++        )
++        steps = [step for step in bootstrap["steps"] if isinstance(step, dict)]
++        wanted = [item.strip() for item in args.steps.split(",") if item.strip()]
++        by_id = {str(step.get("id", "")).strip(): step for step in steps}
++        if wanted:
++            unknown = [item for item in wanted if item not in by_id]
++            if unknown:
++                raise BootstrapError(f"--steps 里有未知步骤：{unknown}；可用：{list(by_id)}")
++            steps = [step for step in steps if str(step.get("id", "")).strip() in wanted]
++    except BootstrapError as exc:
++        print(f"ERROR: {exc}", file=sys.stderr)
++        return 1
++
++    print(f"Pack: {pack_dir.name} ({pack_dir})")
++    for key in ("DATA_DIR", "ETL_REPO"):
++        if key in variables:
++            print(f"{key}: {variables[key]}")
++    print(f"Steps: {', '.join(str(step.get('id', '')) for step in steps)}")
++
++    for index, step in enumerate(steps, 1):
++        step_id = str(step.get("id", "")).strip() or f"step{index}"
++        description = str(step.get("description", "")).strip()
++        try:
++            cmd, env = build_command(step, step_id, pack_dir, variables, args.force, args.python, args.powershell)
++        except BootstrapError as exc:
++            print(f"ERROR: {exc}", file=sys.stderr)
++            return 1
++        print(f"\n==> [{index}/{len(steps)}] {step_id}" + (f" — {description}" if description else ""), flush=True)
++        print(f"    $ {format_command(cmd, env)}", flush=True)
++        if args.dry_run:
++            continue
++        result = subprocess.run(cmd, cwd=str(ROOT), env=env)
++        if result.returncode != 0:
++            print(f"\nERROR: 步骤 {step_id} 失败（exit {result.returncode}）", file=sys.stderr)
++            return result.returncode
++
++    if args.dry_run:
++        print("\nDry run only; nothing executed.")
++    else:
++        print(f"\nBootstrap finished: {len(steps)} step(s) OK.")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

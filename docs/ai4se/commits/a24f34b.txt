@@ -1,0 +1,993 @@
+commit a24f34b868d0fc54b4a2259c84dec9583e2b46aa
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Tue Dec 22 16:37:05 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Tue Dec 22 16:37:05 2026 +0800
+
+    fix(demo): 统一 compose 管理三引擎抽样环境并补齐一键 bootstrap
+    
+    - docker-compose: spark 挂载命名卷 sparkdata 持久化 /tmp/spark-warehouse
+    - 新增 scripts/bootstrap_demo.ps1：起 postgres/neo4j/activemq、装载
+      movie_dw_sample、Neo4j 抽样图、Spark sample 表（必要时从 sample.sqlite
+      导出 sample parquet 到 tmp/sample_dw）
+    - 新增 docker/neo4j/load_sample.ps1 与 README：向 compose 管理的
+      datatrust-neo4j 导入抽样图，不再手工 docker run 独立容器
+    - docker/hive/load_sample.ps1：beeline 连接不带库名；docker cp 后 chown
+      修复重跑 Permission denied
+    - PostgresConnections + application.yml：POSTGRES_PASSWORD 未设置时回退到
+      本地默认值 datatrust，与 compose 对齐
+    - 文档同步：README、docker/README、docker/hive/README、engine-*、
+      runbook、share；记录三引擎全 LIVE 运行 #13（33/33 PASS、24/24 断言
+      PASS、Gate PASS）
+---
+ README.md                                          |  24 +++-
+ .../executor/postgres/PostgresConnections.java     |   6 +-
+ backend/src/main/resources/application.yml         |   4 +
+ docker/README.md                                   |  79 ++++++-----
+ docker/docker-compose.yml                          |   5 +
+ docker/hive/README.md                              |  60 +++++----
+ docker/hive/load_sample.ps1                        |   8 +-
+ docker/neo4j/README.md                             |  35 +++++
+ docker/neo4j/load_sample.ps1                       |  89 +++++++++++++
+ docs/engine-hive.md                                |  25 ++--
+ docs/engine-neo4j.md                               |   2 +
+ docs/engine-postgres.md                            |   2 +-
+ docs/runbook.md                                    |  74 +++++++----
+ docs/share.md                                      |  35 ++---
+ scripts/bootstrap_demo.ps1                         | 144 +++++++++++++++++++++
+ 15 files changed, 473 insertions(+), 119 deletions(-)
+
+diff --git a/README.md b/README.md
+index 52c5f11..3df7123 100644
+--- a/README.md
++++ b/README.md
+@@ -12,17 +12,30 @@ DataTrust 把 ETL 项目里的 `bench` 从“脚本 + 文件”升级为“服
+ 
+ ## 快速开始
+ 
+-### 1. 启动基础设施
++### 1. 启动基础设施并装载抽样数据
++
++验收需要三套**同源抽样数据**（`20261202-sample`），它们不在 Git 里。一条命令（需要 Docker Desktop、Python 3 和 ETL 仓库检出）：
++
++```powershell
++powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 `
++  -EtlRepo 'D:\path\to\amazon-movie-warehouse'
++```
++
++`bootstrap_demo.ps1` 会启动 `postgres` / `neo4j` / `activemq`，装载 `movie_dw_sample`、Neo4j 抽样图和单机 Spark 的 `movie_dw` 抽样表（`--profile hive`）。只起基础设施时：
+ 
+ ```bash
+ docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq
++docker compose -f docker/docker-compose.yml --profile hive up -d spark
+ ```
+ 
+ | 服务 | 地址 | 凭据 |
+ |---|---|---|
+-| PostgreSQL（元数据 + `movie_dw`） | `localhost:5432` | `datatrust` / `datatrust` |
+-| Neo4j | `http://localhost:7474` | `neo4j` / `datatrust123` |
++| PostgreSQL（元数据 `datatrust` + 验收库 `movie_dw_sample`） | `localhost:5432` | `datatrust` / `datatrust` |
++| Neo4j（抽样图） | `http://localhost:7474` | `neo4j` / `datatrust123` |
+ | ActiveMQ 控制台 | `http://localhost:8161` | `admin` / `admin` |
++| Spark Thrift Server（Hive 方言） | `jdbc:hive2://localhost:10000/movie_dw` | 无认证 |
++
++数据装载细节见 [`docker/README.md`](docker/README.md)、[`docker/hive/README.md`](docker/hive/README.md)、[`docker/neo4j/README.md`](docker/neo4j/README.md)。
+ 
+ ### 2. 启动后端
+ 
+@@ -30,6 +43,8 @@ docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq
+ mvn -f backend/pom.xml spring-boot:run
+ ```
+ 
++默认值已经和 Compose 对齐（元数据库 `datatrust/datatrust`、目标 PostgreSQL 密码 `datatrust`、Neo4j `neo4j/datatrust123`）；其他环境用 `DATATRUST_*` 与 `POSTGRES_PASSWORD` / `NEO4J_PASSWORD` 环境变量覆盖。
++
+ - API：<http://localhost:8080/api>
+ - Swagger UI：<http://localhost:8080/swagger-ui.html>
+ - 健康检查：<http://localhost:8080/actuator/health>
+@@ -123,7 +138,7 @@ datatrust/
+ 
+ ## 当前状态
+ 
+-> 更新：2026-12-21（M2、M3、M4 均已合入 `main`；A1 断言执行器、A3 覆盖页接入真实接口、启动修复已完成）
++> 更新：2026-12-22（Docker/抽样数据一键 bootstrap 修复；三引擎全 LIVE 运行 #13：33/33 PASS、24/24 断言 PASS、Gate PASS）
+ 
+ - [x] 目录骨架、Maven、Spring Boot、Flyway（V1–V5，14 张表）
+ - [x] `QueryExecutor` SPI + 三个深度块端口（`ComparisonEngine` / `RunOrchestrator` / `LineageService`）
+@@ -139,6 +154,7 @@ datatrust/
+ - [x] **JMS 异步编排**（`JmsRunOrchestrator`：幂等、部分失败、重试/DLQ、取消、进度）+ Hive 执行器（live/fixture 双轨）+ 10 条 Hive 查询 + 10 个 recorded fixture + observation 导入/查询（M3，PR #3 已合入）
+ - [x] 24 条断言的通用执行器（`assertion/`：`RulePackLoader` → `AssertionExecutor` → `AssertionService`，运行收尾按「断言 → 同步问题台账 → 判 Gate」执行，`scope: sample`）
+ - [x] 覆盖与影响页接入真实 `/api/lineage/*`（覆盖矩阵、节点影响链、Mermaid 导出）
++- [x] 可复现的 Docker 抽样数据环境：`scripts/bootstrap_demo.ps1`（PG `movie_dw_sample` + Neo4j 抽样图 + Spark sample 表，全部由 compose 管理；`sparkdata` 命名卷持久化）
+ - [ ] 报告渲染（JSON + Markdown）与 `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）
+ 
+ 范围与“明确不做”清单见 `../DataTrust-项目设计.md`。
+diff --git a/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresConnections.java b/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresConnections.java
+index 6a75b1f..c1f34f4 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresConnections.java
++++ b/backend/src/main/java/com/example/datatrust/executor/postgres/PostgresConnections.java
+@@ -49,7 +49,11 @@ public final class PostgresConnections {
+         settings.setPoolName("datatrust-postgres-query");
+         settings.setJdbcUrl(url);
+         settings.setUsername(user);
+-        settings.setPassword(environment.getRequiredProperty("POSTGRES_PASSWORD"));
++        String password = environment.getProperty("POSTGRES_PASSWORD");
++        if (password == null || password.isBlank()) {
++            password = environment.getRequiredProperty("datatrust.target.postgres-password");
++        }
++        settings.setPassword(password);
+         settings.setReadOnly(true);
+         settings.setAutoCommit(false);
+         settings.setMinimumIdle(0);
+diff --git a/backend/src/main/resources/application.yml b/backend/src/main/resources/application.yml
+index 091a314..da31e35 100644
+--- a/backend/src/main/resources/application.yml
++++ b/backend/src/main/resources/application.yml
+@@ -93,3 +93,7 @@ datatrust:
+     max-rows: ${DATATRUST_EXECUTOR_MAX_ROWS:10000}
+   packs:
+     root: ${DATATRUST_PACKS_ROOT:../packs}
++  # 目标库 PostgreSQL 密码：优先取同名环境变量 POSTGRES_PASSWORD，
++  # 未设置时回退到这里的本地默认值（与 docker/docker-compose.yml 一致）。
++  target:
++    postgres-password: ${POSTGRES_PASSWORD:datatrust}
+diff --git a/docker/README.md b/docker/README.md
+index 07dd4b8..e4e2077 100644
+--- a/docker/README.md
++++ b/docker/README.md
+@@ -1,16 +1,40 @@
+-# docker — 本地基础设施
++# docker · 本地基础设施
+ 
+-> Owner：**M3**
++> Owner：**M3**（Compose 骨架与 `--profile hive` Spark 最初由 M1 搭建；抽样数据装载脚本见 `hive/` 与 `neo4j/`）
+ 
+ ## 服务
+ 
+-| 服务 | 镜像 | 端口 | 用途 |
+-|---|---|---|---|
+-| `postgres` | `postgres:16-alpine` | 5432 | 元数据库 `datatrust` + 目标库 `movie_dw` |
+-| `neo4j` | `neo4j:5.26-community` | 7474 / 7687 | 图目标库 |
+-| `activemq` | `apache/activemq-classic:6.1.4` | 61616 / 8161 | JMS |
+-| `spark` | `apache/spark:3.5.1` | 10000 / 4040 | 目标数仓（Hive 方言），`--profile hive`，默认不启动 |
+-| `backend` | 本地构建 | 8080 | 可选，`--profile full` |
++| 服务 | 镜像 | 容器名 | 端口 | 数据卷 | 用途 |
++|---|---|---|---|---|---|
++| `postgres` | `postgres:16-alpine` | `datatrust-postgres` | 5432 | `datatrust_pgdata` | 元数据库 `datatrust` + 目标库 `movie_dw_sample` |
++| `neo4j` | `neo4j:5.26-community` | `datatrust-neo4j` | 7474 / 7687 | `datatrust_neo4jdata` | 图目标库（验收用抽样图，由 `neo4j/load_sample.ps1` 装载） |
++| `activemq` | `apache/activemq-classic:6.1.4` | `datatrust-activemq` | 61616 / 8161 | `datatrust_activemqdata` | JMS（可选；本地默认内嵌 broker） |
++| `spark` | `apache/spark:3.5.1` | `datatrust-spark` | 10000 / 4040 | `datatrust_sparkdata` | 目标数仓（Hive 方言 + HiveServer2），`--profile hive` |
++| `backend` | 本地构建 | `datatrust-backend` | 8080 | — | 可选，`--profile full` |
++
++> 验收运行必须连**抽样数据**（`20261202-sample`）：PostgreSQL 用 `movie_dw_sample`，Neo4j 用抽样图，Spark/Hive 用 sample Parquet。
++> 全量 `movie_dw` 只用于展示，不能跑验收（计数类 golden 会全部误报不一致）。
++
++## 一键装载抽样数据（推荐）
++
++前提：本机有 Docker Desktop、Python 3，以及 ETL 仓库检出（至少包含 `data/sample.sqlite` 与 `warehouse/graph/output/sample/` 的 CSV；若需要从 `sample.sqlite` 重新生成 sample Parquet，还需要 ETL 的 `.venv` 里有 `pyarrow`，或 PATH 上的 Python 有 `pyarrow`）。
++
++在 DataTrust 仓库根目录执行：
++
++```powershell
++powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 `
++  -EtlRepo 'D:\path\to\amazon-movie-warehouse'
++```
++
++脚本会依次：
++
++1. `docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq` 并等健康检查通过；
++2. 用 `scripts/load_sample_pg.py --sqlite <sample.sqlite>` 重建 `movie_dw_sample`；
++3. 用 `docker/neo4j/load_sample.ps1` 把抽样图 CSV 导入 compose 管理的 `datatrust-neo4j`（卷 `datatrust_neo4jdata`）；
++4. 起 `spark`（`--profile hive`），必要时从 `sample.sqlite` 导出 sample Parquet，再用 `docker/hive/load_sample.ps1` 注册 10 张表与 178 个分区。
++
++也可以分步执行，见 `docker/hive/README.md` 与 `docker/neo4j/README.md`。
++**不要再手工 `docker run` 一个独立容器来提供 Neo4j 或 Hive**：所有服务都由 compose 管理，数据在命名卷里。
+ 
+ ## 常用命令
+ 
+@@ -18,37 +42,30 @@
+ # 只起基础设施（开发默认）
+ docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq
+ 
+-# 查看状态
+-docker compose -f docker/docker-compose.yml ps
++# 需要 Hive 时再起单机 Spark（HiveServer2 监听 10000）
++docker compose -f docker/docker-compose.yml --profile hive up -d spark
+ 
+-# 看日志
++# 查看状态 / 日志
++docker compose -f docker/docker-compose.yml ps
+ docker compose -f docker/docker-compose.yml logs -f postgres
+ 
+-# 连元数据库
++# 连元数据库 / 目标库
+ docker exec -it datatrust-postgres psql -U datatrust -d datatrust
+-
+-# 连 movie_dw
+-docker exec -it datatrust-postgres psql -U datatrust -d movie_dw
++docker exec -it datatrust-postgres psql -U datatrust -d movie_dw_sample
+ 
+ # 起全套（含 backend）
+ docker compose -f docker/docker-compose.yml --profile full up -d --build
+ 
+-# 起 Hive 目标数仓（单机 Spark，HiveServer2 监听 10000）
+-docker compose -f docker/docker-compose.yml --profile hive up -d spark
+-docker exec -it datatrust-spark /opt/spark/bin/beeline -u jdbc:hive2://localhost:10000 -e "SELECT 1"
+-
+-# 停止
++# 停止（保留卷）；清空数据需 down -v（之后要重新跑 bootstrap）
+ docker compose -f docker/docker-compose.yml down
+-
+-# 停止并清空数据（谨慎）
+-docker compose -f docker/docker-compose.yml down -v
+ ```
+ 
+-## 初始化
++## 初始化和数据卷
+ 
+-- `initdb/01-databases.sql` 只在 **首次创建卷** 时执行。
+-- 如果 `movie_dw` 不存在：`docker compose down -v` 后重来，或手动 `CREATE DATABASE movie_dw;`。
+-- 元数据表由 Flyway 在 backend 启动时创建。
++- `initdb/01-databases.sql` 只在 **首次创建卷** 时执行，只创建全量库 `movie_dw`。
++- 验收用的 `movie_dw_sample`、Neo4j 抽样图、Spark sample 表都不在镜像里，也不进 Git；由 `scripts/bootstrap_demo.ps1`（或分步脚本）装载。
++- `spark` 的 `/tmp/spark-warehouse` 挂在命名卷 `datatrust_sparkdata` 上：`docker compose down` 不会丢数据；`down -v` 会清空，需要重跑 `docker/hive/load_sample.ps1`。
++- 卷名：`datatrust_pgdata`、`datatrust_neo4jdata`、`datatrust_activemqdata`、`datatrust_sparkdata`。
+ 
+ ## 端口冲突
+ 
+@@ -72,7 +89,7 @@ mvn -f backend/pom.xml spring-boot:run
+ 
+ ## 说明
+ 
+-- 现场演示可承诺 PostgreSQL + Neo4j + 单机 Spark（`--profile hive`）；Hive 查询也可用 `fixtures/recorded/` 回放。
+-- Spark 只跑 `local[4]` + 2g driver，用于验证查询语义，不做集群/性能叙事；容器内 `warehouse` 是临时的，重启后由 M3 的装载脚本重建。
++- 现场演示可同时用 PostgreSQL + Neo4j 抽样图 + 单机 Spark（`--profile hive`）跑全 LIVE；Hive 查询也可把 `engines/hive.yaml` 的 `demoMode` 改为 `fixture` 回放 `fixtures/recorded/`。
++- Spark 只跑 `local[4]` + 2g driver，用于验证查询语义，不做集群/性能叙事。
+ - ActiveMQ 控制台：<http://localhost:8161>（`admin` / `admin`）。
+-- 数据卷命名：`datatrust_pgdata`、`datatrust_neo4jdata`、`datatrust_activemqdata`。
++- 本机 Docker Desktop 的 registry mirrors、ETL 的 `.venv` 属于机器本地环境，不进仓库；仓库只依赖标准镜像和上面这些脚本。
+diff --git a/docker/docker-compose.yml b/docker/docker-compose.yml
+index 5ec6a97..7d78751 100644
+--- a/docker/docker-compose.yml
++++ b/docker/docker-compose.yml
+@@ -72,6 +72,10 @@ services:
+     ports:
+       - "${SPARK_THRIFT_PORT:-10000}:10000"
+       - "${SPARK_UI_PORT:-4040}:4040"
++    volumes:
++      # /tmp/spark-warehouse 里是 Spark 内置 catalog 的 metastore_db 与外部表 Parquet，
++      # 挂到命名卷后 docker compose 重建容器不会把已装载的抽样库清空。
++      - sparkdata:/tmp/spark-warehouse
+     healthcheck:
+       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/10000'"]
+       interval: 10s
+@@ -110,3 +114,4 @@ volumes:
+   pgdata:
+   neo4jdata:
+   activemqdata:
++  sparkdata:
+diff --git a/docker/hive/README.md b/docker/hive/README.md
+index 7c01877..12e229b 100644
+--- a/docker/hive/README.md
++++ b/docker/hive/README.md
+@@ -1,36 +1,50 @@
+-# docker/hive — Hive/Spark 装载（M3）
++# docker/hive · Hive/Spark 抽样库装载
+ 
+-> Owner：M3 ｜ 状态：**脚本已交付；本机 Docker Desktop 已可用，但 `apache/spark:3.5.1` 镜像从当前镜像源拉取返回 403，`datatrust-spark` 容器与装载脚本尚未实测**。
+-> 现有 compose 的 `spark` 服务（`--profile hive`）由 M1 在本机验证过 HiveServer2 冒烟（见
+-> [docs/engine-hive.md](../../docs/engine-hive.md)）。本目录的脚本是在该服务之上补的**抽样库装载**。
+-> 2026-12-18 的 Hive live 验证走的是本机 PySpark HiveThriftServer2（B01 `LIVE`、120 行；SchemaIntrospector 10 表），不是 Docker `datatrust-spark`。
++> Owner：M3 · 2026-12-22 更新
++> 状态：**已在本机 Docker Desktop 实测通过**。`docker compose --profile hive up -d spark` 启动的 `datatrust-spark` 装载 sample 后，运行 #13 的 10 条 Hive 查询全部 `LIVE` / `PASS`。
+ 
+ ## 为什么需要它
+ 
+-DataTrust 验收的 golden 是 `20261202-sample`，对应 `movie_dw_sample` 数据；
++DataTrust 验收的 golden 来自 `20261202-sample`，对应 `movie_dw_sample` 抽样数据。
+ `packs/movie-dw/engines/hive.yaml` 指向 `jdbc:hive2://localhost:10000/movie_dw`。
+-`datatrust-spark` 容器刚启动时是空库，需要把 ETL R3 的 sample Parquet 放进去建表。
++`datatrust-spark` 容器刚启动时是空库，需要把 sample Parquet 放进去并注册 10 张外部表。
+ 
+-**不要拿全量 `movie_dw` 跑验收**（计数类 golden 会全部 mismatch）；只用
+-`warehouse/distributed/data/sample_dw/movie_dw.db`（10 张表，约 54 MB，未入本仓库）。
++**不要拿全量 `movie_dw` 跑验收**（计数类 golden 会全部 mismatch）；只用 sample 数据（10 张表，约 48 MB，未入本仓库）。
+ 
+ ## 文件
+ 
+ | 文件 | 内容 |
+ |---|---|
+ | `01_create_tables.sql` | Hive/Spark 兼容外部表 DDL，来自 ETL R3 `warehouse/distributed/ddl/01_create_tables.sql`；`__DATA_ROOT__` 为数据根占位 |
+-| `load_sample.ps1` | 把本地 sample Parquet 复制进 `datatrust-spark`，替换 DDL 路径、生成显式 `ADD PARTITION`、`beeline` 执行并打印行数冒烟 |
++| `load_sample.ps1` | 把 sample Parquet 复制到 `datatrust-spark`，替换 DDL 路径、生成显式 `ADD PARTITION`，用容器内 `beeline` 执行并打印行数冒烟 |
+ 
+-## 用法（Windows PowerShell 7）
++## 数据从哪来
++
++sample Parquet 是生成物，不在任何仓库里。ETL 仓库的 `sample.sqlite` 可以重新导出它（只读 `sample.sqlite`，不改 ETL 仓库）：
++
++```powershell
++$env:ETL_REPO = 'D:\path\to\amazon-movie-warehouse'
++$etlPy = Join-Path $env:ETL_REPO '.venv\Scripts\python.exe'   # 或任意装了 pyarrow 的 python
++& $etlPy -X utf8 -B (Join-Path $env:ETL_REPO 'warehouse\distributed\load\export_parquet.py') `
++  --source (Join-Path $env:ETL_REPO 'data\sample.sqlite') `
++  --output (Join-Path $env:ETL_REPO 'warehouse\distributed\data\sample_dw\movie_dw.db')
++```
++
++输出 10 张表：`genre_dim`、`product`、`review`、`entity`、`entity_product`、`product_genre`、`entity_genre`、`person`、`person_alias`、`entity_person`。
++`review` 有 171 个月分区、`product` 有 7 个 `v8_class` 分区，共 178 个 `ADD PARTITION`。
++`scripts/bootstrap_demo.ps1` 会在需要时自动完成这一步。
++
++## 用法（Windows PowerShell）
+ 
+ ```powershell
+-# 1. 起 Spark Thrift Server（约 1 分钟，M1 已验证）
++# 1. 起 Spark Thrift Server（约 40–60 秒；--profile hive）
+ docker compose -f docker/docker-compose.yml --profile hive up -d spark
+-docker ps --filter name=datatrust-spark
++# 等健康检查通过
++docker inspect -f '{{.State.Health.Status}}' datatrust-spark
+ 
+-# 2. 装 sample（ParquetDir 指向 ETL 项目的 sample_dw，不要全量）
+-pwsh docker/hive/load_sample.ps1 `
+-  -ParquetDir 'C:\dev\amazon-movie-warehouse\warehouse\distributed\data\sample_dw\movie_dw.db'
++# 2. 装载 sample（ParquetDir 指向 sample_dw，不要用全量）
++powershell -ExecutionPolicy Bypass -File docker/hive/load_sample.ps1 `
++  -ParquetDir "$env:ETL_REPO\warehouse\distributed\data\sample_dw\movie_dw.db"
+ 
+ # 3. 冒烟（也可以直接 beeline）
+ docker exec datatrust-spark /opt/spark/bin/beeline `
+@@ -38,15 +52,11 @@ docker exec datatrust-spark /opt/spark/bin/beeline `
+   -e "SELECT COUNT(*) AS n FROM movie_dw.entity;"
+ ```
+ 
+-预期行数（sample）：`entity = 5,000`、`review = 63,740`（与 `scripts/load_sample_pg.py` 的
+-PG sample 口径一致；完整 10 表行数见 ETL `warehouse/distributed/quality/counts.json` 的 sample 版）。
++预期行数（sample）：`entity = 5,000`、`review = 63,740`（与 `scripts/load_sample_pg.py` 的 PG sample 口径一致；脚本第 4 步会打印）。
+ 
+ ## 说明与限制
+ 
+-- `datatrust-spark` 的 `/tmp/spark-warehouse` 目前**没有挂 volume**：`docker compose down`/重建
+-  容器后需要重跑本脚本；已写入的 DDL 是幂等的（先 `DROP TABLE IF EXISTS` 再建），可以重复执行。
+-- `load_sample.ps1` 假定容器内有 `/opt/spark/bin/beeline`（`apache/spark:3.5.1` 镜像自带）。
+-- 本机 Docker 已可用，但镜像拉取受限，**未实际运行过本脚本**；有意声明的未验证项，不冒充已测。
+-  在正常 Docker Desktop 机器上首次运行，若 `beeline` 的参数或 `docker cp .` 语义有差异，
+-  按报错微调脚本即可（DDL 本身来自 ETL 已验证版本）。
+-- 数据只导入 `movie_dw`（hive.yaml 的 database）；不修改 ETL 项目任何文件。
++- `/tmp/spark-warehouse` 挂在命名卷 `datatrust_sparkdata` 上：`docker compose down` 后重新 `up` 不用重装；`docker compose down -v` 会清空，需要重跑 `load_sample.ps1`。
++- `load_sample.ps1` 以默认库（不带 `/movie_dw`）连接 HiveServer2 执行 DDL（先建库再建表）；`docker cp` 后用 root `chown` 给 `spark(185)`，否则重跑时 `rm -rf` 会 Permission denied。
++- 数据只导入 `movie_dw`（`hive.yaml` 的 database）；不修改 ETL 项目任何文件。
++- 如果现场没有启动 Spark：把 `packs/movie-dw/engines/hive.yaml` 的 `demoMode` 改为 `fixture` 可回放 `fixtures/recorded/`（证据为 `RECORDED`，Gate 最多 `WARN`）。
+diff --git a/docker/hive/load_sample.ps1 b/docker/hive/load_sample.ps1
+index 426fd30..7c10b77 100644
+--- a/docker/hive/load_sample.ps1
++++ b/docker/hive/load_sample.ps1
+@@ -17,7 +17,7 @@
+ param(
+     [Parameter(Mandatory = $true)][string]$ParquetDir,
+     [string]$Container = 'datatrust-spark',
+-    [string]$JdbcUrl = 'jdbc:hive2://localhost:10000/movie_dw',
++    [string]$JdbcUrl = 'jdbc:hive2://localhost:10000',
+     [string]$ContainerRoot = '/tmp/spark-warehouse/movie_dw.db'
+ )
+ 
+@@ -32,10 +32,14 @@ $tables = @('genre_dim', 'product', 'review', 'entity', 'entity_product', 'produ
+ foreach ($t in $tables) { if (-not (Test-Path -LiteralPath (Join-Path $ParquetDir $t) -PathType Container)) { throw "ParquetDir 缺少表目录：$t" } }
+ 
+ Write-Host "[1/4] 复制 Parquet 到容器 $Container`:$ContainerRoot ..."
+-docker exec $Container sh -lc "rm -rf '$ContainerRoot' && mkdir -p /tmp/spark-warehouse"
++docker exec -u root $Container sh -lc "rm -rf '$ContainerRoot' && mkdir -p /tmp/spark-warehouse"
+ if ($LASTEXITCODE -ne 0) { throw '准备容器目录失败' }
+ docker cp (Join-Path $ParquetDir '.') "${Container}:$ContainerRoot"
+ if ($LASTEXITCODE -ne 0) { throw 'docker cp Parquet 失败' }
++# docker cp 落到容器里的文件属主是 root；Spark Thrift Server 以 spark(185) 运行，
++# 不 chown 的话下一次重跑 rm -rf 会 Permission denied。
++docker exec -u root $Container chown -R spark:spark /tmp/spark-warehouse
++if ($LASTEXITCODE -ne 0) { throw '修正容器目录属主失败' }
+ 
+ Write-Host '[2/4] 生成 Hive DDL（替换 __DATA_ROOT__，附带显式 ADD PARTITION）...'
+ $ddlPath = Join-Path $PSScriptRoot '01_create_tables.sql'
+diff --git a/docker/neo4j/README.md b/docker/neo4j/README.md
+new file mode 100644
+index 0000000..35336d5
+--- /dev/null
++++ b/docker/neo4j/README.md
+@@ -0,0 +1,35 @@
++# docker/neo4j · Neo4j 抽样图装载
++
++> 2026-12-22 新增。把 ETL 的 sample 图 CSV 导入 **compose 管理的** `datatrust-neo4j` 数据卷 `datatrust_neo4jdata`。
++
++## 数据源
++
++ETL 仓库 `warehouse/graph/output/sample/`（由 `sample.sqlite` 导出，非本仓库文件）。脚本只读取其中 9 个 CSV，与 `Neo4jSampleIT` 验证过的集合一致：
++
++- 节点：`Entity`、`Product`、`Genre`、`Person`、`Reviewer`
++- 关系：`BELONGS_TO`、`HAS_GENRE`、`REVIEWED`、`credits.csv`（`:TYPE` 列区分 `DIRECTED` / `ACTED_IN`）
++
++导入规模：94,790 节点 / 141,163 关系（Product 10,228、Entity 5,000、Genre 27、Person 34,817、Reviewer 44,718），与 `20261202-sample` golden 同源。
++
++## 用法
++
++```powershell
++# 在 DataTrust 仓库根目录；先让 compose 创建好容器与卷
++docker compose -f docker/docker-compose.yml up -d neo4j
++
++powershell -ExecutionPolicy Bypass -File docker/neo4j/load_sample.ps1 `
++  -CsvDir 'D:\path\to\amazon-movie-warehouse\warehouse\graph\output\sample'
++```
++
++脚本步骤：
++
++1. 若 `datatrust-neo4j` 在运行则先停止；
++2. 用一次性 `neo4j:5.26-community` 容器挂载 `datatrust_neo4jdata:/data` 与 CSV 只读目录，执行 `neo4j-admin database import full neo4j --overwrite-destination=true ...`；
++3. 启动 `datatrust-neo4j`，等待 `cypher-shell` 可用并打印各标签节点数。
++
++## 注意
++
++- `--overwrite-destination=true` 会**覆盖**卷里已有的 `neo4j` 数据库（例如之前手工导入的全量图）；验收只需要抽样图。全量图如需展示，可用同一脚本改指向 `output/full` 重新导入。
++- 默认认证仍是 compose 的 `NEO4J_AUTH=neo4j/datatrust123`，与应用 `spring.neo4j.*` 默认值一致；`packs/movie-dw/engines/neo4j.yaml` 的 URI/用户名也保持一致。
++- 重启 Docker Desktop 后，用 `docker compose -f docker/docker-compose.yml up -d` 拉起即可，不需要再手工 `docker run`。
++- `scripts/bootstrap_demo.ps1` 已包含本步骤。
+diff --git a/docker/neo4j/load_sample.ps1 b/docker/neo4j/load_sample.ps1
+new file mode 100644
+index 0000000..7be5db6
+--- /dev/null
++++ b/docker/neo4j/load_sample.ps1
+@@ -0,0 +1,89 @@
++#
++# Load the ETL sample graph CSV export into the compose-managed Neo4j volume.
++#
++# Data source: ETL project warehouse/graph/output/sample (CSV export of sample.sqlite).
++# The 9 files below are the exact set verified by Neo4jSampleIT (94,790 nodes / 141,163 rels).
++# Existing data in the target volume is overwritten; the full graph can be re-imported later.
++#
++# Usage (from the DataTrust repository root):
++#   docker compose -f docker/docker-compose.yml up -d neo4j
++#   powershell -ExecutionPolicy Bypass -File docker/neo4j/load_sample.ps1 `
++#       -CsvDir 'D:\path\to\amazon-movie-warehouse\warehouse\graph\output\sample'
++#
++param(
++    [Parameter(Mandatory = $true)][string]$CsvDir,
++    [string]$Container = 'datatrust-neo4j',
++    [string]$Volume = 'datatrust_neo4jdata',
++    [string]$Image = 'neo4j:5.26-community',
++    [string]$Password = 'datatrust123'
++)
++
++$ErrorActionPreference = 'Stop'
++if (-not (Test-Path -LiteralPath $CsvDir -PathType Container)) { throw "CSV directory not found: $CsvDir" }
++$csvRoot = (Resolve-Path -LiteralPath $CsvDir).Path
++
++$nodes = @('Entity', 'Product', 'Genre', 'Person', 'Reviewer')
++$rels = @('BELONGS_TO', 'HAS_GENRE', 'REVIEWED')
++foreach ($name in ($nodes + $rels + @('credits'))) {
++    $file = Join-Path $csvRoot ($name + '.csv')
++    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing CSV file: $file" }
++}
++
++# Prefer the volume actually mounted by the compose container (project prefix datatrust_).
++$info = docker inspect $Container 2>$null | ConvertFrom-Json
++if ($info) {
++    $mount = $info[0].Mounts | Where-Object { $_.Destination -eq '/data' } | Select-Object -First 1
++    if ($mount -and $mount.Name) { $Volume = $mount.Name }
++}
++
++$running = docker inspect -f '{{.State.Running}}' $Container 2>$null
++if ($LASTEXITCODE -eq 0 -and $running -eq 'true') {
++    Write-Host "[1/3] Stopping $Container ..."
++    docker stop $Container | Out-Null
++    if ($LASTEXITCODE -ne 0) { throw "Failed to stop $Container" }
++} else {
++    Write-Host "[1/3] $Container is not running."
++}
++
++$argsList = @(
++    'database', 'import', 'full', 'neo4j',
++    '--id-type=string',
++    '--multiline-fields=true',
++    '--legacy-style-quoting=false',
++    '--bad-tolerance=0',
++    '--threads=4',
++    '--max-off-heap-memory=512m',
++    '--overwrite-destination=true',
++    '--report-file=/tmp/import.report'
++)
++foreach ($label in $nodes) { $argsList += "--nodes=$label=/sample/$label.csv" }
++foreach ($rel in $rels) { $argsList += "--relationships=$rel=/sample/$rel.csv" }
++$argsList += '--relationships=/sample/credits.csv'
++
++Write-Host "[2/3] Importing sample graph into volume $Volume ..."
++& docker run --rm --entrypoint neo4j-admin `
++    -v "${Volume}:/data" `
++    -v "${csvRoot}:/sample:ro" `
++    $Image @argsList
++if ($LASTEXITCODE -ne 0) { throw 'neo4j-admin import failed' }
++
++Write-Host "[3/3] Starting $Container ..."
++docker start $Container | Out-Null
++if ($LASTEXITCODE -ne 0) { throw "Failed to start $Container" }
++
++$deadline = (Get-Date).AddSeconds(120)
++$ready = $false
++$previous = $ErrorActionPreference
++$ErrorActionPreference = 'Continue'
++while ((Get-Date) -lt $deadline) {
++    docker exec $Container cypher-shell -u neo4j -p $Password --format plain 'RETURN 1 AS ok' *> $null
++    if ($LASTEXITCODE -eq 0) { $ready = $true; break }
++    Start-Sleep -Seconds 3
++}
++$ErrorActionPreference = $previous
++if (-not $ready) { throw "Neo4j did not become ready in time. Check: docker logs $Container --tail 50" }
++
++docker exec $Container cypher-shell -u neo4j -p $Password --format plain `
++    'MATCH (n) RETURN labels(n)[0] AS label, count(*) AS c ORDER BY label'
++if ($LASTEXITCODE -ne 0) { throw 'Neo4j smoke query failed' }
++Write-Host 'Done. Sample graph is ready (Product=10228, Entity=5000, ...).'
+diff --git a/docs/engine-hive.md b/docs/engine-hive.md
+index 3edebfc..4553955 100644
+--- a/docs/engine-hive.md
++++ b/docs/engine-hive.md
+@@ -1,8 +1,8 @@
+ # Hive / Spark 引擎说明
+ 
+-> Owner：M3 ｜ 更新：2026-12-18 ｜ 状态：**执行器 / 10 条 SQL / recorded fixtures 已交付**；
+-> fixture 回放证据来自真实 Spark 3.5.10 执行（见 §5）；HiveServer2 live 路径已用本机 PySpark
+-> `HiveThriftServer2` 对 **B01** 实测通过（`LIVE`, 120 行），Docker compose 的 `datatrust-spark` 未跑。
++> Owner：M3 ｜ 更新：2026-12-22 ｜ 状态：**执行器 / 10 条 SQL / recorded fixtures 已交付；Docker `datatrust-spark` + sample 装载已实测**
++> fixture 回放证据来自真实 Spark 3.5.10 执行（见 §5）；HiveServer2 live 路径已用本机 PySpark 验证 B01，
++> 2026-12-22 起 Docker compose 的 `datatrust-spark` 装载 sample 后，真实运行 #13 的 10 条 Hive 查询全部 `LIVE` / `PASS`。
+ > 关联：[tasks/m3.md](tasks/m3.md)、[orchestration.md](orchestration.md)、[ADR-0004](decisions/ADR-0004-hive-fixture.md)
+ 
+ ## 1. 连接与配置
+@@ -84,12 +84,10 @@ Hive SQL 使用 `{name}` 占位符（与 ETL R3 Spark SQL 一致），由 `HiveQ
+ | recorded fixtures 落盘（带 recordedAt/engineVersion/queryHash） | ✅ 10 个，`packs/movie-dw/fixtures/recorded/{B01..B11}-hive.json` |
+ | `FixtureQueryExecutor` 回放 → `RECORDED`，hash/元数据校验 | ✅ 单测 + fixture 资产测试 |
+ | Java `HiveQueryExecutor` 的 SQL 渲染/截断/只读/超时/fixture 分派 | ✅ 单测（JDBC 用 Mockito 替身） |
+-| **`jdbc:hive2://localhost:10000` live 端到端**（Java → HiveServer2 → movie_dw） | ✅ 本机 PySpark 3.5.10 `HiveThriftServer2` 实测：B01 `evidence=LIVE`、120 行；`HiveSchemaIntrospector` 列出 10 表。**Docker `datatrust-spark` 未跑** |
+-| `docker/hive/load_sample.ps1` + DDL 装 sample 到 `datatrust-spark` | ❌ 未实测（脚本已交付，见该目录 README） |
++| **`jdbc:hive2://localhost:10000` live 端到端**（Java → HiveServer2 → movie_dw） | ✅ 本机 PySpark 3.5.10 `HiveThriftServer2` 验证 B01；2026-12-22 Docker `datatrust-spark`（Spark 3.5.1）+ sample 装载后，真实运行 #13 的 10 条 Hive 查询全部 `LIVE` / `PASS` |
++| `docker/hive/load_sample.ps1` + DDL 装 sample 到 `datatrust-spark` | ✅ 2026-12-22 实测通过（10 张表 / 178 分区；`entity=5000`、`review=63740`） |
+ 
+-> 结论口径：**「10 条 SQL 在真实 Spark 上 golden match、录制了真实 fixture」已验证；
+-> 「Java HiveQueryExecutor → HiveServer2 live」已对 B01 验证；「Docker compose datatrust-spark +
+-> load_sample.ps1」未验证。** 其余 9 条 SQL 的 live 未逐条跑（RECORDED 已逐条验证）。
++> 结论口径：**10 条 SQL 在真实 Spark 上 golden match、录制了真实 fixture、Docker `datatrust-spark` 上 10 条 live 全部通过**均已验证。
+ 
+ ## 5. 真实录制过程（可复核）
+ 
+@@ -132,7 +130,7 @@ DDL + 本地 Hive catalog 完成上述 10 条录制。
+ ## 7. 演示策略与证据来源
+ 
+ 1. **默认 live**：`--profile hive` 起单机 Spark，后端连 `jdbc:hive2://localhost:10000/movie_dw`；
+-   需要先按 `docker/hive/README.md` 装载 sample（已验证过的脚本是 `load_sample.ps1` 的 DDL/分区口径）。
++   用 `powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>` 一键起容器并装载 sample（或按 `docker/hive/README.md` 分步执行）。
+ 2. **离线回放**：把 `packs/movie-dw/engines/hive.yaml` 的 `demoMode` 改为 `fixture`
+    （或运行时覆盖配置），`HiveQueryExecutor` 委托 `FixtureQueryExecutor` 回放 10 个 recorded JSON。
+ 3. 不承诺现场性能对比；`elapsedMs` 在 fixture 中只是录制时耗时。
+@@ -162,12 +160,13 @@ recorded fixture 回放（RECORDED / 缺失 → FixtureMissingException / dev 
+ 
+ - [x] `HiveQueryExecutor` live 连本机 PySpark `HiveThriftServer2`（localhost:10000），B01 返回 `LIVE`/120 行；
+   `HiveSchemaIntrospector` 通过真实 JDBC metadata 列出 10 张表（2026-12-18）。
+-- [ ] 起 Docker `datatrust-spark` 容器，跑 `docker/hive/load_sample.ps1`（当前网络镜像源拉 `apache/spark:3.5.1` 返回 403，
+-  未在真实 Docker 上执行；DDL 本身沿用 ETL 已验证版本）。
++- [x] 起 Docker `datatrust-spark` 容器，跑 `docker/hive/load_sample.ps1`（2026-12-22 本机镜像已有
++  `apache/spark:3.5.1`；compose 的 `spark` 服务挂命名卷 `datatrust_sparkdata:/tmp/spark-warehouse`）。
+ - [x] ~~Hive JDBC standalone 4.0.1~~：4.0.1 的 StAX service 条目指向不存在的 provider，已换
+   **3.1.3 standalone**（service 条目与类名一致）；切换后 Spring 上下文正常、全量测试通过（合并 `main` 后为 207 tests）。
+-  **3.1.3 与 Spark 3.5.1 Thrift Server 的 live 兼容性仍未实测**。
+-- [ ] `docker/hive/load_sample.ps1` 的 `docker cp .` 与 beeline 参数在真 Docker 上复核（同因未跑）。
++  2026-12-22 已与 Docker `datatrust-spark`（Spark 3.5.1 Thrift Server）实测 10 条 live 通过。
++- [x] `docker/hive/load_sample.ps1` 的 `docker cp .` 与 beeline 参数在真 Docker 上复核（2026-12-22）：
++  已修两处问题——beeline 连接不带 `/movie_dw`（先建库再建表）、`docker cp` 后 root `chown spark:spark`（否则重跑时 `rm -rf` Permission denied）。
+ 
+ ## 相关
+ 
+diff --git a/docs/engine-neo4j.md b/docs/engine-neo4j.md
+index d0e4784..0ab3aab 100644
+--- a/docs/engine-neo4j.md
++++ b/docs/engine-neo4j.md
+@@ -6,6 +6,8 @@ M4 · 2026-12-17 · [查询目录](../packs/movie-dw/queries/neo4j/README.md) ·
+ 
+ 应用使用 Spring Boot 的 Neo4j Driver。默认 URI 为 `bolt://localhost:7687`，通过 `DATATRUST_NEO4J_URI`、`DATATRUST_NEO4J_USER`、`DATATRUST_NEO4J_PASSWORD` 覆盖。容器 Compose 的密码变量另为 `NEO4J_PASSWORD`，两端应保持一致。空容器不含电影数据。
+ 
++> 2026-12-22 更新：现场不再手工 `docker run` 独立 Neo4j。`docker compose -f docker/docker-compose.yml up -d neo4j` 启动的 `datatrust-neo4j`（卷 `datatrust_neo4jdata`）由 `docker/neo4j/load_sample.ps1` 导入抽样图 CSV（与 `Neo4jSampleIT` 同一组 9 个文件；94,790 节点 / 141,163 关系），`scripts/bootstrap_demo.ps1` 已包含该步骤。真实运行 #13 的 12 条 Neo4j 查询全部 `LIVE` / `PASS`。
++
+ `Neo4jQueryExecutor` 由 CaseRunner 自动发现。参数直接沿用套件中的 snake_case，按用例为省略的可选条件补 null。Driver 使用 READ 会话和显式事务，先 EXPLAIN 检查 READ_ONLY，再执行并回滚。只使用项目受信任的契约查询，连接线上库时应配置只读账号。超时使用事务级 timeoutMs，行数使用 maxRows，超出时返回前 N 行并设置 truncated。请求值为零时使用平台默认值。连接和认证错误分别标记 NEO4J_CONNECTION、NEO4J_AUTH。
+ 
+ `GraphNormalizer` 保留标量、空值和列表顺序。映射按键排序。节点记录标签和属性，关系记录类型和属性，路径按顺序记录节点、关系和遍历方向。内部 ID 不写入输出。S01 由 Cypher 排序后序列化为紧凑 JSON。结构自省读取节点标签、关系类型、属性类型与可空性，未推断主键。
+diff --git a/docs/engine-postgres.md b/docs/engine-postgres.md
+index 5c75ffb..9ad7842 100644
+--- a/docs/engine-postgres.md
++++ b/docs/engine-postgres.md
+@@ -8,7 +8,7 @@
+ - 元数据库：`datatrust`（可写，Flyway 管理）
+ - 驱动：`org.postgresql:postgresql`
+ - 连接串示例：`jdbc:postgresql://localhost:5432/movie_dw_sample`
+-- 数据库密码由后端进程环境变量 `POSTGRES_PASSWORD` 提供。引擎连接池首次执行时创建，修改配置后重启后端。
++- 数据库密码优先取后端进程环境变量 `POSTGRES_PASSWORD`；未设置时回退到 `application.yml` 的 `datatrust.target.postgres-password`（默认 `datatrust`，与 compose 一致）。引擎连接池首次执行时创建，修改配置后重启后端。
+ - 团队独立建库见 `runbook.md` §2.1。装载脚本会重建目标库，请勿对已有 Amazon Movies 库执行。
+ 
+ ### 只读验收默认抽样库
+diff --git a/docs/runbook.md b/docs/runbook.md
+index cdb73f3..969873b 100644
+--- a/docs/runbook.md
++++ b/docs/runbook.md
+@@ -1,6 +1,6 @@
+ # 运行手册
+ 
+-> Owner：M3 ｜ 更新：2026-12-11
++> Owner：M3 ｜ 更新：2026-12-22
+ 
+ ## 1. 前置条件
+ 
+@@ -10,19 +10,22 @@
+ | Maven | 3.9+ | `mvn -v` |
+ | Node | 20+ | `node -v` |
+ | Docker | 24+ | `docker --version` |
++| Python | 3.x | `python --version`（`load_sample_pg.py` 只用标准库） |
+ 
+ ## 2. 首次启动
+ 
+-```bash
+-# 1) 基础设施
+-docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq
++```powershell
++# 1) 一条命令起 compose 基础设施并装载三套同源抽样数据
++#    （需要 ETL 仓库检出：data/sample.sqlite 与 warehouse/graph/output/sample/）
++powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 `
++  -EtlRepo 'D:\path\to\amazon-movie-warehouse'
+ 
+ # 2) 等待健康
+ docker compose -f docker/docker-compose.yml ps
+ 
+-# 3) 后端（连容器 ActiveMQ；默认内嵌 broker 可省略这两行）
+-export DATATRUST_BROKER_URL=tcp://localhost:61616
+-export DATATRUST_BROKER_IN_MEMORY=false
++# 3) 后端（默认值已与 compose 对齐；需要容器 ActiveMQ 时再设下面两行）
++# export DATATRUST_BROKER_URL=tcp://localhost:61616
++# export DATATRUST_BROKER_IN_MEMORY=false
+ mvn -f backend/pom.xml spring-boot:run
+ 
+ # 4) 前端（另开终端）
+@@ -31,25 +34,38 @@ npm install
+ npm run dev
+ ```
+ 
++`bootstrap_demo.ps1` 依次完成：起 `postgres`/`neo4j`/`activemq` → 用 `scripts/load_sample_pg.py` 建
++`movie_dw_sample` → 用 `docker/neo4j/load_sample.ps1` 把抽样图导入 compose 管理的 `datatrust-neo4j`
++→ `--profile hive` 起 `datatrust-spark`、按需从 `sample.sqlite` 导出 sample Parquet（放在本仓库
++`tmp/sample_dw/`，已 gitignore）→ 用 `docker/hive/load_sample.ps1` 注册 10 张表与 178 个分区。
++所有容器与数据卷（含 `datatrust_sparkdata`）都由 compose 管理，**不要再手工 `docker run` 独立容器**。
++
+ 首次启动时 Flyway 会自动执行 `V1`–`V5` 五个迁移（基线 / 验收模型 / 4 态问题 / 证据来源 / 结果实际行）。
+ 
+ ### 2.1 目标库数据
+ 
+-`movie_dw` 的数据**不在本仓库**。仓库只保留契约、golden 与回放数据。
+-
+-#### 两个库，别搞混
++`movie_dw` 的数据**不在本仓库**。仓库只保留契约、golden 与回放数据。验收要求三套引擎数据**同源**（`20261202-sample`）：
+ 
+-| 库 | 内容 | 用途 | 怎么来 |
++| 引擎 | 验收数据 | 容器 / 卷 | 装载脚本 |
+ |---|---|---|---|
+-| `movie_dw` | 全量（product 253,059 / review 1,916,021） | **只能展示** | 从交付包装载，手工 |
+-| `movie_dw_sample` | 抽样（product 10,228 / review 63,740） | **验收运行必须连它** | `scripts/load_sample_pg.py` |
++| PostgreSQL | `movie_dw_sample`（product 10,228 / review 63,740） | `datatrust-postgres` | `scripts/load_sample_pg.py` |
++| Neo4j | 抽样图（94,790 节点 / 141,163 关系） | `datatrust-neo4j` / `datatrust_neo4jdata` | `docker/neo4j/load_sample.ps1` |
++| Spark / Hive | `movie_dw`（10 张表 / 178 分区；entity 5,000 / review 63,740） | `datatrust-spark` / `datatrust_sparkdata` | `docker/hive/load_sample.ps1` |
+ 
+-19 份 golden 全部是 `20261202-sample`，从 `sample.sqlite` 生成。**golden 和被测数据必须同源**，
+-否则 B01 这类计数查询会全部误报不一致。
++> 全量 `movie_dw`（product 253,059 / review 1,916,021）只用于展示，不能跑验收（计数类 golden 会全部误报）。
++> 19 份 golden 全部是 `20261202-sample`，从 `sample.sqlite` 生成；**golden 和被测数据必须同源**。
++
++#### 一键装载（推荐）
++
++```powershell
++powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo 'D:\path\to\amazon-movie-warehouse'
++```
+ 
+-`packs/movie-dw/engines/postgres.yaml` 指向的是 `movie_dw_sample`，不是全量库。
++也可以分步执行，或加 `-SkipPostgres` / `-SkipNeo4j` / `-SkipSpark` 只装某一个引擎；细节见
++[`docker/README.md`](../docker/README.md)、[`docker/hive/README.md`](../docker/hive/README.md)、
++[`docker/neo4j/README.md`](../docker/neo4j/README.md)。
+ 
+-#### 建 `movie_dw_sample`（一条命令）
++#### 单独建 PostgreSQL `movie_dw_sample`
+ 
+ ```bash
+ python scripts/load_sample_pg.py --sqlite "../数据存储与管理/final/data/sample.sqlite"
+@@ -62,8 +78,8 @@ python scripts/load_sample_pg.py --sqlite "../数据存储与管理/final/data/s
+ - 重复执行会重建整库，不会产生重复数据。
+ - 已用 golden 反验：B01（基础表）、B02/B08/B11（三张派生表）逐行一致。
+ 
+-> `docker/initdb/01-databases.sql` 只建 `movie_dw`。`movie_dw_sample` 由上面的脚本创建，
+-> 所以新环境第一次跑之前必须先执行它。
++> `docker/initdb/01-databases.sql` 只建全量 `movie_dw`。`movie_dw_sample`、Neo4j 抽样图、Spark sample 表
++> 都不在镜像里，也不进 Git；由上面的脚本装载。
+ 
+ #### 数据源
+ 
+@@ -71,6 +87,8 @@ python scripts/load_sample_pg.py --sqlite "../数据存储与管理/final/data/s
+ |---|---|---|---|
+ | 交付包 `电影数据集.sqlite` | 2.29 GiB | 组员云盘（见 ETL 项目 `data/DOWNLOAD.md`） | 全量基线 |
+ | 抽样库 `sample.sqlite` | 104 MiB | 不在任何仓库里（`*.sqlite` 被忽略）；在 ETL 项目本地 `data/sample.sqlite`，或向 R1 要 | golden 与验收 |
++| 抽样图 CSV | — | ETL `warehouse/graph/output/sample/`（不入库） | Neo4j 装载 |
++| 抽样 Parquet | — | 由 ETL `export_parquet.py` 从 `sample.sqlite` 导出到本仓库 `tmp/sample_dw/`（不入库） | Spark/Hive 装载 |
+ 
+ > **注意**：交付包是**全量**，不是抽样。用交付包建出来的库是 `movie_dw`（253,059 商品），
+ > 不能拿去跑验收。验收只需要上面那份 104 MiB 的 `sample.sqlite`，不需要下载 2.29 GiB。
+@@ -134,14 +152,14 @@ curl -s -X POST "http://localhost:8080/api/suites/import" | jq .
+ # 2) 套件列表：期望 1 条
+ curl -s "http://localhost:8080/api/suites" | jq .
+ 
+-# 3) 触发运行：期望 202，返回体里 status=FAILED
++# 3) 触发运行：返回 202 + Location: /api/runs/{id}，由 JMS 编排器异步执行
+ curl -s -i -X POST "http://localhost:8080/api/runs" \
+   -H "Content-Type: application/json" -d '{}'
+ 
+-# 4) 查运行：期望 progress.state=FAILED，counts 全 0
++# 4) 查运行：轮询直到 progress.state 变为 SUCCESS（或 FAILED/CANCELLED）
+ curl -s "http://localhost:8080/api/runs/1" | jq .
+ 
+-# 5) Gate 评估：期望 decision=BLOCK，reasons 含 CASE_NOT_EXECUTED
++# 5) Gate 评估：按真实结果与问题台账判定 PASS / WARN / BLOCK
+ curl -s -X POST "http://localhost:8080/api/gates/evaluate" \
+   -H "Content-Type: application/json" -d '{"runId":1}' | jq .
+ 
+@@ -149,7 +167,9 @@ curl -s -X POST "http://localhost:8080/api/gates/evaluate" \
+ curl -s "http://localhost:8080/api/runs/999999" | jq .
+ ```
+ 
+-> **`status=FAILED` 与 `decision=BLOCK` 都是预期行为**，不是 bug：M3 的 `RunOrchestrator` 还没交付，兜底编排器不会执行任何查询，并把原因写进 `test_run.summary`。没有结果就没有证据，Gate 必须阻断。M3 一接入真实实现，这个兜底会自动失效（`OrchestratorAutoConfiguration`）。
++> 三套引擎与抽样数据都就绪时，运行完成后 `GET /api/runs/{id}/results` 应为 33 条全部 `PASS`、证据 `LIVE`，
++> `GET /api/runs/{id}/assertions` 为 24 条全部 `PASS`，Gate 为 `PASS`（2026-12-22 运行 #13 实测）。
++> 若某个引擎未启动或数据未装载，对应实现会记为 `ERROR`/`FAIL`，Gate 阻断；不会伪造通过。
+ >
+ > Gate 评估会顺带同步问题台账：失败结果自动建单，通过后自动关闭，回归后自动重开。想验证这条链路，可以按 `docs/contracts.md` §9.5 的规则手工插入一条 `test_result` 再评估。
+ >
+@@ -189,6 +209,8 @@ npm run dev
+ | `DATATRUST_EXECUTOR_TIMEOUT_MS` | `60000` | 查询超时 |
+ | `DATATRUST_EXECUTOR_MAX_ROWS` | `10000` | 行数上限 |
+ | `DATATRUST_PACKS_ROOT` | `../packs` | pack 根目录 |
++| `POSTGRES_PASSWORD` | `datatrust`（回退到 `datatrust.target.postgres-password`） | 目标库 PostgreSQL 密码；未设置时用 `application.yml` 的本地默认值，与 compose 一致 |
++| `NEO4J_PASSWORD` | `datatrust123` | 仅 compose 的 `NEO4J_AUTH` 使用；后端连 Neo4j 用上面的 `DATATRUST_NEO4J_*`，两端应保持一致 |
+ | `SERVER_PORT` | `8080` | 后端端口 |
+ 
+ ## 5. 常用命令
+@@ -222,12 +244,14 @@ cd frontend && npm run build
+ |---|---|---|
+ | `Connection refused: 5432` | PG 未启动/端口冲突 | `docker compose ps`；改 `.env` 端口 |
+ | Flyway 校验失败 | 改了已执行迁移 | 本地 `down -v` 重建；不要改历史迁移 |
+-| `movie_dw` 不存在 | initdb 只在首次执行 | 手动 `CREATE DATABASE movie_dw;` |
++| `movie_dw` / `movie_dw_sample` 不存在 | initdb 只在首次执行，抽样库需脚本装载 | `powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>` |
++| 运行结果里某引擎 `ERROR`/`FAIL` | 对应容器未起或数据未装载 | `docker compose ps`；按 `docker/README.md` 重跑对应装载步骤 |
+ | ActiveMQ 连不上 | broker-url 错/容器未起 | 检查 `DATATRUST_BROKER_URL` |
+-| Neo4j 认证失败 | 密码不一致 | 看 `NEO4J_AUTH` 与 `NEO4J_PASSWORD` |
++| Neo4j 认证失败 | 密码不一致 | 看 `NEO4J_AUTH` / `NEO4J_PASSWORD` 与 `DATATRUST_NEO4J_PASSWORD` |
+ | Swagger 404 | 路径大小写 | 用 `/swagger-ui.html` |
+ | 测试卡住 | Testcontainers 拉镜像慢 | 先 `docker pull`；或跳过集成测试 |
+ | 端口 8080 占用 | 其他进程 | `SERVER_PORT=8081` |
++| Hive 重跑 `load_sample.ps1` 报 `Permission denied` | 容器内 Parquet 属主是 root | 脚本已修复：`docker cp` 后 `chown spark:spark`；确保使用最新脚本 |
+ 
+ ## 7. 演示前清单
+ 
+diff --git a/docs/share.md b/docs/share.md
+index d78c7dd..b874e30 100644
+--- a/docs/share.md
++++ b/docs/share.md
+@@ -1,6 +1,6 @@
+ # 共享说明 · 仓库现状与接入点
+ 
+-> Owner：M1 ｜ 最后更新：2026-12-21 ｜ 对应 `main` @ `7555bd3`（A1 断言执行器 + A3 覆盖页接入之后）
++> Owner：M1 ｜ 最后更新：2026-12-22 ｜ 对应 `main` @ 环境可复现性修复之后（三引擎全 LIVE 运行 #13 已通过）
+ > 这篇只回答一件事：**现在仓库里什么已经能用、怎么接、什么还是空的**。
+ > 任务分配看 [tasks/](tasks/)，接口定义看 [contracts.md](contracts.md)，跑起来看 [runbook.md](runbook.md)。
+ 
+@@ -10,6 +10,7 @@
+ 契约包（`packs/<id>/`）有就绪检查接口和界面：左侧数据集按钮会告诉你文件该放哪、现在差什么。
+ M2（比较引擎 + PostgreSQL + 24 条规则）、M3（JMS 编排 + Hive 执行器 + fixture 回放 + observation）、M4（Neo4j + 血缘）均已合入 `main`（PR #2 / PR #3 / `bb83af6`）。
+ 24 条断言的通用执行器已接入运行收尾（A1，`f50a708`：`scope: sample`，`movie_dw_sample` 上 24 条全部 PASS）；覆盖页已接真实 `/api/lineage/*`（A3，`7555bd3`）。
++**2026-12-22 环境修复**：所有容器（`postgres` / `neo4j` / `activemq` / `spark`）统一由 compose 管理，抽样数据用 `scripts/bootstrap_demo.ps1` 一键装载；本机真实运行 #13 首次三引擎全 `LIVE` 全绿：33/33 实现 `PASS`（PG 11 / Neo4j 12 / Hive 10）、24/24 断言 `PASS`、Gate `PASS`（score 100）。
+ 仍为空的是：报告渲染（`report/` 只有实体与 README）；`GateService` 仍用默认策略、未读 `gate.yaml`（均已拍板延后）。
+ Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `fixture` 可离线回放 recorded fixture，但按 Gate 策略 RECORDED 证据最多 `WARN`。
+ 
+@@ -140,10 +141,16 @@ M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据
+ - Flyway V1–V5 已应用，14 张表（V5 只给 `test_result` 加了 `actual` 列）。
+ - `engine_profile` 在启动时从 `packs/*/engines/*.yaml` 幂等 upsert（`postgres` / `hive` / `neo4j`），
+   不需要再手工插行；密码只存 `${ENV}` 占位符，明文不入库。`GET /api/engines` 可核对。
+-- 目标库：验收运行必须连**抽样库** `movie_dw_sample`（与 golden 的 `20261202-sample` 对齐）。
+-  本机 `movie_dw` 是全量数据，只能用于展示，不能用来跑验收，否则 33 个实现会因数据范围不同全部误报。
+-  `movie_dw_sample` 用 `python scripts/load_sample_pg.py --sqlite <sample.sqlite>` 一条命令建好；
+-  `packs/movie-dw/engines/postgres.yaml` 已指向它。
++- 目标库：验收运行必须连**抽样数据**（与 golden 的 `20261202-sample` 对齐）。
++  - PostgreSQL：`movie_dw_sample`（product 10,228 / review 63,740），`packs/movie-dw/engines/postgres.yaml` 已指向它；
++    目标库密码优先取环境变量 `POSTGRES_PASSWORD`，未设置时回退到 `application.yml` 的默认值 `datatrust`。
++  - Neo4j：compose 管理的 `datatrust-neo4j`（卷 `datatrust_neo4jdata`）内是抽样图（94,790 节点 / 141,163 关系），
++    由 `docker/neo4j/load_sample.ps1` 导入；后端连接用 `DATATRUST_NEO4J_*`（默认与 compose 一致）。
++  - Spark/Hive：compose 的 `datatrust-spark`（卷 `datatrust_sparkdata`）内是 sample 表（10 张表 / 178 分区），
++    由 `docker/hive/load_sample.ps1` 装载。
++  - 一条命令重建三套数据：`powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>`；
++    细节见 [`docker/README.md`](../docker/README.md) 与 [`runbook.md`](runbook.md) §2。
++  - 本机 `movie_dw` 是全量数据，只能用于展示，不能用来跑验收，否则 33 个实现会因数据范围不同全部误报。
+ - `test_suite=1`、`query_case=17`、`engine_profile=3` 是导入后的正常基线。
+   运行 / 结果 / 问题 / Gate 表在空库上应为空；本地若跑过演示种子，按下面的顺序清理。
+ - 表之间没有级联删除。手工清理顺序：
+@@ -153,21 +160,15 @@ M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据
+ 
+ | 命令 | 结果 |
+ |---|---|
+-| `mvn -B -f backend/pom.xml test` | 220 tests, 0 failures, 0 errors, 0 skipped（`main@7555bd3`，Docker + Testcontainers + 内嵌 ActiveMQ，2026-12-21；不设 `POSTGRES_PASSWORD`/`DATATRUST_DB_PASSWORD`，避免 `SuiteAndRunApiTest` 真实运行拖慢） |
++| `mvn -B -f backend/pom.xml test` | 220 tests, 0 failures, 0 errors, 0 skipped（2026-12-22 环境修复后回归；不设 `POSTGRES_PASSWORD`/`DATATRUST_DB_PASSWORD`，避免 `SuiteAndRunApiTest` 真实运行拖慢） |
+ | `cd frontend && npm run build` | 44 modules，built |
+ | `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12）/ 19 golden / 10 recorded fixtures / 0 dev |
++| `powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>` | exit 0；PG `movie_dw_sample`、Neo4j 抽样图、Spark sample 表全部装载成功；ETL 仓库工作区保持 clean |
++| 真实运行 #13（三引擎全 `LIVE`） | `RUN SUCCESS 17/17`；33/33 `PASS`（PG 11 / Neo4j 12 / Hive 10）；24/24 断言 `PASS`；Gate `PASS`，BLOCKER 0 / WARNING 0，score 100 |
+ 
+-浏览器冒烟（临时种子数据，验证后已从库里删除）：运行列表与抽屉、差异页、证据页、
+-发现页、覆盖页都能渲染真实数据；`PATCH /api/issues/{id}` 把 `OPEN` 推到 `FIXING`
+-并写 `issue_event`；`POST /api/gates/evaluate` 返回 `BLOCK`，自动建单，理由包含
+-「B02 on postgres 结果与 golden 不一致」「还有 30 项实现没有执行结果」。
+-
+-**未验证**：真实三引擎端到端全绿运行（PG 抽样库已反验 golden；Neo4j 现场容器仍是全量图、与抽样 golden 不匹配；
+-Hive live 仅用本机 PySpark HiveServer2 验了 B01 + 元数据，Docker `datatrust-spark` + `load_sample.ps1` 未实测）、
+-报告 / 证据包导出（未实现）。
+-已用真实运行验证：本机元数据库跑了一次运行（17 用例 / 33 实现），收尾写入 24 条断言全部 PASS（`movie_dw_sample`），
+-PG 11 条查询 11 PASS，Neo4j 全量图对抽样 golden 记 FAIL，Hive 未启动记 ERROR，Gate 为 `BLOCK`；
+-`AssertionSampleIT` 单独跑通 24 条规则；覆盖页的矩阵、节点详情、表影响链与 Mermaid 导出在浏览器中实测通过。
++**已验证**：真实三引擎端到端全绿运行（上述运行 #13）；`AssertionSampleIT` 单独跑通 24 条规则；
++覆盖页的矩阵、节点详情、表影响链与 Mermaid 导出在浏览器中实测通过。
++**未验证 / 未实现**：报告导出（A2 未实现）；`GateService` 读取 `gate.yaml`（A5 未实现）；其他环境（非本机）按 `runbook.md` 从零复现由用户全流程测试确认。
+ 比较层、JMS 编排、fixture 回放、血缘分析已有测试覆盖（见 `docs/testing.md` 与 `docs/ai4se/`）。
+ 
+ `GET /api/runs/{id}/diff` 的组装有端到端测试（`SuiteAndRunApiTest.diffViewPutsGoldenAndEngineRowsSideBySide`）：
+diff --git a/scripts/bootstrap_demo.ps1 b/scripts/bootstrap_demo.ps1
+new file mode 100644
+index 0000000..1e3d15e
+--- /dev/null
++++ b/scripts/bootstrap_demo.ps1
+@@ -0,0 +1,144 @@
++#
++# One-command local demo bootstrap for DataTrust.
++#
++# Starts the compose-managed infrastructure and loads the SAME sample data
++# (20261202-sample) into all three target engines:
++#   - PostgreSQL : movie_dw_sample  (from ETL data/sample.sqlite)
++#   - Neo4j      : compose volume   (from ETL warehouse/graph/output/sample CSV)
++#   - Spark/Hive : datatrust-spark  (from ETL sample parquet, exported on demand)
++#
++# Requirements:
++#   - Docker Desktop running, `docker compose` available
++#   - Python 3 on PATH (stdlib only for scripts/load_sample_pg.py)
++#   - ETL repository checkout with data/sample.sqlite and graph sample CSV
++#     (pyarrow is only needed when the sample parquet has to be exported;
++#      the ETL .venv is used automatically when present)
++#
++# Usage (from the DataTrust repository root):
++#   powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 `
++#       -EtlRepo 'D:\path\to\amazon-movie-warehouse'
++#
++# Options:
++#   -SkipPostgres / -SkipNeo4j / -SkipSpark   skip one target
++#   -ForceExportParquet                       re-export sample parquet even if present
++#
++param(
++    [Parameter(Mandatory = $true)][string]$EtlRepo,
++    [string]$SampleSqlite = '',
++    [string]$Python = 'python',
++    [switch]$SkipPostgres,
++    [switch]$SkipNeo4j,
++    [switch]$SkipSpark,
++    [switch]$ForceExportParquet
++)
++
++$ErrorActionPreference = 'Stop'
++$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
++$composeFile = Join-Path $repoRoot 'docker\docker-compose.yml'
++if (-not (Test-Path -LiteralPath $composeFile)) { throw "compose file not found: $composeFile" }
++if (-not (Test-Path -LiteralPath $EtlRepo -PathType Container)) { throw "ETL repo not found: $EtlRepo" }
++$EtlRepo = (Resolve-Path -LiteralPath $EtlRepo).Path
++if (-not $SampleSqlite) { $SampleSqlite = Join-Path $EtlRepo 'data\sample.sqlite' }
++if (-not (Test-Path -LiteralPath $SampleSqlite -PathType Leaf)) { throw "sample.sqlite not found: $SampleSqlite" }
++
++# Native commands (docker, python, powershell) write progress/errors to stderr; with
++# Windows PowerShell 5.1 + ErrorActionPreference=Stop that can become a false failure.
++# Use Continue and check $LASTEXITCODE explicitly after every native call.
++$ErrorActionPreference = 'Continue'
++
++function Invoke-Checked {
++    param([string]$Label, [scriptblock]$Command)
++    Write-Host "==> $Label"
++    & $Command
++    if ($LASTEXITCODE -ne 0) { throw "$Label failed (exit $LASTEXITCODE)" }
++}
++
++function Wait-Healthy {
++    param([string]$Name, [int]$TimeoutSeconds = 180)
++    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
++    while ((Get-Date) -lt $deadline) {
++        $status = docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' $Name 2>$null
++        if ($status -eq 'healthy') { return $true }
++        Start-Sleep -Seconds 3
++    }
++    return $false
++}
++
++Write-Host "DataTrust repo : $repoRoot"
++Write-Host "ETL repo       : $EtlRepo"
++Write-Host "sample.sqlite  : $SampleSqlite"
++
++Write-Host ''
++Write-Host '==> Starting compose infrastructure (postgres, neo4j, activemq)'
++docker compose -f $composeFile up -d postgres neo4j activemq
++if ($LASTEXITCODE -ne 0) { throw 'docker compose up failed' }
++if (-not (Wait-Healthy -Name 'datatrust-postgres' -TimeoutSeconds 120)) { throw 'datatrust-postgres is not healthy' }
++if (-not (Wait-Healthy -Name 'datatrust-neo4j' -TimeoutSeconds 120)) { throw 'datatrust-neo4j is not healthy' }
++
++if (-not $SkipPostgres) {
++    Push-Location $repoRoot
++    try {
++        Invoke-Checked -Label 'Loading PostgreSQL movie_dw_sample from sample.sqlite' -Command {
++            & $Python -X utf8 -B 'scripts/load_sample_pg.py' --sqlite $SampleSqlite
++        }
++    } finally {
++        Pop-Location
++    }
++}
++
++if (-not $SkipNeo4j) {
++    $graphCsv = Join-Path $EtlRepo 'warehouse\graph\output\sample'
++    Invoke-Checked -Label 'Loading Neo4j sample graph from ETL CSV export' -Command {
++        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'docker\neo4j\load_sample.ps1') -CsvDir $graphCsv
++    }
++}
++
++if (-not $SkipSpark) {
++    Write-Host ''
++    Write-Host '==> Starting Spark Thrift Server (profile hive)'
++    docker compose -f $composeFile --profile hive up -d spark
++    if ($LASTEXITCODE -ne 0) { throw 'docker compose --profile hive up spark failed' }
++    if (-not (Wait-Healthy -Name 'datatrust-spark' -TimeoutSeconds 240)) { throw 'datatrust-spark is not healthy' }
++
++    # Export into DataTrust's own gitignored tmp/ so the ETL checkout stays untouched.
++    $parquetDir = Join-Path $repoRoot 'tmp\sample_dw\movie_dw.db'
++    $needExport = $ForceExportParquet -or -not (Test-Path -LiteralPath (Join-Path $parquetDir 'review'))
++    if ($needExport) {
++        $etlExport = Join-Path $EtlRepo 'warehouse\distributed\load\export_parquet.py'
++        if (-not (Test-Path -LiteralPath $etlExport -PathType Leaf)) { throw "ETL export script not found: $etlExport" }
++        $etlPython = Join-Path $EtlRepo '.venv\Scripts\python.exe'
++        if (-not (Test-Path -LiteralPath $etlPython -PathType Leaf)) { $etlPython = $Python }
++        Write-Host "==> Exporting sample parquet from sample.sqlite (pyarrow, $etlPython)"
++        # export_parquet.py prints paths relative to the ETL repo root, so it must
++        # write under the ETL checkout; export to a temp dir there and move the
++        # result into DataTrust's tmp/ immediately (ETL repo is left as found).
++        $etlTempRoot = Join-Path $EtlRepo 'warehouse\distributed\data\_datatrust_export_tmp'
++        $etlTempOut = Join-Path $etlTempRoot 'movie_dw.db'
++        if (Test-Path -LiteralPath $etlTempRoot) { Remove-Item -LiteralPath $etlTempRoot -Recurse -Force }
++        Push-Location $EtlRepo
++        try {
++            & $etlPython -X utf8 -B $etlExport --source $SampleSqlite --output $etlTempOut
++            if ($LASTEXITCODE -ne 0) { throw 'sample parquet export failed' }
++        } finally {
++            Pop-Location
++        }
++        if (-not (Test-Path -LiteralPath (Join-Path $etlTempOut 'review'))) { throw 'sample parquet export produced no review/ data' }
++        $parquetParent = Split-Path -Parent $parquetDir
++        New-Item -ItemType Directory -Force -Path $parquetParent | Out-Null
++        if (Test-Path -LiteralPath $parquetDir) { Remove-Item -LiteralPath $parquetDir -Recurse -Force }
++        Move-Item -LiteralPath $etlTempOut -Destination $parquetDir
++        Remove-Item -LiteralPath $etlTempRoot -Recurse -Force
++        Write-Host "==> Sample parquet ready at $parquetDir"
++    } else {
++        Write-Host "==> Reusing existing sample parquet: $parquetDir"
++    }
++
++    Invoke-Checked -Label 'Loading Spark/Hive movie_dw tables from sample parquet' -Command {
++        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'docker\hive\load_sample.ps1') -ParquetDir $parquetDir
++    }
++}
++
++Write-Host ''
++Write-Host 'Bootstrap finished. Start the app with:'
++Write-Host '  mvn -f backend/pom.xml spring-boot:run'
++Write-Host '  cd frontend; npm run dev'

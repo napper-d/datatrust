@@ -1,7 +1,7 @@
 # 被引用 commit 的 `git show` 存档
 
 > 由 `scripts/export_ai4se_commits.py` 生成，请勿手改；交付前重新运行即可刷新。
-> 覆盖范围：`HEAD` 可达的全部 54 个 commit（截至生成时）。
+> 覆盖范围：`HEAD` 可达的全部 61 个 commit（截至生成时）。
 > 每个文件是对应 commit 的完整 `git show --format=fuller --stat --patch` 输出；
 > 合并提交使用 `-m --first-parent`，展示相对第一父提交带进来的改动。
 
@@ -61,3 +61,10 @@
 | [`f50a708`](f50a708.txt) | 2026-12-21 | feat(assertion): 实现 24 条可靠性断言的通用执行器并接入运行收尾 | stages.md |
 | [`7555bd3`](7555bd3.txt) | 2026-12-21 | feat(lineage): 覆盖与影响页接入真实 /api/lineage 接口 | stages.md |
 | [`b450f42`](b450f42.txt) | 2026-12-21 | docs: 同步 A1 断言执行器与 A3 覆盖页接入后的仓库状态 | — |
+| [`bd36671`](bd36671.txt) | 2026-12-21 | docs(ai4se): 重跑 commit 存档（补入 A1/A3/文档同步等新提交） | — |
+| [`a24f34b`](a24f34b.txt) | 2026-12-22 | fix(demo): 统一 compose 管理三引擎抽样环境并补齐一键 bootstrap | stages.md |
+| [`dc840f2`](dc840f2.txt) | 2026-12-22 | feat(p0): 引擎配置化与通用 JDBC 执行器 | m1.md、stages.md |
+| [`ac05d89`](ac05d89.txt) | 2026-12-22 | feat(p0): tables 进入 suite.yaml，新增通用 pack 校验与模板 | m1.md、stages.md |
+| [`1efad3c`](1efad3c.txt) | 2026-12-22 | feat(p0): 通用数据 loader、bootstrap.yaml 与统一装载入口 | m1.md、stages.md |
+| [`bb75b15`](bb75b15.txt) | 2026-12-22 | feat(p0): 页面一键装载（bootstrap 接口、原生目录选择与前端装载区） | m1.md、stages.md |
+| [`fc60b28`](fc60b28.txt) | 2026-12-22 | docs(p0): 扩展指南、文档同步与 P0 收尾验证 | — |
