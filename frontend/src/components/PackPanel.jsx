@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import * as api from '../api/client.js';
 import Icon from './Icon.jsx';
 import PackBootstrap from './PackBootstrap.jsx';
 import { Badge, Drawer } from './ui.jsx';
@@ -56,14 +55,6 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
       notify(err.message ?? String(err), 'error');
     } finally {
       setBusy(null);
-    }
-  };
-
-  const openPackDir = async (pack) => {
-    try {
-      await api.openDirectory(pack.path);
-    } catch (err) {
-      notify(err.message ?? String(err), 'error');
     }
   };
 
@@ -150,10 +141,6 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
                 )}
 
                 <div className="pack-actions">
-                  <button type="button" className="btn" onClick={() => openPackDir(pack)}>
-                    <Icon name="external" size={15} />
-                    打开目录
-                  </button>
                   <button
                     type="button"
                     className="btn"

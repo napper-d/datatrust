@@ -33,12 +33,11 @@ export default function PackBootstrap({ pack, onDone, notify }) {
   const [planError, setPlanError] = useState(null);
   const [loadingPlan, setLoadingPlan] = useState(true);
   const [dataDir, setDataDir] = useState('');
-  const [etlRepo, setEtlRepo] = useState('');
   const [selected, setSelected] = useState([]);
   const [force, setForce] = useState(false);
   const [job, setJob] = useState(null);
   const [starting, setStarting] = useState(false);
-  const [picking, setPicking] = useState(null);
+  const [picking, setPicking] = useState(false);
   const logRef = useRef(null);
   const notifyRef = useRef(notify);
   const doneRef = useRef(onDone);
@@ -52,8 +51,7 @@ export default function PackBootstrap({ pack, onDone, notify }) {
       const result = await api.getPackBootstrap(pack.id);
       setPlan(result);
       setSelected(result.steps.map((step) => step.id));
-      setDataDir((current) => current || result.defaultDataDir || '');
-      setEtlRepo((current) => current || result.defaultEtlRepo || '');
+      setDataDir((current) => current || result.defaultDataDir || result.defaultEtlRepo || '');
       if (result.latestJob) setJob(result.latestJob);
     } catch (err) {
       setPlanError(err.message ?? String(err));
@@ -104,36 +102,18 @@ export default function PackBootstrap({ pack, onDone, notify }) {
     if (el) el.scrollTop = el.scrollHeight;
   }, [job?.log]);
 
-  const pick = async (field) => {
-    setPicking(field);
+  const pick = async () => {
+    setPicking(true);
     try {
       const result = await api.chooseDirectory({
-        title:
-          field === 'dataDir'
-            ? '选择数据目录（含 data/sample.sqlite 或 ETL 仓库）'
-            : '选择 ETL 仓库目录',
-        initialDir: field === 'dataDir' ? dataDir : etlRepo
+        title: '选择数据目录（ETL 仓库根目录，含 data/sample.sqlite）',
+        initialDir: dataDir
       });
-      if (result?.selected && result.path) {
-        if (field === 'dataDir') setDataDir(result.path);
-        else setEtlRepo(result.path);
-      }
+      if (result?.selected && result.path) setDataDir(result.path);
     } catch (err) {
       notify(err.message ?? String(err), 'error');
     } finally {
-      setPicking(null);
-    }
-  };
-
-  const openDir = async (path, label) => {
-    if (!path) {
-      notify(`还没有填写${label}`, 'info');
-      return;
-    }
-    try {
-      await api.openDirectory(path);
-    } catch (err) {
-      notify(err.message ?? String(err), 'error');
+      setPicking(false);
     }
   };
 
@@ -151,7 +131,7 @@ export default function PackBootstrap({ pack, onDone, notify }) {
         .filter((id) => selected.includes(id));
       const created = await api.startPackBootstrap(pack.id, {
         dataDir: dataDir.trim(),
-        etlRepo: etlRepo.trim(),
+        etlRepo: dataDir.trim(),
         steps: ordered,
         force
       });
@@ -207,7 +187,7 @@ export default function PackBootstrap({ pack, onDone, notify }) {
       </p>
 
       <div className="pack-field">
-        <label htmlFor={`boot-data-${pack.id}`}>数据目录</label>
+        <label htmlFor={`boot-data-${pack.id}`}>数据目录（ETL 仓库根目录）</label>
         <div className="pack-field-row">
           <input
             id={`boot-data-${pack.id}`}
@@ -222,56 +202,16 @@ export default function PackBootstrap({ pack, onDone, notify }) {
           <button
             type="button"
             className="btn"
-            onClick={() => pick('dataDir')}
-            disabled={picking != null || running}
+            onClick={pick}
+            disabled={picking || running}
           >
             <Icon name="file" size={15} />
-            {picking === 'dataDir' ? '选择中…' : '选择目录…'}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => openDir(dataDir, '数据目录')}
-            disabled={running}
-          >
-            <Icon name="external" size={15} />
-            打开目录
+            {picking ? '选择中…' : '选择目录'}
           </button>
         </div>
-      </div>
-
-      <div className="pack-field">
-        <label htmlFor={`boot-etl-${pack.id}`}>ETL 仓库目录（可选，留空 = 同数据目录）</label>
-        <div className="pack-field-row">
-          <input
-            id={`boot-etl-${pack.id}`}
-            type="text"
-            className="mono"
-            value={etlRepo}
-            onChange={(event) => setEtlRepo(event.target.value)}
-            placeholder="例如 D:\path\to\amazon-movie-warehouse"
-            disabled={running}
-            spellCheck={false}
-          />
-          <button
-            type="button"
-            className="btn"
-            onClick={() => pick('etlRepo')}
-            disabled={picking != null || running}
-          >
-            <Icon name="file" size={15} />
-            {picking === 'etlRepo' ? '选择中…' : '选择目录…'}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => openDir(etlRepo, 'ETL 仓库目录')}
-            disabled={running}
-          >
-            <Icon name="external" size={15} />
-            打开目录
-          </button>
-        </div>
+        <p className="pack-hint">
+          需包含 <code>data/sample.sqlite</code>（以及 Neo4j 图 CSV）；Hive 步骤重导 parquet 时也从这里取 ETL 脚本与虚拟环境。
+        </p>
       </div>
 
       <div className="pack-steps">
@@ -309,10 +249,6 @@ export default function PackBootstrap({ pack, onDone, notify }) {
         >
           <Icon name="play" size={15} />
           {running ? '装载中…' : starting ? '启动中…' : '一键装载数据'}
-        </button>
-        <button type="button" className="btn" onClick={loadPlan} disabled={loadingPlan || running}>
-          <Icon name="refresh" size={16} />
-          刷新计划
         </button>
         {selectedCount === 0 && <span className="pack-hint">至少勾选一个步骤</span>}
       </div>
