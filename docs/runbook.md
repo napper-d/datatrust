@@ -183,6 +183,14 @@ curl -s -X POST "http://localhost:8080/api/gates/evaluate" \
 
 # 6) 错误模型：期望 404 + {code, message, details, traceId}
 curl -s "http://localhost:8080/api/runs/999999" | jq .
+
+# 7) 报告导出（A2）：默认 JSON；format=md 返回 Markdown；响应带 Content-Disposition 文件名
+curl -s "http://localhost:8080/api/reports/1?format=json" | jq '.schemaVersion, .run.id, .gate.decision'
+curl -s "http://localhost:8080/api/reports/1?format=md"
+
+# 8) 报告负向：未知运行 404 NOT_FOUND；非法格式 400 INVALID_REQUEST
+curl -s -o NUL -w "%{http_code}\n" "http://localhost:8080/api/reports/999999"
+curl -s -o NUL -w "%{http_code}\n" "http://localhost:8080/api/reports/1?format=pdf"
 ```
 
 > 三套引擎与抽样数据都就绪时，运行完成后 `GET /api/runs/{id}/results` 应为 33 条全部 `PASS`、证据 `LIVE`，
@@ -208,6 +216,7 @@ npm run dev
 - 新建运行后跳到运行页；M3 编排器未接入时状态为 `FAIL`，Gate 为 `PENDING`。
 - 证据页点“重新评估”后 Gate 变为 `BLOCK`，发现页出现自动建单的问题。
 - 差异页在没有比较结果时显示空态，不伪造差异行。
+- 运行抽屉底部与证据页右上角的「导出 JSON」/「导出 Markdown」导出当前选中运行的报告，浏览器下载 `datatrust-run-<id>.json/.md` 并提示「报告已导出：…」。
 - 覆盖页按契约 → 实现 → 运行 → 发现 → Gate 展示证据链；没有运行时显示空态。
 
 前端只读真实 API，映射集中在 `frontend/src/data/adapters.js`，数据加载在 `frontend/src/data/usePlatform.js`；页面不再引用 `mock.js`（该文件已删除）。

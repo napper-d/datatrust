@@ -239,7 +239,7 @@ gate:
 | GET | `/api/runs/{id}/diff` | 差异 |
 | GET | `/api/runs/{id}/assertions` | 数据可靠性断言结果 |
 | POST | `/api/runs/{id}/cancel` | 取消运行 |
-| GET | `/api/reports/{runId}` | 导出报告 |
+| GET | `/api/reports/{runId}` | 导出单次运行报告（`?format=json\|md`，默认 `json`；带 `Content-Disposition: attachment; filename="datatrust-run-<id>.<format>"`） |
 | GET | `/api/issues` | 问题列表 |
 | POST | `/api/issues` | 人工登记问题（201） |
 | GET | `/api/issues/{id}` | 问题详情 |
@@ -254,8 +254,9 @@ gate:
 | GET | `/api/compare` | 质量/性能对比 |
 
 > 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组，含前端读侧需要的 `cases`、`assertions`、`events` 三个子资源。其余端点等对应模块交付。
-> 2026-12-21 已实现：`/api/lineage/coverage/{suiteId}` 与 `/api/lineage/mermaid/{suiteId}`；`/api/runs/{id}/assertions` 在运行收尾（`AcceptanceService.onRunFinished`）时由 `AssertionService` 按 `rules.yaml` 写入 24 条结果。`/api/reports/{runId}` 尚未实现（报告渲染延后）。
+> 2026-12-21 已实现：`/api/lineage/coverage/{suiteId}` 与 `/api/lineage/mermaid/{suiteId}`；`/api/runs/{id}/assertions` 在运行收尾（`AcceptanceService.onRunFinished`）时由 `AssertionService` 按 `rules.yaml` 写入 24 条结果。
 > 2026-12-22 已实现（P0）：`/api/packs/{id}/bootstrap`、`/api/packs/{id}/bootstrap/jobs/{jobId}`、`/api/system/choose-directory`、`/api/system/choose-file`、`/api/system/open-directory`。原生对话框仅支持 Windows 本机桌面（其它系统返回 400），后端需从交互式终端启动；`POST /api/packs/{id}/bootstrap` 以仓库根为工作目录调用 `scripts/run_bootstrap.py`，不直接操作容器。
+> 2026-12-22 已实现（A2）：`/api/reports/{runId}?format=json|md`，见 §9.8。每次导出都按当前数据重新渲染并覆盖 `report` 表中同一 `(run_id, format)` 行；未知运行 → 404 `NOT_FOUND`，非法 `format` → 400 `INVALID_REQUEST`（`details.allowed = ["json", "md"]`）。
 
 ### 错误模型
 
@@ -565,4 +566,33 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
 `SKIPPED` / `ERROR` 的断言不参与判定（Gate 只看 `FAIL`），也不冒充通过——它们只出现在证据页。
 断言层暂不自动建单：`assertion_result` 没有 `engine`，硬映射到 `dedup_key` 会猜错归属，
 等这条线稳定后复用同一套 `IssueReconciler`。
+
+### 9.8 报告导出（A2，M1）
+
+`GET /api/reports/{runId}?format=json|md`：只导出**一次运行**（`runId`），不跨运行汇总；只支持 JSON 与 Markdown 两种格式。
+
+- `format` 缺省或为空 → `json`；大小写/首尾空白归一化；其它值 → 400 `INVALID_REQUEST`（`details.allowed = ["json","md"]`）。
+- 未知运行 → 404 `NOT_FOUND`；未评估 Gate 的运行仍可导出（`gate` 为 `null`，Markdown 写「尚未评估」）。
+- 响应头：JSON 为 `application/json;charset=UTF-8`，Markdown 为 `text/markdown;charset=UTF-8`；两者都带
+  `Content-Disposition: attachment; filename="datatrust-run-<runId>.<format>"`。
+- 每次导出都按当前数据重新渲染，并 upsert `report` 表；每个 `(run_id, format)` 只保留一行快照（`created_at` 更新为本次生成时间）。
+- 渲染 SPI：`ReportRenderer`（`format()` + `render(ReportModel)`），当前实现 `JsonReportRenderer` / `MarkdownReportRenderer`。
+
+**JSON 顶层字段**（`schemaVersion = "1.0"`）：
+
+| 字段 | 内容 |
+|---|---|
+| `schemaVersion` | 固定 `"1.0"` |
+| `generatedAt` | 本次导出时间（ISO-8601 字符串） |
+| `run` | `id / suiteId / suiteName / status / trigger / contractVersion / sutBuild / sutCommit / totalCases / completedCases / passedCases / failedCases / errorCases / passedImplementations / failedImplementations / errorImplementations / engines / createdAt / startedAt / finishedAt` |
+| `gate` | 最近一次 Gate 结论（`runId / decision / score / label / decidedAt / reasons / policy / counts / conformance / reliability`），未评估为 `null` |
+| `summary` | `conformancePassed/Total`（实现项级）、`reliabilityPassed/Total`、`evidenceSources {LIVE, RECORDED, SYNTHETIC}`、`issuesTotal`、`blockers`、`warnings` |
+| `conformance` | 每条 `test_result` 一行（按 `caseId`、`engine` 排序）：`resultId / caseId / title / engine / status / layer / evidenceSource / rowCount / elapsedMs / goldenVersion / truncated / errorMessage` |
+| `reliability` | 每条 `assertion_result` 一行：`id / ruleId / ruleType / target / severity / status / observed / threshold / sampleSize / scope / message / actualValue / evidence` |
+| `issues` | 本次运行关联的问题单（`firstSeenRun == runId` 或 `lastSeenRun == runId`）：`id / caseId / engine / severity / status / title / source(manual\|auto) / firstSeenRun / lastSeenRun / createdAt / updatedAt` |
+| `notes` | 范围说明：粒度一次运行、数据来源、抽样库 smoke 口径、证据来源如实记录、不含项 |
+
+**Markdown 结构**：标题 `DataTrust 验收报告 · 运行 #<id>`；元信息表；`## 1. 结论摘要`（一致性/可靠性通过数与说明、用例计数、证据来源计数、Gate 理由节选前 6 条，其余写「其余 N 条见 JSON 的 `gate.reasons`」）；`## 2. 一致性结果（N 个实现）`（表格 + 执行错误明细）；`## 3. 可靠性断言（N 条，scope = sample）`；`## 4. 本次运行关联的问题单`（最多 12 条，其余写「其余 N 条」）；`## 5. 报告范围说明`。
+
+**明确不导出**：证据包 ZIP、原始差异明细、性能观测（observation）。证据来源如实写 `LIVE / RECORDED / SYNTHETIC`，不把 `RECORDED` 写成 `LIVE`。
 

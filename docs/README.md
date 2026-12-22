@@ -34,6 +34,7 @@
 | [lineage.md](lineage.md) | 血缘与影响分析：节点/边、覆盖矩阵、证据关联 | M4 |
 | [orchestration.md](orchestration.md) | JMS 异步运行编排：时序图、状态机、幂等/重试/取消/进度 | M3 |
 | [runbook.md](runbook.md) | 环境、命令、端口、排错 | M3 |
+| [test-flow.md](test-flow.md) | 全流程手动验收测试清单（环境、导入、运行、报告导出、问题、API、重启、回归） | M1 |
 | [engine-postgres.md](engine-postgres.md) | PG 方言、坑、验证 | M2 |
 | [engine-hive.md](engine-hive.md) | Hive 限制、fixture、验证 | M3 |
 | [engine-neo4j.md](engine-neo4j.md) | Cypher、图归一化、验证 | M4 |

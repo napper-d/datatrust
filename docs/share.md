@@ -1,6 +1,6 @@
 # 共享说明 · 仓库现状与接入点
 
-> Owner：M1 ｜ 最后更新：2026-12-22 ｜ 对应分支 `feat/extensible-p0`（P0 可扩展性改造已完成，三引擎全 LIVE 运行 #13 已通过）
+> Owner：M1 ｜ 最后更新：2026-12-22 ｜ 对应分支 `feat/extensible-p0`（P0 可扩展性改造 + A2 报告导出已完成，三引擎全 LIVE 运行 #14 已通过）
 > 这篇只回答一件事：**现在仓库里什么已经能用、怎么接、什么还是空的**。
 > 任务分配看 [tasks/](tasks/)，接口定义看 [contracts.md](contracts.md)，跑起来看 [runbook.md](runbook.md)。
 
@@ -10,7 +10,9 @@
 契约包（`packs/<id>/`）有就绪检查接口和界面：左侧数据集按钮会告诉你文件该放哪、现在差什么。
 M2（比较引擎 + PostgreSQL + 24 条规则）、M3（JMS 编排 + Hive 执行器 + fixture 回放 + observation）、M4（Neo4j + 血缘）均已合入 `main`（PR #2 / PR #3 / `bb83af6`）。
 24 条断言的通用执行器已接入运行收尾（A1，`f50a708`：`scope: sample`，`movie_dw_sample` 上 24 条全部 PASS）；覆盖页已接真实 `/api/lineage/*`（A3，`7555bd3`）。
-**2026-12-22 环境修复**：所有容器（`postgres` / `neo4j` / `activemq` / `spark`）统一由 compose 管理，抽样数据用 `scripts/bootstrap_demo.ps1` 一键装载；本机真实运行 #13 首次三引擎全 `LIVE` 全绿：33/33 实现 `PASS`（PG 11 / Neo4j 12 / Hive 10）、24/24 断言 `PASS`、Gate `PASS`（score 100）。
+**2026-12-22 A2 报告导出**（`163bec8`）：`GET /api/reports/{runId}?format=json|md` + 运行抽屉 / 证据页「导出 JSON」「导出 Markdown」；粒度仅一次运行，每次重新渲染并覆盖 `report` 表同一 `(run_id, format)` 行；契约见 `docs/contracts.md` §9.8，手动验收清单见 `docs/test-flow.md`。
+
+**2026-12-22 环境修复**：所有容器（`postgres` / `neo4j` / `activemq` / `spark`）统一由 compose 管理，抽样数据用 `scripts/bootstrap_demo.ps1` 一键装载；本机真实运行 #13 首次三引擎全 `LIVE` 全绿：33/33 实现 `PASS`（PG 11 / Neo4j 12 / Hive 10）、24/24 断言 `PASS`、Gate `PASS`（score 100）；P0 后运行 #14 同样全绿。
 
 **2026-12-22 P0 可扩展性**（分支 `feat/extensible-p0`，4 个提交 `dc840f2` → `ac05d89` → `1efad3c` → `bb75b15`，文档收尾随后）：
 - 引擎类型/语言改为字符串，删除 `EngineType`/`QueryLanguage` 枚举与 `executor/postgres/*`；`type: JDBC` 走通用 `JdbcQueryExecutor` + `JdbcConnections`，新 JDBC 数据库零 Java 接入。
@@ -20,7 +22,7 @@ M2（比较引擎 + PostgreSQL + 24 条规则）、M3（JMS 编排 + Hive 执行
 - 页面一键装载：`BootstrapService` + `/api/packs/{id}/bootstrap*` + 原生目录对话框 `/api/system/*` + 前端 `PackBootstrap`。
 - 扩展步骤见 [`extending.md`](extending.md)。
 
-仍为空的是：报告渲染（`report/` 只有实体与 README）；`GateService` 仍用默认策略、未读 `gate.yaml`（均已拍板延后）。
+> 仍为空的是：`GateService` 仍用默认策略、未读 `gate.yaml`（已拍板延后）。
 Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `fixture` 可离线回放 recorded fixture，但按 Gate 策略 RECORDED 证据最多 `WARN`。
 
 ## 2. 已经能用的 API
@@ -44,6 +46,7 @@ Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `f
 | GET | `/api/runs/{id}/diff` | 按用例聚合的跨引擎差异视图（golden 与各引擎并排）；无差异时为空数组 |
 | GET | `/api/runs/{id}/assertions` | 可靠性断言结果（运行收尾按 `rules.yaml` 写入 24 条，`scope: sample`） |
 | POST | `/api/runs/{id}/cancel` | 取消运行 |
+| GET | `/api/reports/{runId}?format=json\|md` | 导出单次运行报告（默认 `json`；JSON `application/json;charset=UTF-8`，Markdown `text/markdown;charset=UTF-8`；每次重新渲染并覆盖 `report` 表同一 `(run_id, format)` 行；未知运行 404，非法格式 400） |
 | GET | `/api/issues` | 问题列表，可按 status / caseId / engine 过滤 |
 | POST | `/api/issues` | 人工登记问题（201）；不写 `dedup_key`，不会被自动关闭 |
 | GET | `/api/issues/{id}` | 问题详情 |
@@ -171,24 +174,27 @@ M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据�
   - 本机 `movie_dw` 是全量数据，只能用于展示，不能用来跑验收，否则 33 个实现会因数据范围不同全部误报。
 - `test_suite=1`、`query_case=17`、`engine_profile=3` 是导入后的正常基线。
   运行 / 结果 / 问题 / Gate 表在空库上应为空；本地若跑过演示种子，按下面的顺序清理。
-- 表之间没有级联删除。手工清理顺序：
-  `issue_event → issue → gate_result → assertion_result → test_result → test_run`。
+- 除 `report` 随 `test_run` 级联删除外，其余表之间没有级联删除。手工清理顺序：
+  `issue_event → issue → gate_result → assertion_result → test_result → test_run`（`report` 由外键级联清掉，也可在删 `test_run` 前手动 `DELETE FROM report`）。
 
 ## 5. 验证过什么（可复现）
 
 | 命令 | 结果 |
 |---|---|
-| `mvn -B -f backend/pom.xml test` | 221+ tests, 0 failures, 0 errors, 0 skipped（2026-12-22 P0 后全量回归；不设 `POSTGRES_PASSWORD`/`DATATRUST_DB_PASSWORD`，避免 `SuiteAndRunApiTest` 真实运行拖慢） |
+| `mvn -B -f backend/pom.xml test` | **239 tests**, 0 failures, 0 errors, 0 skipped（2026-12-22 A2 后全量回归，4:05；不设 `POSTGRES_PASSWORD`/`DATATRUST_DB_PASSWORD`，避免 `SuiteAndRunApiTest` 真实运行拖慢） |
 | `cd frontend && npm run build` | 45 modules，built |
 | `python -X utf8 -B scripts/check_pack.py` | `[movie-dw] OK: 17 cases, 33 implementations (hive 10 / neo4j 12 / postgres 11), 19 golden, 10 recorded fixtures, 0 dev fixtures, 24 rules, 3 bootstrap steps`；`check_pack.py packs/_template` 同样 OK |
 | `python -X utf8 -B scripts/run_bootstrap.py --pack movie-dw --data-dir <ETL> --etl-repo <ETL> --dry-run` | 解析出 3 条正确的 loader 命令 |
 | `powershell -ExecutionPolicy Bypass -File scripts/bootstrap_pack.ps1 -Pack movie-dw -DataDir <ETL> -EtlRepo <ETL>` | exit 0（约 9 分钟）；PG 重建 + 10 表行数一致 + 3 派生表；Neo4j 5 节点文件 + 4 关系文件；Hive 10 表 / 178 分区 |
 | `POST /api/packs/movie-dw/bootstrap`（`steps: ["postgres"]`） | 异步任务 `SUCCEEDED` exit 0，日志含 10 表行数核对与 3 派生表；未知 pack 404、未知 job 404、未知步骤/不存在目录 400 |
 | 真实运行 #13（三引擎全 `LIVE`） | `RUN SUCCESS 17/17`；33/33 `PASS`（PG 11 / Neo4j 12 / Hive 10）；24/24 断言 `PASS`；Gate `PASS`，BLOCKER 0 / WARNING 0，score 100 |
+| `GET /api/reports/14?format=json` / `?format=md` | 200；`Content-Type` 分别为 `application/json;charset=UTF-8` / `text/markdown;charset=UTF-8`，`Content-Disposition: attachment; filename="datatrust-run-14.json|md"`；JSON 顶层 9 字段、conformance 33 / reliability 24、summary 33/33 + 24/24、gate `PASS` score 100；Markdown 五节齐全；#12 / #9 如实写 `BLOCK` 与理由节选 |
+| 报告负向与重复导出 | 未知运行 404 `NOT_FOUND`；`format=pdf` 400 `INVALID_REQUEST`（`details.allowed=["json","md"]`）；重复导出后 `report` 表每个 `(run_id, format)` 仍只有 1 行 |
+| 浏览器实测报告导出（T3.1–T3.3） | 运行抽屉与证据页点「导出 JSON」/「导出 Markdown」均下载 `datatrust-run-14.json`（40298 B）/ `datatrust-run-14.md`（6942 B），toast「报告已导出：…」，无 console error |
 
-**已验证**：真实三引擎端到端全绿运行（上述运行 #13）；`AssertionSampleIT` 单独跑通 24 条规则；
-覆盖页的矩阵、节点详情、表影响链与 Mermaid 导出在浏览器中实测通过。
-**未验证 / 未实现**：报告导出（A2 未实现）；`GateService` 读取 `gate.yaml`（A5 未实现）；其他环境（非本机）按 `runbook.md` 从零复现由用户全流程测试确认。
+**已验证**：真实三引擎端到端全绿运行（上述运行 #13 / #14）；`AssertionSampleIT` 单独跑通 24 条规则；
+覆盖页的矩阵、节点详情、表影响链与 Mermaid 导出在浏览器中实测通过；报告导出（A2）的接口、浏览器下载与负向路径已实测。
+**未验证 / 未实现**：`GateService` 读取 `gate.yaml`（A5 未实现）；其他环境（非本机）按 `runbook.md` 从零复现由用户全流程测试确认。报告导出（A2）已实现并通过接口与浏览器实测（T3.1–T3.3、T3.7、T3.8），完整手动清单见 `docs/test-flow.md`。
 比较层、JMS 编排、fixture 回放、血缘分析已有测试覆盖（见 `docs/testing.md` 与 `docs/ai4se/`）。
 
 `GET /api/runs/{id}/diff` 的组装有端到端测试（`SuiteAndRunApiTest.diffViewPutsGoldenAndEngineRowsSideBySide`）：

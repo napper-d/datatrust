@@ -16,8 +16,8 @@
 |---|---|---|
 | 1. Requirements（需求与选题） | ✅ 已归档 | `inputs/`、`phase-1-scaffold.md`、`m1.md` |
 | 2. Design and planning（设计与规划） | ✅ 已归档 | `phase-1-scaffold.md`、`m1.md`、`m4.md` |
-| 3. Implementation（实现） | ⚠️ 部分完成（M2/M3/M4、A1/A3、P0 已合入/完成；M1 剩余 A2/A5 未交付） | `m1.md`、`m2.md`、`m3.md`、`m4.md` |
-| 4. Testing and review（测试与评审） | ⚠️ 已有三轮 PR 审阅 + P0 三引擎真实运行 #14，最终彩排待做 | `m2.md`、`m3.md`、`m4.md`、`docs/evidence/` |
+| 3. Implementation（实现） | ✅ 已完成（M2/M3/M4、A1/A3、P0、A2 已合入/完成；M1 仅 A5 已拍板延后） | `m1.md`、`m2.md`、`m3.md`、`m4.md` |
+| 4. Testing and review（测试与评审） | ✅ 自动化 239 项全绿 + 三轮 PR 审阅 + 真实运行 #14 + A2 接口/浏览器实测；最终彩排待做 | `m2.md`、`m3.md`、`m4.md`、`docs/evidence/` |
 | 5. Delivery（交付） | ⏳ 进行中（报告、slides、打包未完成；用户要求先不碰 PDF） | 本文件 §5 |
 
 ---
@@ -71,16 +71,16 @@
   - M4：实现 Neo4j 执行器与图结果归一化、12 条 Cypher、血缘与影响分析、真实套件抽样验证（`m4.md` 两组记录）。
   - 约束：不改冻结接口；不伪造证据（`FallbackRunOrchestrator` 失败而非假装成功）；不跨 owner 越界（M2 对 `ValueEquality` / `CasePlanner` / `CaseRunner` / `GoldenCase` 的必要修改已在评审中记录）。
 - **团队产出**（按提交记录）：
-  - **M1 组装层**：`8eefe69`（套件导入 / 运行接口 / 统一错误）、`ce1f148`（Gate + 问题同步）、`599792a`（前端接真实 API）、`466482f`（人工登记发现）、`93f791f`（证据来源 + 引擎注册）、`21e3630`（`CasePlanner → CaseRunner → ResultRecorder` 单用例执行链）、`65fcf72`（差异视图 `CaseDiffComposer`）、`30bf253`（运行状态不冒充 Gate）、`9f5a710`（契约包状态面板）、`b98d3da`（`movie_dw_sample` 装载脚本）、`b440752`（关闭 JSP Servlet 注册，修复 hive-jdbc 导致的嵌入式 Tomcat 启动失败）、`f50a708`（A1：24 条断言通用执行器 `RulePackLoader → AssertionExecutor → AssertionService`，收尾顺序改为「断言 → 问题台账 → Gate」，前端证据页标注 smoke）、`7555bd3`（A3：覆盖与影响页接入真实 `/api/lineage/coverage`、`/impact`、`/mermaid`，`/api/suites/{id}/cases` 增加 `tables`）、`dc840f2`（P0：引擎配置化 + 通用 JDBC 执行器 `JdbcQueryExecutor`/`JdbcConnections`，删除 `EngineType`/`QueryLanguage` 枚举与 `executor/postgres/*`）、`ac05d89`（P0：`tables` 进 `suite.yaml`，删除 `MovieTables`；`check_pack.py`、`make_golden.py`、`packs/_template/`）、`1efad3c`（P0：通用 loader `pg`/`hive`/`neo4j` + `bootstrap.yaml` + `run_bootstrap.py`）、`bb75b15`（P0：页面一键装载 `BootstrapService` + 原生对话框 + `PackBootstrap` 前端）。
+  - **M1 组装层**：`8eefe69`（套件导入 / 运行接口 / 统一错误）、`ce1f148`（Gate + 问题同步）、`599792a`（前端接真实 API）、`466482f`（人工登记发现）、`93f791f`（证据来源 + 引擎注册）、`21e3630`（`CasePlanner → CaseRunner → ResultRecorder` 单用例执行链）、`65fcf72`（差异视图 `CaseDiffComposer`）、`30bf253`（运行状态不冒充 Gate）、`9f5a710`（契约包状态面板）、`b98d3da`（`movie_dw_sample` 装载脚本）、`b440752`（关闭 JSP Servlet 注册，修复 hive-jdbc 导致的嵌入式 Tomcat 启动失败）、`f50a708`（A1：24 条断言通用执行器 `RulePackLoader → AssertionExecutor → AssertionService`，收尾顺序改为「断言 → 问题台账 → Gate」，前端证据页标注 smoke）、`7555bd3`（A3：覆盖与影响页接入真实 `/api/lineage/coverage`、`/impact`、`/mermaid`，`/api/suites/{id}/cases` 增加 `tables`）、`dc840f2`（P0：引擎配置化 + 通用 JDBC 执行器 `JdbcQueryExecutor`/`JdbcConnections`，删除 `EngineType`/`QueryLanguage` 枚举与 `executor/postgres/*`）、`ac05d89`（P0：`tables` 进 `suite.yaml`，删除 `MovieTables`；`check_pack.py`、`make_golden.py`、`packs/_template/`）、`1efad3c`（P0：通用 loader `pg`/`hive`/`neo4j` + `bootstrap.yaml` + `run_bootstrap.py`）、`bb75b15`（P0：页面一键装载 `BootstrapService` + 原生对话框 + `PackBootstrap` 前端）、`163bec8`（A2：单次运行 JSON + Markdown 报告导出 `ReportService` / `ReportController` / 前端运行抽屉与证据页导出按钮）。
   - **M2 PostgreSQL + 比较引擎 + 24 条规则**（PR #2）：`a2ae025`、`19262bc`、`c5ef506`、`5f04ede`、`be001d1`、`0bbd99e`、`7cb4345`、`b2443b0`。
   - **M3 JMS 异步编排 + Hive + fixture 回放**（PR #3）：`2a11fd6`（JMS 异步编排、Hive 执行器与 10 条 SQL、10 个 recorded fixture、fixture 回放、observation、`docker/hive/*`）、`d7c6bc4`（合并 `origin/main`）。
   - **M4 Neo4j + 血缘**（`feat/m4-lineage`）：`feb8e5b`、`0b4d09c`、`22cc724`、`1271a8d`、`27b21fb`、`e5c2b47`。
   - **合并**：`e44f638`（GitHub PR #2，合入 M2）、`bb83af6`（本地合并 M4，解 2 处冲突）、`87ed5d0`（GitHub PR #3，合入 M3）。
-- **如何检查**：见 §4；每个提交都有对应的单元/集成测试，`mvn test` 在 P0 收尾时 230 项全绿。
+- **如何检查**：见 §4；每个提交都有对应的单元/集成测试，`mvn test` 在 A2 收尾时 239 项全绿。
 - **证据路径**：`backend/src/main/java/com/example/datatrust/`、`backend/src/test/java/`、`packs/movie-dw/`、`packs/_template/`、`frontend/src/`、`docs/compare.md`、`docs/lineage.md`、`docs/orchestration.md`、`docs/extending.md`、`docs/engine-postgres.md`、`docs/engine-hive.md`、`docs/engine-neo4j.md`、`docs/ai4se/m1.md`、`m2.md`、`m3.md`、`m4.md`。
 - **Git commit**：见上；完整清单与 diff 见 [`commits/INDEX.md`](commits/INDEX.md)。
 - **尚未交付（截至 2026-12-22，如实记录）**：
-  - **M1 剩余**：`report/` 只有 `Report` 实体与 README，JSON + Markdown 渲染未实现（A2，动手前先给用户看样例）；`GateService` 仍用 `GatePolicy.defaults()`，未读 `packs/movie-dw/gate.yaml`（已拍板延后）。24 条断言执行器（A1）、覆盖页接真实接口（A3）与 P0 可扩展性已完成。
+  - **M1 剩余**：仅 `GateService` 仍用 `GatePolicy.defaults()`，未读 `packs/movie-dw/gate.yaml`（A5，已拍板延后）。24 条断言执行器（A1）、覆盖页接真实接口（A3）、P0 可扩展性与 A2 报告导出（`163bec8`）均已完成。
 
 ---
 
@@ -105,10 +105,11 @@
   - 环境修复与 P0 复验：`scripts/bootstrap_demo.ps1 -EtlRepo <ETL>` exit 0（compose 管理三引擎抽样环境）；真实运行 #13 三引擎全 `LIVE` 全绿（33/33 PASS、24/24 断言 PASS、Gate PASS score 100）；P0 后全量 `mvn test` **230 tests，0 failures / 0 errors / 0 skipped**（2026-12-22）；`check_pack.py` 对 `movie-dw` 与 `packs/_template` 均 OK；`bootstrap_pack.ps1 -Pack movie-dw` 三步骤真实跑通（PG 10 表 + 3 派生表、Neo4j 5 节点 + 4 关系文件、Hive 10 表 / 178 分区）；页面一键装载接口 `POST /api/packs/movie-dw/bootstrap`（`steps:["postgres"]`）任务 `SUCCEEDED exit 0`，错误分支 404/400 验证；真实运行 **#14** 三引擎全 `LIVE`：33/33 PASS、24/24 断言 PASS、Gate PASS score 100。原生对话框在自动化 shell 中阻塞于 `ShowDialog`，选中回传/取消路径需用户桌面手动确认（如实记录）。
   - 评审记录（PR #3）：M1 接受 M3 对 M1 目录的 4 处改动（`CaseRunner` 一处 catch、`SuiteAndRunApiTest` 异步适配、`pom.xml` 加 `hive-jdbc:3.1.3:standalone`、测试 `application.properties` 默认关闭 listener）；记录不阻塞小发现——`ObservationService.importSummaryCsv` 传不存在的 `runId` 触发外键异常（500）、`docker/hive/load_sample.ps1` 与 compose `datatrust-spark` 未实测（M3 已如实标注）、取消时正在执行的阻塞查询无法保证立刻停止（已写入 `docs/orchestration.md` §4.4）。合并后由 M1 顺手修正 `m3.md` commit 回填、`docs/README.md` 索引、`orchestration.md` 测试数。
   - 通过率分母修复（`b8a7aaa`）：用户发现概览显示「用例通过率 194%」。定位为 `RunSummary.passed`（实现项 33）被前端除以 `cases`（用例 17）；新增 `passedCases/failedCases/errorCases` 按用例聚合，前端改用对应用例计数。新增 `RunServiceSummaryTest`；全量 `mvn test` **231 tests，0 failures / 0 errors / 0 skipped**；真实 API 运行 #14 返回 `passedCases=17/17`，历史 #12 返回 `passedCases=6, errorCases=11`。
+  - A2 报告导出验证（`163bec8`）：`ReportServiceTest`（4）+ `MarkdownReportRendererTest`（2）+ `SuiteAndRunApiTest`（+2）→ 全量 `mvn test` **239 tests，0 failures / 0 errors / 0 skipped**（4:05）；`npm run build` 45 modules。接口实测运行 #14：JSON 200 `application/json;charset=UTF-8`（40298 B，顶层 9 字段，`gate.decision=PASS` score 100，summary 33/33 + 24/24，conformance 33 / reliability 24）、Markdown 200 `text/markdown;charset=UTF-8`（6942 B，五节齐全）；#12 / #9 如实写 `BLOCK` 与理由节选；未知运行 404、`format=pdf` 400；重复导出后 `report` 表每个 `(run_id, format)` 仍只有 1 行。浏览器实测 T3.1–T3.3：运行抽屉与证据页导出均下载 `datatrust-run-14.json` / `.md`、toast 正确、无 console error。
   - 合并冲突处理：`GoldenCase.java`（同一 null 参数修复，合并注释）、`SuiteAndRunApiTest.java`（M4 动态状态计算 + M2 postgres 11 断言 + `distinct()`），合并后测试通过；PR #3 合并演练无冲突。
 - **证据路径**：`docs/testing.md`、`docs/evidence/m2-stage6/`、`backend/src/test/java/`、`.github/workflows/ci.yml`、`docs/compare.md`、`docs/orchestration.md`、`docs/engine-postgres.md`、`docs/engine-hive.md`、`docs/engine-neo4j.md`。
-- **Git commit**：`0bbd99e`（基准 + 交叉验证 + 证据归档）、`1271a8d`（抽样数据 IT）、`22cc724`（包状态测试）、`65fcf72`（差异端到端测试）、`e44f638`、`bb83af6`（M2/M4 评审与合并）、`2a11fd6`、`d7c6bc4`、`87ed5d0`（M3 实现、合并 main、PR #3 合并）、`f50a708`（A1 断言执行器测试 + `SuiteAndRunApiTest` 异步等待）、`7555bd3`（A3 覆盖页与 `LineageServiceTest` coverage/mermaid 断言）、`a24f34b`（环境可复现性修复）、`dc840f2`、`ac05d89`、`1efad3c`、`bb75b15`（P0 可扩展性 4 个模块；全量测试 230 项、三引擎真实运行 #14 全绿）、`b8a7aaa`（概览通过率分母修复；全量测试 231 项）。
-- **待补**：报告渲染（A2）的测试；最终演示彩排；GitHub Actions 最近一次运行结果已确认（PR #3 head `d7c6bc4` 4 项 success）。
+- **Git commit**：`0bbd99e`（基准 + 交叉验证 + 证据归档）、`1271a8d`（抽样数据 IT）、`22cc724`（包状态测试）、`65fcf72`（差异端到端测试）、`e44f638`、`bb83af6`（M2/M4 评审与合并）、`2a11fd6`、`d7c6bc4`、`87ed5d0`（M3 实现、合并 main、PR #3 合并）、`f50a708`（A1 断言执行器测试 + `SuiteAndRunApiTest` 异步等待）、`7555bd3`（A3 覆盖页与 `LineageServiceTest` coverage/mermaid 断言）、`a24f34b`（环境可复现性修复）、`dc840f2`、`ac05d89`、`1efad3c`、`bb75b15`（P0 可扩展性 4 个模块；全量测试 230 项、三引擎真实运行 #14 全绿）、`b8a7aaa`（概览通过率分母修复；全量测试 231 项）、`163bec8`（A2 单次运行 JSON/Markdown 报告导出；全量测试 239 项 + 浏览器实测）。
+- **待补**：最终演示彩排；GitHub Actions 最近一次运行结果已确认（PR #3 head `d7c6bc4` 4 项 success）。
 
 ---
 
@@ -123,12 +124,14 @@
   - A1 断言执行器（`f50a708`）与 A3 覆盖页接入（`7555bd3`）：全量测试 220 项全绿；修复 hive-jdbc 导致的启动失败（`b440752`）；真实运行验证 24 条断言全部 PASS、覆盖页与 Mermaid 导出在浏览器实测通过。
   - 环境可复现性修复（`a24f34b`）：compose 统一管理 postgres / neo4j / activemq / spark，`bootstrap_demo.ps1` 一键装载；真实运行 #13 三引擎全 LIVE 全绿（33/33 PASS、24/24 断言 PASS、Gate PASS）。
   - P0 可扩展性（`dc840f2`、`ac05d89`、`1efad3c`、`bb75b15` + 文档收尾）：引擎配置化与通用 JDBC、`tables` 进 `suite.yaml`、通用 `check_pack.py`/`make_golden.py`/`packs/_template/`、通用 loader + `bootstrap.yaml`、页面一键装载与原生对话框；全量测试 230 项全绿；真实运行 #14 三引擎全 LIVE 全绿（33/33 PASS、24/24 断言 PASS、Gate PASS score 100）；扩展步骤见 `docs/extending.md`。原生对话框选中/取消路径待用户桌面手动确认。
+  - A2 报告导出（`163bec8`）：`ReportRenderer` SPI + JSON / Markdown 渲染器、`ReportService`（聚合 + `report` 表快照 upsert）、`ReportController`（`GET /api/reports/{runId}?format=json|md`）、前端运行抽屉与证据页导出按钮；全量测试 239 项全绿；运行 #14 / #12 / #9 接口实测与浏览器下载实测通过；契约写入 `docs/contracts.md` §9.8，手动验收清单写入 `docs/test-flow.md`（已加入 `docs/README.md` 索引）。
 - **待办清单**：
   - [x] M3 合入（JMS 编排 + Hive 10 条查询 + 10 个 recorded fixture），全量测试 207 项通过
   - [x] 跑一次真实端到端运行（三引擎全 LIVE，运行 #13 / #14：33/33 PASS、24/24 断言 PASS、Gate PASS）
   - [x] M1 剩余实现之一：24 条断言的通用执行器（`f50a708`，`movie_dw_sample` 上 24 条 PASS）
   - [x] 覆盖与影响页接入真实 `/api/lineage/*`（`7555bd3`）
-  - [ ] M1 剩余实现：报告渲染（JSON + Markdown，A2，先给用户看样例）；`GateService` 读 `gate.yaml`（已拍板延后）
+  - [x] M1 剩余实现：报告导出（JSON + Markdown，A2，`163bec8`，全量测试 239 项、接口与浏览器实测通过）
+  - [ ] `GateService` 读 `gate.yaml`（A5，已拍板延后）
   - [x] 修正 Neo4j 现场数据源：`datatrust-neo4j` 改为 compose 管理的抽样图（94,790 节点 / 141,163 关系），真实运行 #13/#14 的 12 条 Neo4j 查询全部 PASS
   - [ ] 英文报告 PDF（7 部分按顺序）：成员信息、功能清单、用户手册 + 截图 + 部署配置、架构、亮点、AI4SE 记录、其他技术细节
   - [ ] 英文 slides PDF（首页含项目名 + 成员全名 + 学号；20 分钟覆盖 a–g）

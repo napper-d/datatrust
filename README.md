@@ -144,7 +144,7 @@ datatrust/
 
 ## 当前状态
 
-> 更新：2026-12-22（P0 可扩展性改造：引擎配置化 + 通用 JDBC、`tables` 进 `suite.yaml`、通用 pack 校验/模板/golden 登记、通用 loader + `bootstrap.yaml`、页面一键装载；三引擎全 LIVE 运行 #13：33/33 PASS、24/24 断言 PASS、Gate PASS）
+> 更新：2026-12-22（P0 可扩展性改造 + A2 报告导出；三引擎全 LIVE 运行 #14：33/33 PASS、24/24 断言 PASS、Gate PASS score 100）
 
 - [x] 目录骨架、Maven、Spring Boot、Flyway（V1–V5，14 张表）
 - [x] `QueryExecutor` SPI + 三个深度块端口（`ComparisonEngine` / `RunOrchestrator` / `LineageService`）
@@ -162,6 +162,7 @@ datatrust/
 - [x] 覆盖与影响页接入真实 `/api/lineage/*`（覆盖矩阵、节点影响链、Mermaid 导出）
 - [x] 可复现的 Docker 抽样数据环境：`scripts/bootstrap_demo.ps1`（PG `movie_dw_sample` + Neo4j 抽样图 + Spark sample 表，全部由 compose 管理；`sparkdata` 命名卷持久化）
 - [x] **P0 可扩展性**：引擎类型/语言字符串化（无枚举白名单）+ 通用 `JdbcQueryExecutor`/`JdbcConnections`；`tables` 写入 `suite.yaml` 替代 `MovieTables`；`scripts/check_pack.py`、`packs/_template/`、`scripts/make_golden.py`；通用 loader + `bootstrap.yaml` + `run_bootstrap.py`；页面一键装载（原生目录选择、打开目录、异步日志轮询）
-- [ ] 报告渲染（JSON + Markdown）与 `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）
+- [x] 报告导出（A2，`GET /api/reports/{runId}?format=json|md` + 运行抽屉 / 证据页导出按钮；粒度仅一次运行，每次渲染覆盖 `report` 表同一 `(run_id, format)` 行）
+- [ ] `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）
 
 范围与“明确不做”清单见 `../DataTrust-项目设计.md`。
