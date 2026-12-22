@@ -1,0 +1,14 @@
+# 任意 JDBC 数据库都用 type: JDBC；连接参数全部来自这里，密码只写占位符。
+engine:
+  name: postgres
+  type: JDBC
+  language: SQL
+  dialect: postgres
+  dataset: demo
+  url: jdbc:postgresql://localhost:5432/demo_sample
+  username: datatrust
+  password: ${POSTGRES_PASSWORD}
+  readOnly: true
+  timeoutMs: 60000
+  maxRows: 10000
+  owner: M1

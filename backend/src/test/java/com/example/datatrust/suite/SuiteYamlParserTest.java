@@ -45,6 +45,36 @@ class SuiteYamlParserTest {
         assertThat(b05.output()).containsExactly(
                 "entity_id", "display_title", "year", "version_count", "product_count", "review_count");
         assertThat(b05.key()).containsExactly("entity_id");
+        assertThat(b05.tables()).containsExactly("entity", "entity_product", "review");
+        assertThat(definition.cases()).allSatisfy(c -> assertThat(c.tables()).isNotEmpty());
+    }
+
+    @Test
+    void acceptsArbitraryEngineNamesAndOptionalLanguage() {
+        String yaml = """
+                suite:
+                  id: demo
+                  dataset: demo_dw
+                  version: "1"
+                  cases:
+                    - queryId: Q1
+                      tables: [orders]
+                      output: [a]
+                      key: [a]
+                      golden: golden/Q1.json
+                      implementations:
+                        - { engine: mysql, file: queries/mysql/Q1.sql }
+                        - { engine: trino-2, language: sql, file: queries/trino/Q1.sql }
+                """;
+
+        SuiteDefinition definition = parser.parse(yaml);
+
+        SuiteDefinition.CaseDef q1 = caseOf(definition, "Q1");
+        assertThat(q1.implementations()).extracting(SuiteDefinition.Implementation::engine)
+                .containsExactly("mysql", "trino-2");
+        assertThat(q1.implementations().get(0).language()).isNull();
+        assertThat(q1.implementations().get(1).language()).isEqualTo("SQL");
+        assertThat(q1.tables()).containsExactly("orders");
     }
 
     @Test
@@ -96,7 +126,7 @@ class SuiteYamlParserTest {
                       tier: nightly
                       output: []
                       implementations:
-                        - { engine: mysql, language: SQL, file: x.sql }
+                        - { engine: "bad engine", language: SQL, file: x.sql }
                 """;
 
         assertThatThrownBy(() -> parser.parse(yaml))

@@ -8,7 +8,7 @@ import java.util.List;
  *
  * @param engines        该用例声明的引擎实现，例如 {@code [postgres, hive, neo4j]}
  * @param implementations 实现项数量，用于 Gate 覆盖率口径
- * @param tables         契约读取的逻辑输入表（血缘背景输入，来自 MovieTables）
+ * @param tables         契约读取的逻辑输入表（来自 suite.yaml 的 tables）
  */
 public record QueryCaseView(
         long id,

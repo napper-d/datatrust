@@ -1,0 +1,25 @@
+# 模板套件契约。复制本目录到 packs/<your-pack-id>/ 后按 README 修改。
+suite:
+  id: template
+  dataset: demo
+  version: "1"
+  description: 新 pack 的最小模板（复制后替换占位内容）
+  defaults:
+    tolerance: 1e-6
+    severity: HIGH
+    timeoutMs: 60000
+    maxRows: 10000
+
+  cases:
+    - queryId: Q01
+      title: 示例查询
+      tier: core
+      severity: HIGH
+      owners: [M1]
+      params: { limit: 10 }
+      tables: [demo]
+      output: [id, name]
+      key: [id]
+      golden: golden/Q01.json
+      implementations:
+        - { engine: postgres, language: SQL, file: queries/postgres/Q01.sql }

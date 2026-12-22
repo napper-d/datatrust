@@ -1,0 +1,17 @@
+# Gate 策略模板（默认 100% 验收口径）。
+# 判定顺序：任一未豁免失败 → BLOCK；全部通过且有 ACCEPTED 豁免 → WARN；全部通过 → PASS。
+gate:
+  policy:
+    requireAllPass: true
+    blockOnCaseFailure: true
+    blockOnCriticalAssertion: true
+    blockOnCoreQueryFailure: true
+    warnOnAcceptedOnly: true
+    warnOnFixtureOnly: true
+    warnPerformanceRegression: 0.20
+    ignoreSeverity: [LOW]
+
+  exitCodes:
+    PASS: 0
+    WARN: 0
+    BLOCK: 1

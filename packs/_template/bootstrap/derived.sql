@@ -1,0 +1,3 @@
+-- 可选：基础表导入后重算派生表；不需要时从 bootstrap.yaml 删除 derived 配置。
+-- 示例：
+-- INSERT INTO demo (id, name) VALUES (1, 'alpha'), (2, 'beta');

@@ -1,0 +1,27 @@
+# 一键装载模板：复制后按自己的数据与容器改写。
+# 可用变量：${DATA_DIR}（页面输入的数据目录 / DATATRUST_DATA_DIR）、${ETL_REPO}、
+#           ${ENV:default}（环境变量）。路径相对于本 pack 目录或按 runner 约定解析。
+bootstrap:
+  id: template
+  description: 重建示例库并导入样例数据
+  variables:
+    sampleDb: data/sample.sqlite
+  steps:
+    - id: postgres
+      loader: pg
+      description: 重建 demo 库并导入基础表与派生表
+      options:
+        database: demo_sample
+        container: datatrust-postgres
+        user: datatrust
+        sqlite: ${DATA_DIR}/${sampleDb}
+        schema: bootstrap/schema.sql
+        derived: bootstrap/derived.sql
+        tables: [demo]
+
+    # 逃生口：任意 PowerShell 脚本，接收 DATA_DIR / ETL_REPO 环境变量。
+    - id: custom
+      loader: script
+      description: 自定义步骤示例（不需要时删除）
+      script: bootstrap/custom.ps1
+      options: {}

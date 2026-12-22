@@ -2,7 +2,6 @@ package com.example.datatrust.suite;
 
 import com.example.datatrust.catalog.Dataset;
 import com.example.datatrust.catalog.DatasetRepository;
-import com.example.datatrust.lineage.MovieTables;
 import com.example.datatrust.config.PackLocator;
 import com.example.datatrust.web.ApiException;
 import com.example.datatrust.web.ErrorCode;
@@ -134,6 +133,8 @@ public class SuiteImportService {
         definition.path("owners").forEach(node -> owners.add(node.asText()));
         List<String> output = new ArrayList<>();
         definition.path("output").forEach(node -> output.add(node.asText()));
+        List<String> tables = new ArrayList<>();
+        definition.path("tables").forEach(node -> tables.add(node.asText()));
         return new QueryCaseView(
                 entity.getId(),
                 entity.getQueryId(),
@@ -146,7 +147,7 @@ public class SuiteImportService {
                 definition.path("golden").asText(null),
                 engines.size(),
                 definition.path("params"),
-                MovieTables.inputs(entity.getQueryId()));
+                tables);
     }
 
     private SuiteSummary toSummary(TestSuite suite) {
@@ -200,6 +201,7 @@ public class SuiteImportService {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("owners", caseDef.owners());
         snapshot.put("params", caseDef.params());
+        snapshot.put("tables", caseDef.tables());
         snapshot.put("output", caseDef.output());
         snapshot.put("key", caseDef.key());
         snapshot.put("golden", caseDef.golden());

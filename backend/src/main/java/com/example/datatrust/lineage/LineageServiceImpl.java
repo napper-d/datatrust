@@ -26,7 +26,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class LineageServiceImpl implements LineageService {
-    private static final List<String> ENGINES = List.of("postgres", "hive", "neo4j");
     private static final Pattern EVIDENCE = Pattern.compile("(finding|diff|run:[0-9]+):([0-9]+)");
     private final JdbcClient jdbc;
 
@@ -36,18 +35,50 @@ public class LineageServiceImpl implements LineageService {
 
     @Override
     public CoverageMatrix coverage(long suiteId) {
+        List<String> engines = engines(suiteId);
         Map<String, Map<String, CoverageCell>> cells = new LinkedHashMap<>();
         for (var unit : units(suiteId)) {
             var row = cells.computeIfAbsent(unit.contract(), ignored -> {
                 Map<String, CoverageCell> empty = new LinkedHashMap<>();
-                ENGINES.forEach(engine -> empty.put(engine, new CoverageCell(false, "MISSING", null)));
+                engines.forEach(engine -> empty.put(engine, new CoverageCell(false, "MISSING", null)));
                 return empty;
             });
             if (unit.engine() != null) {
                 row.put(unit.engine(), new CoverageCell(true, unit.status(), unit.resultId()));
             }
         }
-        return new CoverageMatrix(List.copyOf(cells.keySet()), ENGINES, cells);
+        return new CoverageMatrix(List.copyOf(cells.keySet()), engines, cells);
+    }
+
+    /** 引擎列来自当前套件的 implementations，按首次声明顺序去重。 */
+    private List<String> engines(long suiteId) {
+        return jdbc.sql("""
+                select impl->>'engine' as engine
+                from query_case c
+                cross join lateral jsonb_array_elements(c.definition->'implementations')
+                    with ordinality as x(impl, ord)
+                where c.suite_id = ? and impl->>'engine' is not null
+                order by c.query_id, ord
+                """).param(suiteId).query(String.class).list().stream()
+                .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new))
+                .stream().toList();
+    }
+
+    /** 每条契约在 suite.yaml 里声明的逻辑输入表。 */
+    private Map<String, List<String>> tables(long suiteId) {
+        Map<String, List<String>> result = new LinkedHashMap<>();
+        jdbc.sql("""
+                select c.query_id, t.table_name
+                from query_case c
+                cross join lateral jsonb_array_elements_text(
+                    coalesce(c.definition->'tables', '[]'::jsonb)) with ordinality as t(table_name, ord)
+                where c.suite_id = ?
+                order by c.query_id, t.ord
+                """).param(suiteId).query(rs -> {
+                    result.computeIfAbsent(rs.getString("query_id"), ignored -> new java.util.ArrayList<>())
+                            .add(rs.getString("table_name"));
+                });
+        return result;
     }
 
     @Override
@@ -104,16 +135,13 @@ public class LineageServiceImpl implements LineageService {
 
     private LineageGraph graph(long suiteId) {
         var graph = new LineageGraph();
-        boolean movie = jdbc.sql("select name from test_suite where id = ?").param(suiteId)
-                .query(String.class).optional().filter("movie-dw"::equals).isPresent();
+        var tablesByContract = tables(suiteId);
         var units = units(suiteId);
         for (Unit unit : units) {
             String id = unit.contract();
             String contract = graph.node(CONTRACT, id, id, Map.of("title", unit.title() == null ? id : unit.title()));
-            if (movie) {
-                for (String table : MovieTables.inputs(id)) {
-                    graph.link(graph.node(TABLE, table, table, Map.of()), COVERS, contract);
-                }
+            for (String table : tablesByContract.getOrDefault(id, List.of())) {
+                graph.link(graph.node(TABLE, table, table, Map.of()), COVERS, contract);
             }
             if (unit.engine() == null) continue;
             String name = id + ":" + unit.engine();

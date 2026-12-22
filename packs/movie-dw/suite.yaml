@@ -21,6 +21,7 @@ suite:
       severity: HIGH
       owners: [M2, M3, M4]
       params: { year_from: 1900, year_to: 2030 }
+      tables: [entity]
       output: [year, entity_count]
       key: [year]
       golden: golden/B01.json
@@ -35,6 +36,7 @@ suite:
       severity: HIGH
       owners: [M2, M3, M4]
       params: { year_from: 1900, year_to: 2030 }
+      tables: [product, review]
       output: [year, review_count, avg_rating]
       key: [year]
       golden: golden/B02.json
@@ -49,6 +51,7 @@ suite:
       severity: MEDIUM
       owners: [M3]
       params: { year: 2010, granularity: month }
+      tables: [product, review]
       output: [period, review_count]
       key: [period]
       golden: golden/B03.json
@@ -63,6 +66,7 @@ suite:
       severity: MEDIUM
       owners: [M3]
       params: { year_from: 1900, year_to: 2030 }
+      tables: [product, review]
       output: [weekday, review_count]
       key: [weekday]
       golden: golden/B04.json
@@ -75,6 +79,7 @@ suite:
       severity: HIGH
       owners: [M2, M3, M4]
       params: { keyword: Harry, limit: 20 }
+      tables: [entity, entity_product, review]
       output: [entity_id, display_title, year, version_count, product_count, review_count]
       key: [entity_id]
       golden: golden/B05.json
@@ -89,6 +94,7 @@ suite:
       severity: HIGH
       owners: [M2, M3, M4]
       params: { person_name: Alfred Hitchcock, strict: true }
+      tables: [entity_person, person]
       output: [person_id, name, directed_count]
       key: [person_id]
       golden: golden/B06.json
@@ -103,6 +109,7 @@ suite:
       severity: HIGH
       owners: [M2, M3, M4]
       params: { person_name: Charles King, strict: true }
+      tables: [entity_person, person]
       output: [person_id, name, acted_count, lead_count]
       key: [person_id]
       golden: golden/B07.json
@@ -117,6 +124,7 @@ suite:
       severity: HIGH
       owners: [M2, M3, M4]
       params: { strict: true }
+      tables: [entity_genre, genre_dim]
       output: [genre_id, name_zh, entity_count]
       key: [genre_id]
       golden: golden/B08.json
@@ -131,6 +139,7 @@ suite:
       severity: HIGH
       owners: [M2, M3, M4]
       params: { min_collaborations: 2, top_n: 20, strict: true }
+      tables: [entity_person, person, entity_genre]
       output: [person1_id, person1_name, person2_id, person2_name, collaboration_count]
       key: [person1_id, person2_id]
       golden: golden/B09.json
@@ -145,6 +154,7 @@ suite:
       severity: MEDIUM
       owners: [M4]
       params: { min_collaborations: 2, top_n: 20, strict: true }
+      tables: [entity_person, person]
       output: [director_id, director_name, actor_id, actor_name, collaboration_count]
       key: [director_id, actor_id]
       golden: golden/B10.json
@@ -157,6 +167,7 @@ suite:
       severity: HIGH
       owners: [M2, M3, M4]
       params: { min_reviews: 5, min_rating: 4.0, top_n: 20 }
+      tables: [entity, entity_product, review]
       output: [entity_id, display_title, year, review_count, avg_rating]
       key: [entity_id]
       golden: golden/B11.json
@@ -171,6 +182,7 @@ suite:
       severity: MEDIUM
       owners: [M2]
       params: { genre_id: G_DRAMA, year_from: 1900, year_to: 2030 }
+      tables: [entity, entity_genre, entity_product, review]
       output: [year, entity_count, review_count, avg_rating]
       key: [year]
       golden: golden/B12.json
@@ -183,6 +195,7 @@ suite:
       severity: MEDIUM
       owners: [M2]
       params: {}
+      tables: [product]
       output: [v8_class, product_count, share]
       key: [v8_class]
       golden: golden/B13.json
@@ -195,6 +208,7 @@ suite:
       severity: MEDIUM
       owners: [M2]
       params: { keyword: Harry Potter }
+      tables: [entity, entity_product, review]
       output: [entity_count, product_count, review_count, first_entity_id, first_title, first_year, first_version_count, first_product_count, first_review_count]
       key: []
       golden: golden/B14.json
@@ -209,6 +223,7 @@ suite:
       severity: LOW
       owners: [M4]
       params: { entity_id: EB000L212HC }
+      tables: [entity, entity_genre, genre_dim, entity_person, person, entity_product, review]
       output: [entity_id, display_title, year, runtime_minutes, imdb_title_type, genres, directors, cast, review_count, avg_rating]
       key: [entity_id]
       golden: golden/S01.json
@@ -221,6 +236,7 @@ suite:
       severity: LOW
       owners: [M4]
       params: { genre_id: G_DRAMA, top_n: 20, strict: true }
+      tables: [entity_genre, entity_person, person, entity_product, review]
       output: [person1_id, person1_name, person2_id, person2_name, entity_count, review_count]
       key: [person1_id, person2_id]
       golden: golden/S02.json
@@ -233,6 +249,7 @@ suite:
       severity: LOW
       owners: [M4]
       params: { year_from: 1900, year_to: 2030, top_n: 20 }
+      tables: [entity, entity_genre, entity_product, review]
       output: [entity_id, display_title, review_count, positive_count, positive_ratio]
       key: [entity_id]
       golden: golden/S03.json

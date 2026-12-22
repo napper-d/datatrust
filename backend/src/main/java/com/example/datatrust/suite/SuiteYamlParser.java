@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 
 /**
@@ -26,8 +27,8 @@ public class SuiteYamlParser {
 
     private static final Set<String> TIERS = Set.of("core", "coverage", "showcase");
     private static final Set<String> SEVERITIES = Set.of("CRITICAL", "HIGH", "MEDIUM", "LOW");
-    private static final Set<String> ENGINES = Set.of("postgres", "hive", "neo4j");
-    private static final Set<String> LANGUAGES = Set.of("SQL", "CYPHER");
+    private static final Pattern ENGINE_NAME = Pattern.compile("^[a-z0-9][a-z0-9_-]*$");
+    private static final Pattern TABLE_NAME = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
 
     private final ObjectMapper yaml = new ObjectMapper(new YAMLFactory())
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
@@ -110,7 +111,7 @@ public class SuiteYamlParser {
         if (raw == null) {
             problems.add(where + " 为空");
             return new SuiteDefinition.CaseDef("?", null, "core", defaults.severity(),
-                    List.of(), Map.of(), List.of(), List.of(), null, Map.of(), List.of());
+                    List.of(), Map.of(), List.of(), List.of(), List.of(), null, Map.of(), List.of());
         }
 
         String queryId = raw.queryId() == null ? null : raw.queryId().trim();
@@ -166,14 +167,12 @@ public class SuiteYamlParser {
                     continue;
                 }
                 String engine = lower(impl.engine(), null);
-                String language = upper(impl.language(), "SQL");
-                if (engine == null || !ENGINES.contains(engine)) {
-                    problems.add(where + " 的 engine 取值非法：" + impl.engine());
+                String language = upper(impl.language(), null);
+                if (engine == null || !ENGINE_NAME.matcher(engine).matches()) {
+                    problems.add(where + " 的 engine 取值非法：" + impl.engine()
+                            + "（小写字母/数字/下划线/连字符，且以字母或数字开头）");
                 } else if (!engines.add(engine)) {
                     problems.add(where + " 重复声明引擎 " + engine);
-                }
-                if (!LANGUAGES.contains(language)) {
-                    problems.add(where + " 的 language 取值非法：" + impl.language());
                 }
                 if (impl.file() == null || impl.file().isBlank()) {
                     problems.add(where + " 的 implementation 缺少 file");
@@ -186,6 +185,17 @@ public class SuiteYamlParser {
         Map<String, String> variants = raw.goldenVariants() == null
                 ? Map.of()
                 : new LinkedHashMap<>(raw.goldenVariants());
+        List<String> tables = new ArrayList<>();
+        if (raw.tables() != null) {
+            for (String table : raw.tables()) {
+                String name = table == null ? "" : table.trim();
+                if (name.isEmpty() || !TABLE_NAME.matcher(name).matches()) {
+                    problems.add(where + " 的 tables 取值非法：" + table);
+                } else if (!tables.contains(name)) {
+                    tables.add(name);
+                }
+            }
+        }
 
         return new SuiteDefinition.CaseDef(
                 queryId,
@@ -194,6 +204,7 @@ public class SuiteYamlParser {
                 severity,
                 raw.owners() == null ? List.of() : List.copyOf(raw.owners()),
                 params,
+                List.copyOf(tables),
                 raw.output() == null ? List.of() : List.copyOf(raw.output()),
                 key,
                 raw.golden(),
@@ -271,6 +282,7 @@ public class SuiteYamlParser {
             String severity,
             List<String> owners,
             Map<String, Object> params,
+            List<String> tables,
             List<String> output,
             List<String> key,
             String golden,

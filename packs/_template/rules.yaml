@@ -1,0 +1,20 @@
+# 数据断言模板：规则在规范库上按 engine（可选，默认 postgres）分组执行。
+pack:
+  id: template
+  version: 1.0.0
+  source: packs/_template 模板
+  note: 复制后按自己的数据表改写规则。
+
+rules:
+  - id: PK_demo_id
+    type: UNIQUENESS
+    target: demo
+    params: { columns: [id] }
+    severity: CRITICAL
+    # engine: postgres   # 可选；必须是 engines/ 下声明过的 JDBC 引擎
+
+  - id: null_demo_name
+    type: NULL_RATE
+    target: demo.name
+    params: { maxRate: 0.0 }
+    severity: HIGH

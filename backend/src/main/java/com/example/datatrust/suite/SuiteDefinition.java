@@ -35,6 +35,7 @@ public record SuiteDefinition(
      * 一条查询契约。
      *
      * @param params         查询参数，原样保存，比较层不解释
+     * @param tables         契约读取的逻辑输入表名（血缘“覆盖与影响”的背景输入）
      * @param output         输出列名，顺序有意义
      * @param key            行标识列，用于跨引擎并排定位；空表示整个结果只有一行
      * @param golden         相对 pack 目录的 golden 路径
@@ -47,6 +48,7 @@ public record SuiteDefinition(
             String severity,
             List<String> owners,
             Map<String, Object> params,
+            List<String> tables,
             List<String> output,
             List<String> key,
             String golden,
@@ -58,8 +60,8 @@ public record SuiteDefinition(
     /**
      * 一条引擎实现。
      *
-     * @param engine   postgres / hive / neo4j
-     * @param language SQL / CYPHER
+     * @param engine   引擎名，对应 pack 的 {@code engines/{engine}.yaml}
+     * @param language 可选的语言声明（如 SQL / CYPHER）；缺省时使用引擎配置里的 language
      * @param file     相对 pack 目录的查询文件路径
      */
     public record Implementation(String engine, String language, String file) {
