@@ -71,9 +71,28 @@ def main() -> None:
     items = commits()
     hashes = {c["full"] for c in items}
     refs = cited_by(hashes)
+    # 只导出被 docs/ai4se/*.md 实际引用的提交，避免把仅改存档/无关提交也卷进来。
+    items = [c for c in items if refs[c["full"]]]
     total = 0
     for c in items:
-        body = git("show", "-m", "--first-parent", "--no-color", "--format=fuller", "--stat", "--patch", c["full"])
+        # 排除存档目录本身：否则后续存档提交会把上一版存档文件再次打进 patch，
+        # 造成体积指数级膨胀。--encoding=UTF-8 同时避免提交信息里的中文变成 U+FFFD。
+        body = git(
+            "-c",
+            "i18n.logOutputEncoding=UTF-8",
+            "show",
+            "--encoding=UTF-8",
+            "-m",
+            "--first-parent",
+            "--no-color",
+            "--format=fuller",
+            "--stat",
+            "--patch",
+            c["full"],
+            "--",
+            ".",
+            ":(exclude)docs/ai4se/commits",
+        )
         target = OUT / f"{c['short']}.txt"
         target.write_text(body, encoding="utf-8", newline="\n")
         total += len(body)
@@ -82,8 +101,8 @@ def main() -> None:
         "# 被引用 commit 的 `git show` 存档",
         "",
         "> 由 `scripts/export_ai4se_commits.py` 生成，请勿手改；交付前重新运行即可刷新。",
-        f"> 覆盖范围：`HEAD` 可达的全部 {len(items)} 个 commit（截至生成时）。",
-        "> 每个文件是对应 commit 的完整 `git show --format=fuller --stat --patch` 输出；",
+        f"> 覆盖范围：被 `docs/ai4se/*.md` 引用的 {len(items)} 个 commit（截至生成时）。",
+        "> 每个文件是对应 commit 的 `git show --format=fuller --stat --patch` 输出（已排除 `docs/ai4se/commits` 自身）；",
         "> 合并提交使用 `-m --first-parent`，展示相对第一父提交带进来的改动。",
         "",
         "| Commit | 日期 | 主题 | 被引用于 |",
