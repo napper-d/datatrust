@@ -67,6 +67,9 @@ export function toRun(api) {
     passed: api.passed ?? 0,
     failed: api.failed ?? 0,
     error: api.error ?? 0,
+    passedCases: api.passedCases ?? 0,
+    failedCases: api.failedCases ?? 0,
+    errorCases: api.errorCases ?? 0,
     duration: formatDuration(api.startedAt ?? api.createdAt, api.finishedAt),
     startedAt: formatDateTime(api.startedAt ?? api.createdAt),
     createdAt: api.createdAt,
@@ -256,7 +259,10 @@ export function toGate(view, run) {
       blockers: 0,
       high: 0,
       medium: 0,
-      conformance: { passed: run?.passed ?? 0, total: run?.cases ?? 0 },
+      conformance: {
+        passed: run?.passed ?? 0,
+        total: (run?.passed ?? 0) + (run?.failed ?? 0) + (run?.error ?? 0)
+      },
       reliability: { passed: 0, total: 0 },
       reasons: []
     };
@@ -326,7 +332,7 @@ export function toDiffs(apiDiffs, run, cases) {
           (meta?.engines ?? []).map((engine) => [
             engine,
             raw.impls?.[engine] ??
-              `packs/movie-dw/queries/${engine}/${caseId}.${engine === 'neo4j' ? 'cypher' : 'sql'}`
+              `packs/${run?.suiteName ?? 'pack'}/queries/${engine}/${caseId}.${engine === 'neo4j' ? 'cypher' : 'sql'}`
           ])
         ),
         summary: raw.summary ?? {
@@ -350,15 +356,15 @@ export function toTrend(runs) {
     .reverse()
     .map((run) => ({
       run: run.id.slice(-4),
-      rate: run.cases ? Math.round((run.passed / run.cases) * 100) : 0
+      rate: run.cases ? Math.round((run.passedCases / run.cases) * 100) : 0
     }));
 }
 
 export function toDataset(suite, cases, latestRun) {
   const implementations = cases.reduce((total, item) => total + item.engines.length, 0);
   return {
-    name: suite?.name ?? 'movie-dw',
-    label: 'Movie Data Warehouse',
+    name: suite?.name ?? '—',
+    label: suite?.name ?? '—',
     cases: cases.length,
     engines: new Set(cases.flatMap((item) => item.engines)).size,
     implementations,

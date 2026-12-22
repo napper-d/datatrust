@@ -535,7 +535,7 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
 | 发现 | `GET /api/issues`、`POST /api/issues`、`GET /api/issues/{id}/events`、`PATCH /api/issues/{id}` |
 | 覆盖 | `GET /api/suites/{id}/cases`、`/runs`、`/results`、`/issues`、`/gates/{runId}` |
 
-`RunSummary` 在基础字段外补充 `suiteName`、`gate`、`passed`、`failed`、`error`、`engines`，运行列表不需要再逐条查详情。`GET /api/runs/{id}/diff` 返回 `{caseId, title, diff}`，按用例聚合，`diff` 形状见 §9.1.1；没有差异时返回空数组，前端显示空态。
+`RunSummary` 在基础字段外补充 `suiteName`、`gate`、`passed`、`failed`、`error`、`passedCases`、`failedCases`、`errorCases`、`engines`，运行列表不需要再逐条查详情。其中 `passed/failed/error` 按查询实现项（`test_result` 行）汇总，`passedCases/failedCases/errorCases` 按契约用例汇总（用例的全部实现项均为 `PASS` 才算通过；任一 `FAIL` 记失败，否则任一 `ERROR` 记错误），前端不得把实现项计数除以用例总数。`GET /api/runs/{id}/diff` 返回 `{caseId, title, diff}`，按用例聚合，`diff` 形状见 §9.1.1；没有差异时返回空数组，前端显示空态。
 
 后端尚未提供的字段一律降级显示（`—` 或空态），不在前端伪造数据。
 

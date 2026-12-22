@@ -33,7 +33,7 @@ function Pipeline({ run }) {
     { label: '创建运行', detail: `test_run ${run.id.slice(-4)}`, time: '—' },
     { label: 'JMS 入队', detail: 'quality.run.queue', time: '—' },
     { label: '查询执行', detail: `${run.cases} 条用例`, time: '—' },
-    { label: '归一化比较', detail: `${run.passed} 通过 / ${run.failed} 失败`, time: '—' },
+    { label: '归一化比较', detail: `${run.passed} 实现通过 / ${run.failed} 失败`, time: '—' },
     { label: '问题台账', detail: '自动建单 / 关闭', time: '—' },
     { label: '证据与 Gate', detail: `${run.gate} · 100% 目标`, time: '—' }
   ];
@@ -117,6 +117,10 @@ export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, on
         <Field label="开始时间">{run.startedAt}</Field>
         <Field label="耗时">{run.duration}</Field>
         <Field label="用例">
+          {run.passedCases} 通过 / {run.failedCases} 失败
+          {run.errorCases ? ` / ${run.errorCases} 错误` : ''}
+        </Field>
+        <Field label="实现项">
           {run.passed} 通过 / {run.failed} 失败
           {run.error ? ` / ${run.error} 错误` : ''}
         </Field>
@@ -326,7 +330,7 @@ export default function Runs({
                         </span>
                         <Progress
                           value={run.cases ? (run.completed / run.cases) * 100 : 0}
-                          tone={run.failed ? 'amber' : 'green'}
+                          tone={run.failedCases || run.failed ? 'amber' : 'green'}
                         />
                       </div>
                     </td>

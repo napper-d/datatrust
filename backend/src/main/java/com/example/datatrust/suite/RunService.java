@@ -19,6 +19,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -242,6 +243,7 @@ public class RunService {
         int failed = 0;
         int error = 0;
         Set<String> usedEngines = new LinkedHashSet<>();
+        Map<Long, List<String>> statusesByCase = new LinkedHashMap<>();
         for (TestResult row : results.findByRunIdOrderByIdAsc(run.getId())) {
             switch (row.getStatus()) {
                 case "PASS" -> passed++;
@@ -250,6 +252,22 @@ public class RunService {
                 default -> { }
             }
             usedEngines.add(engineNames.getOrDefault(row.getEngineProfileId(), "?"));
+            statusesByCase
+                    .computeIfAbsent(row.getQueryCaseId(), key -> new ArrayList<>())
+                    .add(row.getStatus());
+        }
+
+        int passedCases = 0;
+        int failedCases = 0;
+        int errorCases = 0;
+        for (List<String> statuses : statusesByCase.values()) {
+            if (statuses.contains("FAIL")) {
+                failedCases++;
+            } else if (statuses.contains("ERROR")) {
+                errorCases++;
+            } else if (!statuses.isEmpty() && statuses.stream().allMatch("PASS"::equals)) {
+                passedCases++;
+            }
         }
 
         return new RunSummary(
@@ -267,6 +285,9 @@ public class RunService {
                 passed,
                 failed,
                 error,
+                passedCases,
+                failedCases,
+                errorCases,
                 List.copyOf(usedEngines),
                 run.getCreatedAt(),
                 run.getStartedAt(),

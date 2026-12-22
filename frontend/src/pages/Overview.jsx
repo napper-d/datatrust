@@ -44,7 +44,8 @@ export default function Overview({
   }
 
   const latest = runs[0];
-  const passRate = latest.cases ? ((latest.passed / latest.cases) * 100).toFixed(1) : '0.0';
+  const passRate = latest.cases ? ((latest.passedCases / latest.cases) * 100).toFixed(1) : '0.0';
+  const passTargetMet = Number(passRate) >= 100;
   const openIssues = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status));
   const highIssues = openIssues.filter((item) => item.severity === 'HIGH');
   const acceptedIssues = issues.filter((item) => item.status === 'ACCEPTED');
@@ -104,7 +105,7 @@ export default function Overview({
               ? '执行中'
               : `${latest.passed}/${latest.passed + latest.failed + latest.error}`
           }
-          sub={`${latest.id} · 一致性结果通过率`}
+          sub={`${latest.id} · 查询实现项通过率`}
           icon="play"
           tone="indigo"
         />
@@ -145,7 +146,9 @@ export default function Overview({
             <span>
               <i className="legend-dot tone-amber" /> 有失败
             </span>
-            <span className="muted">最近一次 {passRate}%，未达到 100% 验收目标</span>
+            <span className="muted">
+              最近一次 {passRate}%，{passTargetMet ? '已达到 100% 用例目标' : '未达到 100% 用例目标'}
+            </span>
           </div>
         </Card>
 
@@ -167,8 +170,10 @@ export default function Overview({
           </div>
           <div className="engine-foot">
             <div>
-              <span>Hive 模式</span>
-              <strong>单机 Spark 3.5.1</strong>
+              <span>在线引擎</span>
+              <strong>
+                {engines.filter((engine) => engine.status === 'UP').length}/{engines.length}
+              </strong>
             </div>
             <div>
               <span>契约版本</span>
@@ -228,11 +233,11 @@ export default function Overview({
                     <td>
                       <div className="case-cell">
                         <span>
-                          {run.passed}/{run.cases}
+                          {run.passedCases}/{run.cases}
                         </span>
                         <Progress
-                          value={run.cases ? (run.passed / run.cases) * 100 : 0}
-                          tone={run.failed ? 'amber' : 'green'}
+                          value={run.cases ? (run.passedCases / run.cases) * 100 : 0}
+                          tone={run.failedCases ? 'amber' : 'green'}
                         />
                       </div>
                     </td>

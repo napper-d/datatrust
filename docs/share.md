@@ -38,7 +38,7 @@ Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `f
 | POST | `/api/system/choose-directory` · `/choose-file` | 由后端在本机桌面弹出原生选择框，返回 `{selected, path?}` |
 | POST | `/api/system/open-directory` | 在系统文件管理器中打开目录 |
 | POST | `/api/runs` | 创建运行，返回 202；缺省用最近导入的套件 |
-| GET | `/api/runs` | 最近运行（含 `gate / passed / failed / error / engines` 汇总） |
+| GET | `/api/runs` | 最近运行（含 `gate / passed / failed / error / passedCases / failedCases / errorCases / engines` 汇总；前者按实现项、后者按用例） |
 | GET | `/api/runs/{id}` | 摘要 + 进度 + 各状态计数 |
 | GET | `/api/runs/{id}/results` | 逐条结果 |
 | GET | `/api/runs/{id}/diff` | 按用例聚合的跨引擎差异视图（golden 与各引擎并排）；无差异时为空数组 |
