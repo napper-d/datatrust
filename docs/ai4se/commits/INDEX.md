@@ -1,7 +1,7 @@
 # 被引用 commit 的 `git show` 存档
 
 > 由 `scripts/export_ai4se_commits.py` 生成，请勿手改；交付前重新运行即可刷新。
-> 覆盖范围：`HEAD` 可达的全部 66 个 commit（截至生成时）。
+> 覆盖范围：`HEAD` 可达的全部 69 个 commit（截至生成时）。
 > 每个文件是对应 commit 的完整 `git show --format=fuller --stat --patch` 输出；
 > 合并提交使用 `-m --first-parent`，展示相对第一父提交带进来的改动。
 
@@ -73,3 +73,6 @@
 | [`81e6373`](81e6373.txt) | 2026-12-22 | docs(ai4se): record overview pass-rate denominator fix | — |
 | [`163bec8`](163bec8.txt) | 2026-12-22 | feat(report): 单次运行 JSON/Markdown 报告导出（A2） | m1.md、stages.md |
 | [`8fc2c35`](8fc2c35.txt) | 2026-12-22 | docs(report): 同步 A2 报告导出契约、手册、测试清单与 AI4SE 记录 | — |
+| [`d03780d`](d03780d.txt) | 2026-12-22 | docs(ai4se): regenerate commit archive after A2 | — |
+| [`f3d6902`](f3d6902.txt) | 2026-12-22 | fix(ui): 简化数据集与契约页装载区并改用现代文件夹选择框 | m1.md |
+| [`960a0be`](960a0be.txt) | 2026-12-22 | docs(ui): 同步数据集与契约页易用性调整的说明与测试清单 | — |
