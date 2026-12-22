@@ -1,0 +1,1583 @@
+commit 163bec8cbb01b277ce305454f10ffb5859e1dbf7
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Tue Dec 22 20:36:21 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Tue Dec 22 20:36:21 2026 +0800
+
+    feat(report): 单次运行 JSON/Markdown 报告导出（A2）
+    
+    - 新增 ReportRenderer SPI 与 JsonReportRenderer / MarkdownReportRenderer
+    - ReportService 按运行聚合 test_result / assertion_result / gate_result / issue，
+      每次导出重新渲染并 upsert report 表同一 (run_id, format) 行
+    - GET /api/reports/{runId}?format=json|md：默认 json；Content-Type 与
+      Content-Disposition 文件名按格式设置；未知运行 404、非法格式 400
+    - 运行抽屉与证据页占位「导出证据包」替换为「导出 JSON」「导出 Markdown」
+    - 测试：ReportServiceTest、MarkdownReportRendererTest、SuiteAndRunApiTest
+      端到端导出/负向/重复导出
+---
+ .../datatrust/report/JsonReportRenderer.java       |  34 +++
+ .../datatrust/report/MarkdownReportRenderer.java   | 243 +++++++++++++++++
+ .../java/com/example/datatrust/report/README.md    |  53 ++--
+ .../com/example/datatrust/report/ReportExport.java |  15 +
+ .../com/example/datatrust/report/ReportModel.java  | 110 ++++++++
+ .../example/datatrust/report/ReportRenderer.java   |  13 +
+ .../example/datatrust/report/ReportService.java    | 302 +++++++++++++++++++++
+ .../example/datatrust/web/ReportController.java    |  42 +++
+ .../report/MarkdownReportRendererTest.java         | 126 +++++++++
+ .../datatrust/report/ReportServiceTest.java        | 249 +++++++++++++++++
+ .../example/datatrust/web/SuiteAndRunApiTest.java  |  87 ++++++
+ frontend/src/api/client.js                         |  33 +++
+ frontend/src/pages/Evidence.jsx                    |  31 ++-
+ frontend/src/pages/Runs.jsx                        |  29 +-
+ 14 files changed, 1339 insertions(+), 28 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/report/JsonReportRenderer.java b/backend/src/main/java/com/example/datatrust/report/JsonReportRenderer.java
+new file mode 100644
+index 0000000..4cbdabe
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/report/JsonReportRenderer.java
+@@ -0,0 +1,34 @@
++package com.example.datatrust.report;
++
++import com.fasterxml.jackson.core.JsonProcessingException;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.databind.SerializationFeature;
++import org.springframework.stereotype.Component;
++
++/**
++ * 机器可读的 JSON 报告。字段顺序与 {@link ReportModel} 一致，输出 UTF-8 文本。
++ */
++@Component
++public class JsonReportRenderer implements ReportRenderer {
++
++    private final ObjectMapper json;
++
++    public JsonReportRenderer(ObjectMapper json) {
++        // 报告里时间统一写成 ISO-8601 字符串，不依赖调用方 ObjectMapper 的日期配置
++        this.json = json.copy().disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
++    }
++
++    @Override
++    public String format() {
++        return "json";
++    }
++
++    @Override
++    public String render(ReportModel model) {
++        try {
++            return json.writerWithDefaultPrettyPrinter().writeValueAsString(model) + "\n";
++        } catch (JsonProcessingException ex) {
++            throw new IllegalStateException("报告 JSON 渲染失败", ex);
++        }
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/report/MarkdownReportRenderer.java b/backend/src/main/java/com/example/datatrust/report/MarkdownReportRenderer.java
+new file mode 100644
+index 0000000..c690a51
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/report/MarkdownReportRenderer.java
+@@ -0,0 +1,243 @@
++package com.example.datatrust.report;
++
++import com.example.datatrust.gate.GateReason;
++import com.example.datatrust.web.dto.GateView;
++import java.time.Instant;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import org.springframework.stereotype.Component;
++
++/**
++ * 人读的 Markdown 报告：单次运行摘要、一致性结果、可靠性断言、关联问题单与范围说明。
++ */
++@Component
++public class MarkdownReportRenderer implements ReportRenderer {
++
++    private static final int MAX_GATE_REASONS = 6;
++    private static final int MAX_ISSUES = 12;
++    private static final List<String> KNOWN_SOURCES = List.of("LIVE", "RECORDED", "SYNTHETIC");
++
++    @Override
++    public String format() {
++        return "md";
++    }
++
++    @Override
++    public String render(ReportModel model) {
++        StringBuilder out = new StringBuilder(8192);
++        ReportModel.RunInfo run = model.run();
++        GateView gate = model.gate();
++        ReportModel.Summary summary = model.summary();
++        List<ReportModel.ReliabilityRow> reliability = model.reliability();
++        boolean allSample = !reliability.isEmpty()
++                && reliability.stream().allMatch(row -> "sample".equals(row.scope()));
++
++        out.append("# DataTrust 验收报告 · 运行 #").append(run.id()).append("\n\n");
++        out.append("| 项目 | 值 |\n|---|---|\n");
++        out.append("| 套件 / 契约版本 | ")
++                .append(cell(dash(run.suiteName()) + " @ " + dash(run.contractVersion()))).append(" |\n");
++        out.append("| 触发方式 | ")
++                .append(cell(dash(run.trigger()) + "（构建 " + dash(run.sutBuild())
++                        + " · 提交 " + dash(run.sutCommit()) + "）"))
++                .append(" |\n");
++        out.append("| 运行状态 | ")
++                .append(cell(dash(run.status()) + "（" + run.completedCases() + "/" + run.totalCases() + " 用例完成）"))
++                .append(" |\n");
++        if (gate == null) {
++            out.append("| Gate 结论 | 尚未评估 |\n");
++            out.append("| 判定时间 | — |\n");
++        } else {
++            out.append("| Gate 结论 | **").append(dash(gate.decision())).append("**（")
++                    .append(cell(dash(gate.label()))).append(" · 评分 ").append(gate.score()).append("） |\n");
++            out.append("| 判定时间 | ").append(dash(formatInstant(gate.decidedAt()))).append(" |\n");
++        }
++        out.append("| 报告生成时间 | ").append(dash(formatInstant(model.generatedAt()))).append(" |\n\n");
++
++        out.append("## 1. 结论摘要\n\n");
++        out.append("| 维度 | 通过 / 总数 | 说明 |\n|---|---|---|\n");
++        out.append("| 一致性（CONFORMANCE） | ").append(summary.conformancePassed())
++                .append(" / ").append(summary.conformanceTotal())
++                .append(" | 每个查询实现 vs golden（共 ").append(summary.conformanceTotal()).append(" 个实现项） |\n");
++        String reliabilityNote;
++        if (allSample) {
++            reliabilityNote = "抽样库 smoke，`scope: sample`，不参与 100% 契约口径";
++        } else if (reliability.isEmpty()) {
++            reliabilityNote = "本次运行没有可靠性断言结果";
++        } else {
++            reliabilityNote = "样本范围见 §3 各条的 `scope` 字段";
++        }
++        out.append("| 可靠性（RELIABILITY） | ").append(summary.reliabilityPassed())
++                .append(" / ").append(summary.reliabilityTotal())
++                .append(" | ").append(reliabilityNote).append(" |\n\n");
++        out.append("用例：").append(run.passedCases()).append(" 通过 / ").append(run.failedCases())
++                .append(" 失败 / ").append(run.errorCases()).append(" 错误（共 ")
++                .append(run.totalCases()).append(" 条契约用例）\n\n");
++        out.append("证据来源：").append(evidenceSourceLine(summary.evidenceSources()))
++                .append("（SYNTHETIC 不得进入验收运行）\n\n");
++        appendGateReasons(out, gate);
++
++        List<ReportModel.ConformanceRow> conformance = model.conformance();
++        out.append("## 2. 一致性结果（").append(conformance.size()).append(" 个实现）\n\n");
++        if (conformance.isEmpty()) {
++            out.append("本次运行没有一致性结果。\n\n");
++        } else {
++            out.append("| 契约 | 标题 | 引擎 | 结果 | 证据 | 行数 | 耗时 | golden |\n");
++            out.append("|---|---|---|---|---|---|---|---|\n");
++            for (ReportModel.ConformanceRow row : conformance) {
++                out.append("| ").append(cell(dash(row.caseId())))
++                        .append(" | ").append(cell(dash(row.title())))
++                        .append(" | ").append(cell(dash(row.engine())))
++                        .append(" | ").append(cell(dash(row.status())))
++                        .append(" | ").append(cell(dash(row.evidenceSource())))
++                        .append(" | ").append(row.rowCount() == null ? "—" : row.rowCount())
++                        .append(" | ").append(row.elapsedMs() == null ? "—" : row.elapsedMs() + " ms")
++                        .append(" | ").append(cell(dash(row.goldenVersion())))
++                        .append(" |\n");
++            }
++            out.append("\n");
++            List<ReportModel.ConformanceRow> errors = conformance.stream()
++                    .filter(row -> row.errorMessage() != null && !row.errorMessage().isBlank())
++                    .toList();
++            if (!errors.isEmpty()) {
++                out.append("### 执行错误明细\n\n");
++                for (ReportModel.ConformanceRow row : errors) {
++                    out.append("- `").append(singleLine(row.caseId())).append("` on `")
++                            .append(singleLine(row.engine())).append("`：")
++                            .append(singleLine(row.errorMessage())).append("\n");
++                }
++                out.append("\n");
++            }
++        }
++
++        out.append("## 3. 可靠性断言（").append(reliability.size()).append(" 条");
++        if (allSample) {
++            out.append("，scope = sample");
++        }
++        out.append("）\n\n");
++        if (reliability.isEmpty()) {
++            out.append("本次运行没有可靠性断言结果。\n\n");
++        } else {
++            out.append("| 规则 | 类型 | 目标 | 严重级别 | 结果 | 实际值 | 阈值 | 样本行数 |\n");
++            out.append("|---|---|---|---|---|---|---|---|\n");
++            for (ReportModel.ReliabilityRow row : reliability) {
++                out.append("| ").append(cell(dash(row.ruleId())))
++                        .append(" | ").append(cell(dash(row.ruleType())))
++                        .append(" | ").append(cell(dash(row.target())))
++                        .append(" | ").append(cell(dash(row.severity())))
++                        .append(" | ").append(cell(dash(row.status())))
++                        .append(" | ").append(cell(dash(row.observed())))
++                        .append(" | ").append(cell(dash(row.threshold())))
++                        .append(" | ").append(row.sampleSize() == null ? "—" : row.sampleSize())
++                        .append(" |\n");
++            }
++            out.append("\n");
++        }
++
++        List<ReportModel.IssueRow> issues = model.issues();
++        out.append("## 4. 本次运行关联的问题单\n\n");
++        if (issues.isEmpty()) {
++            out.append("本次运行没有关联问题单。\n\n");
++        } else {
++            out.append("| 问题 | 契约 | 引擎 | 严重级别 | 状态 | 标题 | 来源 |\n");
++            out.append("|---|---|---|---|---|---|---|\n");
++            for (ReportModel.IssueRow issue : issues.stream().limit(MAX_ISSUES).toList()) {
++                out.append("| ").append(issueLabel(issue.id()))
++                        .append(" | ").append(cell(dash(issue.caseId())))
++                        .append(" | ").append(cell(dash(issue.engine())))
++                        .append(" | ").append(cell(dash(issue.severity())))
++                        .append(" | ").append(cell(dash(issue.status())))
++                        .append(" | ").append(cell(dash(issue.title())))
++                        .append(" | ").append("manual".equals(issue.source()) ? "人工" : "自动")
++                        .append(" |\n");
++            }
++            if (issues.size() > MAX_ISSUES) {
++                out.append("| …… | | | | | 其余 ").append(issues.size() - MAX_ISSUES).append(" 条 | |\n");
++            }
++            out.append("\n");
++        }
++
++        out.append("## 5. 报告范围说明\n\n");
++        out.append("- 粒度：一次运行（run #").append(run.id()).append("）；不跨运行汇总。\n");
++        out.append("- 数据：全部来自本次运行的 `test_result`、`assertion_result`、`gate_result`、`issue`。\n");
++        out.append("- 证据来源如实记录（LIVE / RECORDED / SYNTHETIC），不把 RECORDED 写成 LIVE。\n");
++        if (allSample) {
++            out.append("- 可靠性断言在抽样库上执行（`scope: sample`），不参与 100% 契约验收口径。\n");
++        } else if (reliability.isEmpty()) {
++            out.append("- 本次运行没有可靠性断言结果。\n");
++        } else {
++            out.append("- 可靠性断言的样本范围见各条 `scope` 字段。\n");
++        }
++        out.append("- 不含：证据包 ZIP、原始差异明细导出、性能观测（observation）。\n");
++        return out.toString();
++    }
++
++    private static void appendGateReasons(StringBuilder out, GateView gate) {
++        if (gate == null) {
++            out.append("Gate 尚未评估（没有 gate_result 记录）。\n\n");
++            return;
++        }
++        List<GateReason> reasons = gate.reasons() == null ? List.of() : gate.reasons();
++        if (reasons.isEmpty()) {
++            out.append("Gate 无阻断或告警理由。\n\n");
++            return;
++        }
++        Map<String, Integer> counts = gate.counts() == null ? Map.of() : gate.counts();
++        int blockers = counts.getOrDefault("BLOCKER", 0);
++        int warnings = counts.getOrDefault("WARNING", 0);
++        out.append("### Gate 理由（").append(blockers).append(" BLOCKER / ")
++                .append(warnings).append(" WARNING");
++        if (reasons.size() > MAX_GATE_REASONS) {
++            out.append("，节选前 ").append(MAX_GATE_REASONS).append(" 条");
++        }
++        out.append("）\n\n");
++        for (GateReason reason : reasons.stream().limit(MAX_GATE_REASONS).toList()) {
++            out.append("- `").append(dash(reason.severity())).append("` ")
++                    .append(dash(reason.code())).append("：")
++                    .append(singleLine(reason.message())).append("\n");
++        }
++        if (reasons.size() > MAX_GATE_REASONS) {
++            out.append("- ……其余 ").append(reasons.size() - MAX_GATE_REASONS)
++                    .append(" 条见 JSON 的 `gate.reasons`\n");
++        }
++        out.append("\n");
++    }
++
++    private static String evidenceSourceLine(Map<String, Integer> sources) {
++        Map<String, Integer> safe = sources == null ? Map.of() : sources;
++        List<String> parts = new ArrayList<>();
++        for (String key : KNOWN_SOURCES) {
++            parts.add(key + " " + safe.getOrDefault(key, 0));
++        }
++        safe.forEach((key, value) -> {
++            if (!KNOWN_SOURCES.contains(key)) {
++                parts.add(key + " " + value);
++            }
++        });
++        return String.join(" · ", parts);
++    }
++
++    private static String formatInstant(Instant instant) {
++        return instant == null ? "—" : instant.toString();
++    }
++
++    private static String dash(String value) {
++        return value == null || value.isBlank() ? "—" : value;
++    }
++
++    private static String singleLine(String value) {
++        if (value == null) {
++            return "—";
++        }
++        return value.replace("\r", " ").replace("\n", " ").trim();
++    }
++
++    private static String cell(String value) {
++        return singleLine(value).replace("|", "\\|");
++    }
++
++    private static String issueLabel(Long id) {
++        return id == null ? "—" : String.format(Locale.ROOT, "ISS-%03d", id);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/report/README.md b/backend/src/main/java/com/example/datatrust/report/README.md
+index 6e3fde6..ce6a8df 100644
+--- a/backend/src/main/java/com/example/datatrust/report/README.md
++++ b/backend/src/main/java/com/example/datatrust/report/README.md
+@@ -1,40 +1,45 @@
+ # report — 报告渲染与导出
+ 
+-> Owner：**M1**（SPI / 通用渲染）；**M2**（质量报告渲染）
++> Owner：**M1** ｜ 更新：2026-12-22（A2）
+ 
+ ## 职责
+ 
+-- `ReportRenderer` SPI：输入一次运行的聚合结果，输出报告。
+-- 格式：`quality_report.json`、Markdown、CSV 摘要、JUnit XML。
+-- 质量报告与 ETL `docs/05` 的 schema 兼容，便于回填。
+-- 报告元数据：数据版本、引擎版本、查询版本、运行时间、Gate 结论。
+-- 导出目录由配置决定，默认 `out/reports/{runId}/`。
++- `ReportRenderer` SPI：输入一次运行的聚合模型 `ReportModel`，输出报告文本。
++- `ReportService`：按 `runId` 聚合本次运行的 `test_result`、`assertion_result`、`gate_result` 与关联 `issue`，选择渲染器，并把结果 upsert 到 `report` 表（`UNIQUE (run_id, format)`，每个运行 + 格式只保留一行快照）。
++- `ReportController`：`GET /api/reports/{runId}?format=json|md`（默认 `json`）。
++  - JSON → `application/json;charset=UTF-8`；Markdown → `text/markdown;charset=UTF-8`。
++  - `Content-Disposition: attachment; filename="datatrust-run-<runId>.<format>"`。
++  - 未知运行 → 404 `NOT_FOUND`；非法 `format` → 400 `INVALID_REQUEST`（`details.allowed = ["json", "md"]`）。
++- 前端：运行抽屉底部与证据页右上角的「导出 JSON」/「导出 Markdown」调用该端点并下载文件。
+ 
+-## 产物
++## 当前格式（v1，仅两种）
+ 
+-| 文件 | 内容 |
+-|---|---|
+-| `quality_report.json` | 24 项断言 + 查询一致性摘要 |
+-| `comparison_summary.csv` | 用例 × 引擎的通过/失败/耗时 |
+-| `run_manifest.json` | 版本、哈希、配置快照 |
+-| `junit.xml` | CI 可读 |
+-| `report.md` | 人读摘要 |
++| 格式 | 渲染器 | 内容 |
++|---|---|---|
++| `json` | `JsonReportRenderer` | 顶层 `schemaVersion(1.0) / generatedAt / run / gate / summary / conformance / reliability / issues / notes` |
++| `md` | `MarkdownReportRenderer` | 标题 `DataTrust 验收报告 · 运行 #<id>`、元信息表、结论摘要、一致性结果、可靠性断言、关联问题单、报告范围说明 |
+ 
+-## 原则
++字段与 Markdown 章节的权威定义见 [`docs/contracts.md`](../../../../../../../../docs/contracts.md) §9.8；手动验收步骤见 [`docs/test-flow.md`](../../../../../../../../docs/test-flow.md) §3。
+ 
+-- 报告只陈述事实：通过、失败、跳过、证据来源（`LIVE` / `RECORDED`）标记。
+-- 不把 `RECORDED` 结果写成 `LIVE` 结果。
+-- 不修改 ETL 仓库，导出到独立目录。
++## 范围与原则
+ 
+-## 第一周
++- 粒度：**一次运行**，不跨运行汇总。
++- 每次导出按当前数据重新渲染，并覆盖 `report` 表中同一 `(run_id, format)` 行；不追加历史版本。
++- 证据来源如实记录 `LIVE / RECORDED / SYNTHETIC`，不把 `RECORDED` 写成 `LIVE`；`SYNTHETIC` 不得进入验收运行。
++- 未评估 Gate 的运行也可导出：`gate` 为 `null`，Markdown 写「尚未评估」。
++- 报告只陈述事实：通过、失败、错误、跳过、证据来源、Gate 结论与理由。
+ 
+-- D5：SPI + Markdown 骨架。
++## 明确不做
+ 
+-## DoD
++- 证据包 ZIP、原始差异明细导出、性能观测（observation）导出。
++- PDF、CSV 摘要、JUnit XML（`ReportRenderer` 预留了扩展点，但当前只注册 `json` / `md`）。
++- 导出目录 `out/reports/{runId}/`（改为落元数据库 `report` 表；下载由浏览器/客户端处理）。
+ 
+-- 一次运行能导出完整报告包。
+-- 报告字段有 schema 校验。
+-- 报告可直接用于最终文档。
++## 测试
++
++- `ReportServiceTest`：默认 JSON、Markdown 重渲染并更新同一行、非法格式 400、未知运行 404。
++- `MarkdownReportRendererTest`：表格转义、Gate 理由与问题单截断、空报告降级。
++- `SuiteAndRunApiTest`：端到端导出 JSON/Markdown 的响应头与内容、重复导出只保留一行、404/400。
+ 
+ ## 相关
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/report/ReportExport.java b/backend/src/main/java/com/example/datatrust/report/ReportExport.java
+new file mode 100644
+index 0000000..df4630c
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/report/ReportExport.java
+@@ -0,0 +1,15 @@
++package com.example.datatrust.report;
++
++import java.time.Instant;
++
++/**
++ * 一次报告导出的结果：正文与下载所需的元信息。
++ */
++public record ReportExport(
++        String format,
++        String contentType,
++        String filename,
++        String content,
++        Instant generatedAt
++) {
++}
+diff --git a/backend/src/main/java/com/example/datatrust/report/ReportModel.java b/backend/src/main/java/com/example/datatrust/report/ReportModel.java
+new file mode 100644
+index 0000000..53a53b0
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/report/ReportModel.java
+@@ -0,0 +1,110 @@
++package com.example.datatrust.report;
++
++import com.example.datatrust.web.dto.GateView;
++import com.fasterxml.jackson.databind.JsonNode;
++import java.time.Instant;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * 一次运行报告的只读聚合模型。JSON 与 Markdown 渲染器共用，字段只增不改。
++ *
++ * <p>粒度固定为单次运行（{@code runId}），不跨运行汇总；所有内容都来自该次运行的
++ * {@code test_result}、{@code assertion_result}、{@code gate_result} 与关联的 {@code issue}。
++ */
++public record ReportModel(
++        String schemaVersion,
++        Instant generatedAt,
++        RunInfo run,
++        GateView gate,
++        Summary summary,
++        List<ConformanceRow> conformance,
++        List<ReliabilityRow> reliability,
++        List<IssueRow> issues,
++        List<String> notes
++) {
++
++    public record RunInfo(
++            Long id,
++            Long suiteId,
++            String suiteName,
++            String status,
++            String trigger,
++            String contractVersion,
++            String sutBuild,
++            String sutCommit,
++            int totalCases,
++            int completedCases,
++            int passedCases,
++            int failedCases,
++            int errorCases,
++            int passedImplementations,
++            int failedImplementations,
++            int errorImplementations,
++            List<String> engines,
++            Instant createdAt,
++            Instant startedAt,
++            Instant finishedAt
++    ) {
++    }
++
++    public record Summary(
++            int conformancePassed,
++            int conformanceTotal,
++            int reliabilityPassed,
++            int reliabilityTotal,
++            Map<String, Integer> evidenceSources,
++            int issuesTotal,
++            int blockers,
++            int warnings
++    ) {
++    }
++
++    public record ConformanceRow(
++            Long resultId,
++            String caseId,
++            String title,
++            String engine,
++            String status,
++            String layer,
++            String evidenceSource,
++            Integer rowCount,
++            Long elapsedMs,
++            String goldenVersion,
++            boolean truncated,
++            String errorMessage
++    ) {
++    }
++
++    public record ReliabilityRow(
++            Long id,
++            String ruleId,
++            String ruleType,
++            String target,
++            String severity,
++            String status,
++            String observed,
++            String threshold,
++            Integer sampleSize,
++            String scope,
++            String message,
++            JsonNode actualValue,
++            JsonNode evidence
++    ) {
++    }
++
++    public record IssueRow(
++            Long id,
++            String caseId,
++            String engine,
++            String severity,
++            String status,
++            String title,
++            String source,
++            Long firstSeenRun,
++            Long lastSeenRun,
++            Instant createdAt,
++            Instant updatedAt
++    ) {
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/report/ReportRenderer.java b/backend/src/main/java/com/example/datatrust/report/ReportRenderer.java
+new file mode 100644
+index 0000000..d4b26b9
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/report/ReportRenderer.java
+@@ -0,0 +1,13 @@
++package com.example.datatrust.report;
++
++/**
++ * 报告格式 SPI：新增格式只需实现该接口并注册为 Spring Bean。
++ */
++public interface ReportRenderer {
++
++    /** 稳定的格式标识，也是 {@code report.format} 与查询参数 {@code format} 的取值。 */
++    String format();
++
++    /** 渲染一次运行的完整报告文本。 */
++    String render(ReportModel model);
++}
+diff --git a/backend/src/main/java/com/example/datatrust/report/ReportService.java b/backend/src/main/java/com/example/datatrust/report/ReportService.java
+new file mode 100644
+index 0000000..19ba7d7
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/report/ReportService.java
+@@ -0,0 +1,302 @@
++package com.example.datatrust.report;
++
++import com.example.datatrust.gate.GateService;
++import com.example.datatrust.issue.IssueService;
++import com.example.datatrust.suite.QueryCase;
++import com.example.datatrust.suite.QueryCaseRepository;
++import com.example.datatrust.suite.RunService;
++import com.example.datatrust.web.ApiException;
++import com.example.datatrust.web.ErrorCode;
++import com.example.datatrust.web.dto.AssertionResultView;
++import com.example.datatrust.web.dto.GateView;
++import com.example.datatrust.web.dto.IssueView;
++import com.example.datatrust.web.dto.RunResultView;
++import com.example.datatrust.web.dto.RunSummary;
++import com.fasterxml.jackson.databind.JsonNode;
++import java.time.Instant;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.function.Function;
++import java.util.stream.Collectors;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * 报告导出：按单次运行聚合证据，交给 {@link ReportRenderer} 渲染，并按
++ * {@code (run_id, format)} 覆盖保存到 {@code report} 表。
++ *
++ * <p>每次导出都按当前数据重新渲染；同一个运行 + 格式只保留一行快照。
++ */
++@Service
++public class ReportService {
++
++    public static final String SCHEMA_VERSION = "1.0";
++    public static final String FORMAT_JSON = "json";
++    public static final String FORMAT_MD = "md";
++    private static final String JSON_CONTENT_TYPE = "application/json;charset=UTF-8";
++    private static final String MARKDOWN_CONTENT_TYPE = "text/markdown;charset=UTF-8";
++
++    private final RunService runs;
++    private final QueryCaseRepository cases;
++    private final IssueService issues;
++    private final GateService gates;
++    private final ReportRepository reports;
++    private final Map<String, ReportRenderer> renderers;
++
++    public ReportService(
++            RunService runs,
++            QueryCaseRepository cases,
++            IssueService issues,
++            GateService gates,
++            ReportRepository reports,
++            List<ReportRenderer> renderers) {
++        this.runs = runs;
++        this.cases = cases;
++        this.issues = issues;
++        this.gates = gates;
++        this.reports = reports;
++        this.renderers = renderers.stream()
++                .collect(Collectors.toUnmodifiableMap(ReportRenderer::format, Function.identity()));
++    }
++
++    @Transactional
++    public ReportExport export(long runId, String rawFormat) {
++        String format = normalizeFormat(rawFormat);
++        ReportRenderer renderer = renderers.get(format);
++        ReportModel model = assemble(runId);
++        String content = renderer.render(model);
++
++        Report row = reports.findByRunIdAndFormat(runId, format).orElseGet(Report::new);
++        row.setRunId(runId);
++        row.setFormat(format);
++        row.setContent(content);
++        row.setCreatedAt(model.generatedAt());
++        reports.save(row);
++
++        return new ReportExport(
++                format,
++                FORMAT_MD.equals(format) ? MARKDOWN_CONTENT_TYPE : JSON_CONTENT_TYPE,
++                "datatrust-run-" + runId + "." + format,
++                content,
++                model.generatedAt());
++    }
++
++    private String normalizeFormat(String rawFormat) {
++        String format = rawFormat == null || rawFormat.isBlank()
++                ? FORMAT_JSON
++                : rawFormat.trim().toLowerCase(Locale.ROOT);
++        if (!renderers.containsKey(format)) {
++            throw new ApiException(ErrorCode.INVALID_REQUEST,
++                    "format 只能是 json / md，收到：" + rawFormat,
++                    Map.of("format", rawFormat == null ? "" : rawFormat,
++                            "allowed", List.of(FORMAT_JSON, FORMAT_MD)));
++        }
++        return format;
++    }
++
++    private ReportModel assemble(long runId) {
++        RunSummary run = runs.summary(runId);
++        List<RunResultView> results = runs.results(runId);
++        List<AssertionResultView> assertionViews = runs.assertions(runId);
++        GateView gate = gates.latest(runId).orElse(null);
++        Long boxedRunId = runId;
++
++        Map<String, QueryCase> caseByQueryId = cases.findBySuiteIdOrderByQueryIdAsc(run.suiteId()).stream()
++                .collect(Collectors.toMap(QueryCase::getQueryId, Function.identity(), (a, b) -> a));
++
++        List<ReportModel.ConformanceRow> conformance = results.stream()
++                .sorted(Comparator.comparing(RunResultView::caseId).thenComparing(RunResultView::engine))
++                .map(row -> {
++                    QueryCase queryCase = caseByQueryId.get(row.caseId());
++                    return new ReportModel.ConformanceRow(
++                            row.id(),
++                            row.caseId(),
++                            queryCase == null ? null : queryCase.getTitle(),
++                            row.engine(),
++                            row.status(),
++                            row.layer(),
++                            row.evidenceSource(),
++                            row.rowCount(),
++                            row.elapsedMs(),
++                            row.goldenVersion(),
++                            row.truncated(),
++                            row.errorMessage());
++                })
++                .toList();
++
++        List<ReportModel.ReliabilityRow> reliability = assertionViews.stream()
++                .map(this::toReliabilityRow)
++                .toList();
++
++        List<ReportModel.IssueRow> runIssues = issues.list(null, null, null).stream()
++                .filter(issue -> boxedRunId.equals(issue.firstSeenRun()) || boxedRunId.equals(issue.lastSeenRun()))
++                .map(this::toIssueRow)
++                .toList();
++
++        int conformancePassed = 0;
++        int conformanceTotal = 0;
++        int reliabilityPassed = 0;
++        int reliabilityTotal = 0;
++        Map<String, Integer> evidenceSources = new LinkedHashMap<>();
++        evidenceSources.put("LIVE", 0);
++        evidenceSources.put("RECORDED", 0);
++        evidenceSources.put("SYNTHETIC", 0);
++        for (RunResultView row : results) {
++            if ("RELIABILITY".equals(row.layer())) {
++                reliabilityTotal++;
++                if ("PASS".equals(row.status())) {
++                    reliabilityPassed++;
++                }
++            } else {
++                conformanceTotal++;
++                if ("PASS".equals(row.status())) {
++                    conformancePassed++;
++                }
++            }
++            String source = row.evidenceSource() == null || row.evidenceSource().isBlank()
++                    ? "UNKNOWN"
++                    : row.evidenceSource();
++            evidenceSources.merge(source, 1, Integer::sum);
++        }
++        for (AssertionResultView assertion : assertionViews) {
++            reliabilityTotal++;
++            if ("PASS".equals(assertion.status())) {
++                reliabilityPassed++;
++            }
++        }
++
++        int blockers = 0;
++        int warnings = 0;
++        if (gate != null && gate.counts() != null) {
++            blockers = gate.counts().getOrDefault("BLOCKER", 0);
++            warnings = gate.counts().getOrDefault("WARNING", 0);
++        }
++
++        Instant generatedAt = Instant.now();
++        ReportModel.RunInfo runInfo = new ReportModel.RunInfo(
++                run.id(),
++                run.suiteId(),
++                run.suiteName(),
++                run.status(),
++                run.trigger(),
++                run.contractVersion(),
++                run.sutBuild(),
++                run.sutCommit(),
++                run.totalCases(),
++                run.completedCases(),
++                run.passedCases(),
++                run.failedCases(),
++                run.errorCases(),
++                run.passed(),
++                run.failed(),
++                run.error(),
++                run.engines(),
++                run.createdAt(),
++                run.startedAt(),
++                run.finishedAt());
++        ReportModel.Summary summary = new ReportModel.Summary(
++                conformancePassed,
++                conformanceTotal,
++                reliabilityPassed,
++                reliabilityTotal,
++                evidenceSources,
++                runIssues.size(),
++                blockers,
++                warnings);
++        List<String> notes = buildNotes(runId, reliability);
++        return new ReportModel(
++                SCHEMA_VERSION,
++                generatedAt,
++                runInfo,
++                gate,
++                summary,
++                conformance,
++                reliability,
++                runIssues,
++                notes);
++    }
++
++    private ReportModel.ReliabilityRow toReliabilityRow(AssertionResultView assertion) {
++        JsonNode actual = assertion.actualValue();
++        JsonNode evidence = assertion.evidence();
++        return new ReportModel.ReliabilityRow(
++                assertion.id(),
++                assertion.ruleId(),
++                assertion.ruleType(),
++                assertion.target(),
++                assertion.severity(),
++                assertion.status(),
++                observed(actual, evidence),
++                text(evidence, "threshold"),
++                integer(evidence, "sampleSize"),
++                text(evidence, "scope"),
++                text(evidence, "message"),
++                actual,
++                evidence);
++    }
++
++    private ReportModel.IssueRow toIssueRow(IssueView issue) {
++        String source = "manual".equalsIgnoreCase(text(issue.detail(), "source")) ? "manual" : "auto";
++        return new ReportModel.IssueRow(
++                issue.id(),
++                issue.caseId(),
++                issue.engine(),
++                issue.severity(),
++                issue.status(),
++                issue.title(),
++                source,
++                issue.firstSeenRun(),
++                issue.lastSeenRun(),
++                issue.createdAt(),
++                issue.updatedAt());
++    }
++
++    private static String observed(JsonNode actual, JsonNode evidence) {
++        if (actual != null && actual.hasNonNull("value")) {
++            return actual.get("value").asText();
++        }
++        if (evidence != null && evidence.hasNonNull("observed")) {
++            return evidence.get("observed").asText();
++        }
++        return null;
++    }
++
++    private static String text(JsonNode node, String field) {
++        if (node == null || !node.hasNonNull(field)) {
++            return null;
++        }
++        String value = node.get(field).asText();
++        return value.isBlank() ? null : value;
++    }
++
++    private static Integer integer(JsonNode node, String field) {
++        if (node == null || !node.hasNonNull(field)) {
++            return null;
++        }
++        JsonNode value = node.get(field);
++        return value.isNumber() ? value.asInt() : null;
++    }
++
++    private static List<String> buildNotes(long runId, List<ReportModel.ReliabilityRow> reliability) {
++        List<String> notes = new ArrayList<>();
++        notes.add("粒度：一次运行（run #" + runId + "）；不跨运行汇总。");
++        notes.add("数据来源：本次运行的 test_result、assertion_result、gate_result 与 issue 记录。");
++        boolean allSample = !reliability.isEmpty()
++                && reliability.stream().allMatch(row -> "sample".equals(row.scope()));
++        if (allSample) {
++            notes.add("可靠性断言在抽样库上执行（scope = sample），不参与 100% 契约验收口径。");
++        } else if (reliability.isEmpty()) {
++            notes.add("本次运行没有可靠性断言结果。");
++        } else {
++            notes.add("可靠性断言的样本范围见各条 scope 字段。");
++        }
++        notes.add("证据来源如实记录（LIVE / RECORDED / SYNTHETIC），不把 RECORDED 写成 LIVE；SYNTHETIC 不得进入验收运行。");
++        notes.add("Gate 结论以 gate.decision 为准；score 与 label 仅用于展示。");
++        notes.add("不含：证据包 ZIP、原始差异明细导出、性能观测（observation）。");
++        return List.copyOf(notes);
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/web/ReportController.java b/backend/src/main/java/com/example/datatrust/web/ReportController.java
+new file mode 100644
+index 0000000..95519b9
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/web/ReportController.java
+@@ -0,0 +1,42 @@
++package com.example.datatrust.web;
++
++import com.example.datatrust.report.ReportExport;
++import com.example.datatrust.report.ReportService;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import org.springframework.http.HttpHeaders;
++import org.springframework.http.MediaType;
++import org.springframework.http.ResponseEntity;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RequestParam;
++import org.springframework.web.bind.annotation.RestController;
++
++/**
++ * 单次运行报告导出。{@code format} 支持 {@code json}（默认）与 {@code md}。
++ */
++@Tag(name = "reports")
++@RestController
++@RequestMapping("/api/reports")
++public class ReportController {
++
++    private final ReportService reports;
++
++    public ReportController(ReportService reports) {
++        this.reports = reports;
++    }
++
++    @Operation(summary = "导出单次运行报告（format=json|md，默认 json）")
++    @GetMapping("/{runId}")
++    public ResponseEntity<String> export(
++            @PathVariable long runId,
++            @RequestParam(required = false) String format) {
++        ReportExport report = reports.export(runId, format);
++        return ResponseEntity.ok()
++                .contentType(MediaType.parseMediaType(report.contentType()))
++                .header(HttpHeaders.CONTENT_DISPOSITION,
++                        "attachment; filename=\"" + report.filename() + "\"")
++                .body(report.content());
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/report/MarkdownReportRendererTest.java b/backend/src/test/java/com/example/datatrust/report/MarkdownReportRendererTest.java
+new file mode 100644
+index 0000000..c0d5349
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/report/MarkdownReportRendererTest.java
+@@ -0,0 +1,126 @@
++package com.example.datatrust.report;
++
++import static org.assertj.core.api.Assertions.assertThat;
++
++import com.example.datatrust.gate.GateReason;
++import com.example.datatrust.web.dto.GateView;
++import java.time.Instant;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import org.junit.jupiter.api.Test;
++
++class MarkdownReportRendererTest {
++
++    private final MarkdownReportRenderer renderer = new MarkdownReportRenderer();
++
++    @Test
++    void rendersSummaryTablesAndTruncatesLongLists() {
++        Instant now = Instant.parse("2026-12-22T12:00:00Z");
++        List<GateReason> reasons = new ArrayList<>();
++        for (int i = 1; i <= 8; i++) {
++            reasons.add(GateReason.blocker("CASE_FAILED", "B0" + i + " on hive 结果与 golden 不一致", Map.of()));
++        }
++        GateView gate = new GateView(
++                14L, "BLOCK", 63, "阻断", now, reasons, Map.of(),
++                Map.of("BLOCKER", 8, "WARNING", 0),
++                new GateView.LayerScore(2, 3), new GateView.LayerScore(1, 1));
++
++        List<ReportModel.IssueRow> issues = new ArrayList<>();
++        for (long i = 1; i <= 15; i++) {
++            issues.add(new ReportModel.IssueRow(
++                    i, "B0" + i, "hive", "HIGH", "OPEN", "问题 " + i,
++                    i == 1 ? "manual" : "auto", 14L, 14L, now, now));
++        }
++
++        ReportModel model = new ReportModel(
++                "1.0",
++                now,
++                new ReportModel.RunInfo(
++                        14L, 1L, "movie-dw", "SUCCESS", "MANUAL", "20261202", "p0", "abc1234",
++                        17, 17, 17, 0, 0, 3, 0, 0,
++                        List.of("postgres", "hive", "neo4j"), now, now, now.plusSeconds(40)),
++                gate,
++                new ReportModel.Summary(
++                        2, 3, 1, 1,
++                        Map.of("LIVE", 2, "RECORDED", 1, "SYNTHETIC", 0),
++                        15, 8, 0),
++                List.of(
++                        new ReportModel.ConformanceRow(
++                                1L, "B01", "年度|电影数\n标题", "hive", "ERROR", "CONFORMANCE", "LIVE",
++                                null, null, null, false, "case=B01, engine=HIVE: 连接失败\n重试后仍失败"),
++                        new ReportModel.ConformanceRow(
++                                2L, "B02", "年度评论量", "postgres", "PASS", "CONFORMANCE", "RECORDED",
++                                15, 13L, "20261202-sample", false, null)),
++                List.of(new ReportModel.ReliabilityRow(
++                        11L, "PK_product_asin", "UNIQUENESS", "product", "CRITICAL", "PASS",
++                        "0", "violations = 0", 10228, "sample", "ok", null, null)),
++                issues,
++                List.of("粒度：一次运行（run #14）；不跨运行汇总。"));
++
++        String markdown = renderer.render(model);
++
++        assertThat(markdown)
++                .startsWith("# DataTrust 验收报告 · 运行 #14\n")
++                .contains("| 套件 / 契约版本 | movie-dw @ 20261202 |")
++                .contains("| Gate 结论 | **BLOCK**（阻断 · 评分 63） |")
++                .contains("## 1. 结论摘要")
++                .contains("| 一致性（CONFORMANCE） | 2 / 3 |")
++                .contains("| 可靠性（RELIABILITY） | 1 / 1 |")
++                .contains("证据来源：LIVE 2 · RECORDED 1 · SYNTHETIC 0")
++                .contains("### Gate 理由（8 BLOCKER / 0 WARNING，节选前 6 条）")
++                .contains("- `BLOCKER` CASE_FAILED：B06 on hive 结果与 golden 不一致")
++                .doesNotContain("B07 on hive")
++                .contains("其余 2 条见 JSON 的 `gate.reasons`")
++                .contains("## 2. 一致性结果（2 个实现）")
++                .contains("| B01 | 年度\\|电影数 标题 | hive | ERROR | LIVE | — | — | — |")
++                .contains("### 执行错误明细")
++                .contains("- `B01` on `hive`：case=B01, engine=HIVE: 连接失败 重试后仍失败")
++                .contains("## 3. 可靠性断言（1 条，scope = sample）")
++                .contains("| PK_product_asin | UNIQUENESS | product | CRITICAL | PASS | 0 | violations = 0 | 10228 |")
++                .contains("## 4. 本次运行关联的问题单")
++                .contains("| ISS-001 | B01 | hive | HIGH | OPEN | 问题 1 | 人工 |")
++                .contains("| ISS-012 | B012 | hive | HIGH | OPEN | 问题 12 | 自动 |")
++                .doesNotContain("| ISS-013 |")
++                .contains("其余 3 条")
++                .contains("## 5. 报告范围说明");
++    }
++
++    @Test
++    void rendersEmptyReportWithoutGateResultsOrAssertions() {
++        Instant now = Instant.parse("2026-12-22T12:00:00Z");
++        ReportModel model = new ReportModel(
++                "1.0",
++                now,
++                new ReportModel.RunInfo(
++                        15L, 1L, "movie-dw", "PENDING", "CI", "20261202", null, null,
++                        17, 0, 0, 0, 0, 0, 0, 0,
++                        List.of(), now, null, null),
++                null,
++                new ReportModel.Summary(
++                        0, 0, 0, 0,
++                        new LinkedHashMap<>(Map.of("LIVE", 0, "RECORDED", 0, "SYNTHETIC", 0)),
++                        0, 0, 0),
++                List.of(),
++                List.of(),
++                List.of(),
++                List.of());
++
++        String markdown = renderer.render(model);
++
++        assertThat(markdown)
++                .startsWith("# DataTrust 验收报告 · 运行 #15")
++                .contains("| Gate 结论 | 尚未评估 |")
++                .contains("| 判定时间 | — |")
++                .contains("Gate 尚未评估（没有 gate_result 记录）。")
++                .contains("## 2. 一致性结果（0 个实现）")
++                .contains("本次运行没有一致性结果。")
++                .contains("## 3. 可靠性断言（0 条）")
++                .doesNotContain("scope = sample")
++                .contains("本次运行没有可靠性断言结果。")
++                .contains("## 4. 本次运行关联的问题单")
++                .contains("本次运行没有关联问题单。")
++                .contains("## 5. 报告范围说明");
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/report/ReportServiceTest.java b/backend/src/test/java/com/example/datatrust/report/ReportServiceTest.java
+new file mode 100644
+index 0000000..c10cfec
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/report/ReportServiceTest.java
+@@ -0,0 +1,249 @@
++package com.example.datatrust.report;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.verifyNoInteractions;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.gate.GateReason;
++import com.example.datatrust.gate.GateService;
++import com.example.datatrust.issue.IssueService;
++import com.example.datatrust.suite.QueryCase;
++import com.example.datatrust.suite.QueryCaseRepository;
++import com.example.datatrust.suite.RunService;
++import com.example.datatrust.web.ApiException;
++import com.example.datatrust.web.ErrorCode;
++import com.example.datatrust.web.dto.AssertionResultView;
++import com.example.datatrust.web.dto.GateView;
++import com.example.datatrust.web.dto.IssueView;
++import com.example.datatrust.web.dto.RunResultView;
++import com.example.datatrust.web.dto.RunSummary;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.time.Instant;
++import java.util.List;
++import java.util.Map;
++import java.util.Optional;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.mockito.ArgumentCaptor;
++
++class ReportServiceTest {
++
++    private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
++    private RunService runs;
++    private QueryCaseRepository cases;
++    private IssueService issues;
++    private GateService gates;
++    private ReportRepository reports;
++    private ReportService service;
++
++    @BeforeEach
++    void setUp() {
++        runs = mock(RunService.class);
++        cases = mock(QueryCaseRepository.class);
++        issues = mock(IssueService.class);
++        gates = mock(GateService.class);
++        reports = mock(ReportRepository.class);
++        service = new ReportService(
++                runs,
++                cases,
++                issues,
++                gates,
++                reports,
++                List.of(new JsonReportRenderer(json), new MarkdownReportRenderer()));
++    }
++
++    @Test
++    void exportsJsonByDefaultAndPersistsSnapshot() throws Exception {
++        Instant created = Instant.parse("2026-12-22T11:22:30Z");
++        Instant decided = Instant.parse("2026-12-22T11:23:15Z");
++        when(runs.summary(14L)).thenReturn(new RunSummary(
++                14L, 1L, "movie-dw", "SUCCESS", "MANUAL", "20261202", "p0", "bb75b15",
++                17, 17, "BLOCK", 33, 0, 0, 17, 0, 0,
++                List.of("postgres", "hive", "neo4j"), created, created, created.plusSeconds(42)));
++        when(runs.results(14L)).thenReturn(List.of(
++                result(3L, "B02", "postgres", "FAIL", null),
++                result(2L, "B01", "postgres", "PASS", null),
++                result(1L, "B01", "hive", "PASS", "case=B01, engine=HIVE: connection refused")));
++        when(runs.assertions(14L)).thenReturn(List.of(
++                assertion(11L, "PK_product_asin", "PASS", "{\"value\":0,\"violations\":0}",
++                        "{\"scope\":\"sample\",\"threshold\":\"violations = 0\",\"sampleSize\":10228,"
++                                + "\"message\":\"PK_product_asin：product 发现 0 条违规\"}"),
++                assertion(12L, "null_entity_year", "FAIL", "{\"value\":\"1.00%\"}",
++                        "{\"scope\":\"sample\",\"threshold\":\"≤ 65.00%\",\"sampleSize\":5000}")));
++
++        QueryCase b01 = new QueryCase();
++        b01.setQueryId("B01");
++        b01.setTitle("年度电影数");
++        QueryCase b02 = new QueryCase();
++        b02.setQueryId("B02");
++        b02.setTitle("年度评论量与均分");
++        when(cases.findBySuiteIdOrderByQueryIdAsc(1L)).thenReturn(List.of(b01, b02));
++
++        GateView gate = new GateView(
++                14L, "BLOCK", 67, "阻断", decided,
++                List.of(GateReason.blocker("CASE_FAILED", "B02 on postgres 结果与 golden 不一致",
++                        Map.of("caseId", "B02"))),
++                Map.of("blockOnCaseFailure", true),
++                Map.of("BLOCKER", 1, "WARNING", 0),
++                new GateView.LayerScore(2, 3),
++                new GateView.LayerScore(1, 2));
++        when(gates.latest(14L)).thenReturn(Optional.of(gate));
++
++        IssueView manual = new IssueView(
++                40L, "B01", "postgres", "HIGH", "OPEN", "人工复核 B01", "20261202",
++                14L, 14L, created, created, json.readTree("{\"source\":\"manual\"}"));
++        IssueView auto = new IssueView(
++                41L, "B02", "postgres", "HIGH", "OPEN", "B02 on postgres 结果与 golden 不一致", "20261202",
++                14L, 14L, created, created, json.readTree("{\"resultId\":3}"));
++        IssueView otherRun = new IssueView(
++                42L, "B03", "hive", "HIGH", "CLOSED", "旧运行问题", "20261202",
++                12L, 13L, created, created, json.readTree("{\"resultId\":99}"));
++        when(issues.list(null, null, null)).thenReturn(List.of(manual, otherRun, auto));
++
++        when(reports.findByRunIdAndFormat(14L, "json")).thenReturn(Optional.empty());
++        when(reports.save(any(Report.class))).thenAnswer(invocation -> {
++            Report report = invocation.getArgument(0);
++            report.setId(1L);
++            return report;
++        });
++
++        ReportExport export = service.export(14L, null);
++
++        assertThat(export.format()).isEqualTo("json");
++        assertThat(export.contentType()).isEqualTo("application/json;charset=UTF-8");
++        assertThat(export.filename()).isEqualTo("datatrust-run-14.json");
++
++        JsonNode body = json.readTree(export.content());
++        assertThat(body.path("schemaVersion").asText()).isEqualTo("1.0");
++        assertThat(body.path("generatedAt").asText()).isEqualTo(export.generatedAt().toString());
++        assertThat(body.path("run").path("id").asLong()).isEqualTo(14L);
++        assertThat(body.path("run").path("passedCases").asInt()).isEqualTo(17);
++        assertThat(body.path("gate").path("decision").asText()).isEqualTo("BLOCK");
++        assertThat(body.path("gate").path("score").asInt()).isEqualTo(67);
++        assertThat(body.path("summary").path("conformancePassed").asInt()).isEqualTo(2);
++        assertThat(body.path("summary").path("conformanceTotal").asInt()).isEqualTo(3);
++        assertThat(body.path("summary").path("reliabilityPassed").asInt()).isEqualTo(1);
++        assertThat(body.path("summary").path("reliabilityTotal").asInt()).isEqualTo(2);
++        assertThat(body.path("summary").path("evidenceSources").path("LIVE").asInt()).isEqualTo(3);
++        assertThat(body.path("summary").path("issuesTotal").asInt()).isEqualTo(2);
++        assertThat(body.path("summary").path("blockers").asInt()).isEqualTo(1);
++
++        assertThat(body.path("conformance")).hasSize(3);
++        assertThat(body.path("conformance").get(0).path("caseId").asText()).isEqualTo("B01");
++        assertThat(body.path("conformance").get(0).path("engine").asText()).isEqualTo("hive");
++        assertThat(body.path("conformance").get(0).path("title").asText()).isEqualTo("年度电影数");
++        assertThat(body.path("conformance").get(0).path("errorMessage").asText()).contains("connection refused");
++        assertThat(body.path("conformance").get(2).path("caseId").asText()).isEqualTo("B02");
++        assertThat(body.path("conformance").get(2).path("status").asText()).isEqualTo("FAIL");
++
++        assertThat(body.path("reliability")).hasSize(2);
++        JsonNode first = body.path("reliability").get(0);
++        assertThat(first.path("ruleId").asText()).isEqualTo("PK_product_asin");
++        assertThat(first.path("observed").asText()).isEqualTo("0");
++        assertThat(first.path("threshold").asText()).isEqualTo("violations = 0");
++        assertThat(first.path("sampleSize").asInt()).isEqualTo(10228);
++        assertThat(first.path("scope").asText()).isEqualTo("sample");
++        assertThat(body.path("reliability").get(1).path("observed").asText()).isEqualTo("1.00%");
++
++        assertThat(body.path("issues")).hasSize(2);
++        assertThat(body.path("issues").get(0).path("source").asText()).isEqualTo("manual");
++        assertThat(body.path("issues").get(1).path("source").asText()).isEqualTo("auto");
++        assertThat(body.path("notes").isArray()).isTrue();
++        assertThat(body.path("notes").toString()).contains("一次运行（run #14）");
++
++        ArgumentCaptor<Report> saved = ArgumentCaptor.forClass(Report.class);
++        verify(reports).save(saved.capture());
++        assertThat(saved.getValue().getRunId()).isEqualTo(14L);
++        assertThat(saved.getValue().getFormat()).isEqualTo("json");
++        assertThat(saved.getValue().getContent()).isEqualTo(export.content());
++        assertThat(saved.getValue().getCreatedAt()).isEqualTo(export.generatedAt());
++    }
++
++    @Test
++    void reRendersMarkdownAndUpdatesExistingSnapshotRow() {
++        Instant created = Instant.parse("2026-12-22T11:22:30Z");
++        when(runs.summary(14L)).thenReturn(new RunSummary(
++                14L, 1L, "movie-dw", "SUCCESS", "MANUAL", "20261202", null, null,
++                17, 17, null, 0, 0, 0, 0, 0, 0,
++                List.of(), created, null, null));
++        when(runs.results(14L)).thenReturn(List.of());
++        when(runs.assertions(14L)).thenReturn(List.of());
++        when(gates.latest(14L)).thenReturn(Optional.empty());
++        when(issues.list(null, null, null)).thenReturn(List.of());
++        when(cases.findBySuiteIdOrderByQueryIdAsc(1L)).thenReturn(List.of());
++
++        Report existing = new Report();
++        existing.setId(9L);
++        existing.setRunId(14L);
++        existing.setFormat("md");
++        existing.setContent("旧内容");
++        existing.setCreatedAt(Instant.parse("2026-12-21T00:00:00Z"));
++        when(reports.findByRunIdAndFormat(14L, "md")).thenReturn(Optional.of(existing));
++        when(reports.save(any(Report.class))).thenAnswer(invocation -> invocation.getArgument(0));
++
++        ReportExport export = service.export(14L, " MD ");
++
++        assertThat(export.format()).isEqualTo("md");
++        assertThat(export.contentType()).isEqualTo("text/markdown;charset=UTF-8");
++        assertThat(export.filename()).isEqualTo("datatrust-run-14.md");
++        assertThat(export.content())
++                .startsWith("# DataTrust 验收报告 · 运行 #14")
++                .contains("Gate 尚未评估")
++                .contains("## 5. 报告范围说明");
++
++        ArgumentCaptor<Report> saved = ArgumentCaptor.forClass(Report.class);
++        verify(reports).save(saved.capture());
++        assertThat(saved.getValue()).isSameAs(existing);
++        assertThat(saved.getValue().getId()).isEqualTo(9L);
++        assertThat(saved.getValue().getFormat()).isEqualTo("md");
++        assertThat(saved.getValue().getContent()).isEqualTo(export.content());
++        assertThat(saved.getValue().getCreatedAt()).isEqualTo(export.generatedAt());
++    }
++
++    @Test
++    void rejectsUnsupportedFormatBeforeTouchingTheRun() {
++        assertThatThrownBy(() -> service.export(1L, "pdf"))
++                .isInstanceOf(ApiException.class)
++                .satisfies(error -> {
++                    ApiException api = (ApiException) error;
++                    assertThat(api.getCode()).isEqualTo(ErrorCode.INVALID_REQUEST);
++                    assertThat(api.getMessage()).contains("json / md");
++                    assertThat(api.getDetails()).containsEntry("allowed", List.of("json", "md"));
++                });
++
++        verifyNoInteractions(runs, cases, issues, gates, reports);
++    }
++
++    @Test
++    void propagatesRunNotFoundWithoutSavingReport() {
++        when(runs.summary(999999L)).thenThrow(
++                new ApiException(ErrorCode.NOT_FOUND, "运行不存在：999999", Map.of("runId", 999999L)));
++
++        assertThatThrownBy(() -> service.export(999999L, "json"))
++                .isInstanceOf(ApiException.class)
++                .satisfies(error -> assertThat(((ApiException) error).getCode()).isEqualTo(ErrorCode.NOT_FOUND));
++
++        verify(reports, never()).save(any());
++    }
++
++    private static RunResultView result(Long id, String caseId, String engine, String status, String error) {
++        return new RunResultView(
++                id, caseId, engine, status, "CONFORMANCE", 120, 12L, "20261202-sample", "LIVE", false, error);
++    }
++
++    private AssertionResultView assertion(Long id, String ruleId, String status, String actual, String evidence) {
++        try {
++            return new AssertionResultView(
++                    id, ruleId, "UNIQUENESS", "product", "CRITICAL", status,
++                    json.readTree(actual), json.readTree(evidence), Instant.parse("2026-12-22T11:23:14Z"));
++        } catch (Exception ex) {
++            throw new IllegalStateException(ex);
++        }
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+index 7db937a..eae11ae 100644
+--- a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
++++ b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+@@ -5,11 +5,14 @@ import static org.hamcrest.Matchers.equalTo;
+ import static org.hamcrest.Matchers.hasItem;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+ 
+ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.report.Report;
++import com.example.datatrust.report.ReportRepository;
+ import com.example.datatrust.suite.QueryCase;
+ import com.example.datatrust.suite.QueryCaseRepository;
+ import com.example.datatrust.suite.SuiteYamlParser;
+@@ -21,6 +24,7 @@ import com.example.datatrust.suite.TestSuiteRepository;
+ import com.fasterxml.jackson.core.type.TypeReference;
+ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.ObjectMapper;
++import java.nio.charset.StandardCharsets;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
+ import java.util.ArrayList;
+@@ -29,6 +33,7 @@ import org.junit.jupiter.api.Test;
+ import org.springframework.beans.factory.annotation.Autowired;
+ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+ import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.http.HttpHeaders;
+ import org.springframework.http.MediaType;
+ import org.springframework.test.context.DynamicPropertyRegistry;
+ import org.springframework.test.context.DynamicPropertySource;
+@@ -81,6 +86,9 @@ class SuiteAndRunApiTest {
+     @Autowired
+     TestRunRepository runs;
+ 
++    @Autowired
++    ReportRepository reports;
++
+     @Test
+     void importsPackThenCreatesAndReadsARun() throws Exception {
+         mvc.perform(post("/api/suites/import"))
+@@ -404,6 +412,85 @@ class SuiteAndRunApiTest {
+                 .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+     }
+ 
++    @Test
++    void reportExportRendersJsonAndMarkdownAndKeepsOneRowPerFormat() throws Exception {
++        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
++        long suiteId = suites.findTopByOrderByCreatedAtDesc().orElseThrow().getId();
++        long runId = saveRunWithoutOrchestrator(suiteId);
++        mvc.perform(post("/api/gates/evaluate")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"runId\":" + runId + "}"))
++                .andExpect(status().isOk());
++
++        MvcResult jsonExport = mvc.perform(get("/api/reports/" + runId))
++                .andExpect(status().isOk())
++                .andExpect(header().string(HttpHeaders.CONTENT_TYPE, "application/json;charset=UTF-8"))
++                .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION,
++                        "attachment; filename=\"datatrust-run-" + runId + ".json\""))
++                .andReturn();
++        JsonNode report = json.readTree(jsonExport.getResponse().getContentAsString(StandardCharsets.UTF_8));
++        assertThat(report.path("schemaVersion").asText()).isEqualTo("1.0");
++        assertThat(report.path("generatedAt").asText()).isNotBlank();
++        assertThat(report.path("run").path("id").asLong()).isEqualTo(runId);
++        assertThat(report.path("gate").path("decision").asText()).isEqualTo("BLOCK");
++        assertThat(report.path("summary").path("conformanceTotal").asInt()).isZero();
++        assertThat(report.path("summary").path("reliabilityTotal").asInt())
++                .isEqualTo(report.path("reliability").size());
++        assertThat(report.path("conformance").isArray()).isTrue();
++        assertThat(report.path("reliability").isArray()).isTrue();
++        assertThat(report.path("issues").isArray()).isTrue();
++        assertThat(report.path("notes").isArray()).isTrue();
++
++        MvcResult mdExport = mvc.perform(get("/api/reports/" + runId).param("format", "md"))
++                .andExpect(status().isOk())
++                .andExpect(header().string(HttpHeaders.CONTENT_TYPE, "text/markdown;charset=UTF-8"))
++                .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION,
++                        "attachment; filename=\"datatrust-run-" + runId + ".md\""))
++                .andReturn();
++        assertThat(mdExport.getResponse().getContentAsString(StandardCharsets.UTF_8))
++                .startsWith("# DataTrust 验收报告 · 运行 #" + runId)
++                .contains("| Gate 结论 | **BLOCK**")
++                .contains("## 1. 结论摘要")
++                .contains("## 2. 一致性结果（0 个实现）")
++                .contains("## 3. 可靠性断言（")
++                .contains("## 4. 本次运行关联的问题单")
++                .contains("## 5. 报告范围说明");
++
++        // 重复导出：每次重新渲染并覆盖同一个 (run_id, format) 行，不新增行。
++        MvcResult secondJson = mvc.perform(get("/api/reports/" + runId).param("format", "json"))
++                .andExpect(status().isOk())
++                .andReturn();
++        String latestJson = secondJson.getResponse().getContentAsString(StandardCharsets.UTF_8);
++        mvc.perform(get("/api/reports/" + runId).param("format", "md")).andExpect(status().isOk());
++
++        List<Report> saved = reports.findAll().stream()
++                .filter(row -> row.getRunId().equals(runId))
++                .toList();
++        assertThat(saved).hasSize(2);
++        assertThat(saved).extracting(Report::getFormat).containsExactlyInAnyOrder("json", "md");
++        assertThat(saved.stream().filter(row -> row.getFormat().equals("json")).findFirst().orElseThrow().getContent())
++                .isEqualTo(latestJson);
++    }
++
++    @Test
++    void reportExportRejectsUnknownRunAndUnsupportedFormat() throws Exception {
++        mvc.perform(get("/api/reports/999999"))
++                .andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
++
++        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
++        long suiteId = suites.findTopByOrderByCreatedAtDesc().orElseThrow().getId();
++        long runId = saveRunWithoutOrchestrator(suiteId);
++
++        mvc.perform(get("/api/reports/" + runId).param("format", "pdf"))
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
++                .andExpect(jsonPath("$.details.allowed[0]").value("json"))
++                .andExpect(jsonPath("$.details.allowed[1]").value("md"));
++
++        assertThat(reports.findAll().stream().filter(row -> row.getRunId().equals(runId)).toList()).isEmpty();
++    }
++
+     /** 轮询 GET /api/runs/{id}，直到异步运行进入终态（最多 120 秒；Hive 不可达时 JDBC 重试较慢）。 */
+     private JsonNode awaitTerminal(long runId) throws Exception {
+         long deadline = System.currentTimeMillis() + 120_000L;
+diff --git a/frontend/src/api/client.js b/frontend/src/api/client.js
+index d7decad..6ec8965 100644
+--- a/frontend/src/api/client.js
++++ b/frontend/src/api/client.js
+@@ -165,6 +165,39 @@ export function getLineageMermaid(suiteId) {
+   });
+ }
+ 
++// ---- 报告导出（A2：单次运行 JSON / Markdown） ----
++export async function exportReport(runId, format = 'json') {
++  const response = await fetch(`/api/reports/${runId}?format=${encodeURIComponent(format)}`, {
++    headers: { Accept: format === 'md' ? 'text/markdown' : 'application/json' }
++  });
++  if (!response.ok) {
++    const data = parseBody(await response.text());
++    const error = new Error(
++      (data && data.message) || `${response.status} ${response.statusText}`
++    );
++    error.status = response.status;
++    error.code = data?.code;
++    error.details = data?.details;
++    throw error;
++  }
++  const content = await response.text();
++  const disposition = response.headers.get('Content-Disposition') ?? '';
++  const match = /filename="?([^";]+)"?/i.exec(disposition);
++  const filename = match?.[1] ?? `datatrust-run-${runId}.${format}`;
++  const blob = new Blob([content], {
++    type: format === 'md' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8'
++  });
++  const url = URL.createObjectURL(blob);
++  const anchor = document.createElement('a');
++  anchor.href = url;
++  anchor.download = filename;
++  document.body.appendChild(anchor);
++  anchor.click();
++  anchor.remove();
++  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
++  return { filename, content };
++}
++
+ // ---- Gate ----
+ export function getGate(runId) {
+   return request(`/api/gates/${runId}`);
+diff --git a/frontend/src/pages/Evidence.jsx b/frontend/src/pages/Evidence.jsx
+index 13fbe78..59c8884 100644
+--- a/frontend/src/pages/Evidence.jsx
++++ b/frontend/src/pages/Evidence.jsx
+@@ -1,4 +1,5 @@
+ import { useState } from 'react';
++import { exportReport } from '../api/client.js';
+ import Icon from '../components/Icon.jsx';
+ import {
+   Badge,
+@@ -41,6 +42,20 @@ export default function Evidence({
+   const [layer, setLayer] = useState('ALL');
+   const [result, setResult] = useState('ALL');
+   const [selectedId, setSelectedId] = useState(null);
++  const [exporting, setExporting] = useState(null);
++
++  const handleExport = async (format) => {
++    if (!run || exporting) return;
++    setExporting(format);
++    try {
++      const { filename } = await exportReport(run.runId, format);
++      notify(`报告已导出：${filename}`, 'success');
++    } catch (err) {
++      notify(`导出失败：${err.message}`, 'error');
++    } finally {
++      setExporting(null);
++    }
++  };
+ 
+   const filtered = assertions.filter((item) => {
+     const matchLayer = layer === 'ALL' || item.layer === layer;
+@@ -69,10 +84,22 @@ export default function Evidence({
+             <button
+               type="button"
+               className="btn"
+-              onClick={() => notify('证据包导出尚未实现，等待 M3 编排接入', 'info')}
++              disabled={!run || Boolean(exporting)}
++              title={!run ? '先在「运行」页选择一次运行' : '导出当前选中运行的 JSON 报告'}
++              onClick={() => handleExport('json')}
++            >
++              <Icon name="download" size={16} />
++              {exporting === 'json' ? '导出中…' : '导出 JSON'}
++            </button>
++            <button
++              type="button"
++              className="btn"
++              disabled={!run || Boolean(exporting)}
++              title={!run ? '先在「运行」页选择一次运行' : '导出当前选中运行的 Markdown 报告'}
++              onClick={() => handleExport('md')}
+             >
+               <Icon name="download" size={16} />
+-              导出证据包
++              {exporting === 'md' ? '导出中…' : '导出 Markdown'}
+             </button>
+             <button
+               type="button"
+diff --git a/frontend/src/pages/Runs.jsx b/frontend/src/pages/Runs.jsx
+index 49c9e04..8e19be8 100644
+--- a/frontend/src/pages/Runs.jsx
++++ b/frontend/src/pages/Runs.jsx
+@@ -1,4 +1,5 @@
+ import { useMemo, useState } from 'react';
++import { exportReport } from '../api/client.js';
+ import Icon from '../components/Icon.jsx';
+ import {
+   Card,
+@@ -68,9 +69,23 @@ function Pipeline({ run }) {
+ 
+ export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, onNavigate }) {
+   const stats = useMemo(() => engineStats(engines, rows), [engines, rows]);
++  const [exporting, setExporting] = useState(null);
+ 
+   if (!run) return null;
+ 
++  const handleExport = async (format) => {
++    if (!run || exporting) return;
++    setExporting(format);
++    try {
++      const { filename } = await exportReport(run.runId, format);
++      notify(`报告已导出：${filename}`, 'success');
++    } catch (err) {
++      notify(`导出失败：${err.message}`, 'error');
++    } finally {
++      setExporting(null);
++    }
++  };
++
+   return (
+     <Drawer
+       open={Boolean(run)}
+@@ -83,10 +98,20 @@ export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, on
+           <button
+             type="button"
+             className="btn"
+-            onClick={() => notify('证据包导出尚未实现，等待 M3 编排接入', 'info')}
++            disabled={Boolean(exporting)}
++            onClick={() => handleExport('json')}
++          >
++            <Icon name="download" size={16} />
++            {exporting === 'json' ? '导出中…' : '导出 JSON'}
++          </button>
++          <button
++            type="button"
++            className="btn"
++            disabled={Boolean(exporting)}
++            onClick={() => handleExport('md')}
+           >
+             <Icon name="download" size={16} />
+-            导出证据包
++            {exporting === 'md' ? '导出中…' : '导出 Markdown'}
+           </button>
+           <button
+             type="button"

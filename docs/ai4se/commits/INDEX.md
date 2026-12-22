@@ -1,7 +1,7 @@
 # 被引用 commit 的 `git show` 存档
 
 > 由 `scripts/export_ai4se_commits.py` 生成，请勿手改；交付前重新运行即可刷新。
-> 覆盖范围：`HEAD` 可达的全部 61 个 commit（截至生成时）。
+> 覆盖范围：`HEAD` 可达的全部 66 个 commit（截至生成时）。
 > 每个文件是对应 commit 的完整 `git show --format=fuller --stat --patch` 输出；
 > 合并提交使用 `-m --first-parent`，展示相对第一父提交带进来的改动。
 
@@ -68,3 +68,8 @@
 | [`1efad3c`](1efad3c.txt) | 2026-12-22 | feat(p0): 通用数据 loader、bootstrap.yaml 与统一装载入口 | m1.md、stages.md |
 | [`bb75b15`](bb75b15.txt) | 2026-12-22 | feat(p0): 页面一键装载（bootstrap 接口、原生目录选择与前端装载区） | m1.md、stages.md |
 | [`fc60b28`](fc60b28.txt) | 2026-12-22 | docs(p0): 扩展指南、文档同步与 P0 收尾验证 | — |
+| [`29b8fbf`](29b8fbf.txt) | 2026-12-22 | docs(ai4se): 重新生成 commit 存档（补入环境修复与 P0 提交） | — |
+| [`b8a7aaa`](b8a7aaa.txt) | 2026-12-22 | fix(overview): separate implementation and case pass counts | m1.md、stages.md |
+| [`81e6373`](81e6373.txt) | 2026-12-22 | docs(ai4se): record overview pass-rate denominator fix | — |
+| [`163bec8`](163bec8.txt) | 2026-12-22 | feat(report): 单次运行 JSON/Markdown 报告导出（A2） | m1.md、stages.md |
+| [`8fc2c35`](8fc2c35.txt) | 2026-12-22 | docs(report): 同步 A2 报告导出契约、手册、测试清单与 AI4SE 记录 | — |

@@ -1,0 +1,370 @@
+commit b8a7aaa2fb0d23195efe14d33b26ef825413c3f9
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Tue Dec 22 20:00:26 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Tue Dec 22 20:00:26 2026 +0800
+
+    fix(overview): separate implementation and case pass counts
+    
+    The overview page divided implementation-level passed rows (33) by the
+    case count (17), which showed a 194% pass rate and >100% progress bars.
+    RunSummary now exposes passedCases/failedCases/errorCases rolled up per
+    contract case (all implementations must PASS; FAIL dominates ERROR),
+    alongside the existing implementation-level passed/failed/error counts.
+    The overview KPI, trend chart, recent-run table, run drawer and gate
+    fallback now use the matching denominator, and the last-run caption no
+    longer says "below target" when the target is met. Also drop a few
+    leftover sample-specific frontend literals (dataset label, diff fallback
+    path, Spark version caption).
+---
+ .../com/example/datatrust/suite/RunService.java    | 21 ++++++
+ .../com/example/datatrust/web/dto/RunSummary.java  |  7 +-
+ .../datatrust/suite/RunServiceSummaryTest.java     | 82 ++++++++++++++++++++++
+ docs/contracts.md                                  |  2 +-
+ docs/share.md                                      |  2 +-
+ frontend/src/data/adapters.js                      | 16 +++--
+ frontend/src/pages/Overview.jsx                    | 21 +++---
+ frontend/src/pages/Runs.jsx                        |  8 ++-
+ 8 files changed, 141 insertions(+), 18 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/suite/RunService.java b/backend/src/main/java/com/example/datatrust/suite/RunService.java
+index 5b84e0a..14dab84 100644
+--- a/backend/src/main/java/com/example/datatrust/suite/RunService.java
++++ b/backend/src/main/java/com/example/datatrust/suite/RunService.java
+@@ -19,6 +19,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
+ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import java.time.Instant;
++import java.util.ArrayList;
+ import java.util.LinkedHashMap;
+ import java.util.LinkedHashSet;
+ import java.util.List;
+@@ -242,6 +243,7 @@ public class RunService {
+         int failed = 0;
+         int error = 0;
+         Set<String> usedEngines = new LinkedHashSet<>();
++        Map<Long, List<String>> statusesByCase = new LinkedHashMap<>();
+         for (TestResult row : results.findByRunIdOrderByIdAsc(run.getId())) {
+             switch (row.getStatus()) {
+                 case "PASS" -> passed++;
+@@ -250,6 +252,22 @@ public class RunService {
+                 default -> { }
+             }
+             usedEngines.add(engineNames.getOrDefault(row.getEngineProfileId(), "?"));
++            statusesByCase
++                    .computeIfAbsent(row.getQueryCaseId(), key -> new ArrayList<>())
++                    .add(row.getStatus());
++        }
++
++        int passedCases = 0;
++        int failedCases = 0;
++        int errorCases = 0;
++        for (List<String> statuses : statusesByCase.values()) {
++            if (statuses.contains("FAIL")) {
++                failedCases++;
++            } else if (statuses.contains("ERROR")) {
++                errorCases++;
++            } else if (!statuses.isEmpty() && statuses.stream().allMatch("PASS"::equals)) {
++                passedCases++;
++            }
+         }
+ 
+         return new RunSummary(
+@@ -267,6 +285,9 @@ public class RunService {
+                 passed,
+                 failed,
+                 error,
++                passedCases,
++                failedCases,
++                errorCases,
+                 List.copyOf(usedEngines),
+                 run.getCreatedAt(),
+                 run.getStartedAt(),
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java b/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java
+index d11b367..c9cd620 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java
+@@ -7,7 +7,9 @@ import java.util.List;
+  * 运行摘要，用于列表与创建后的响应。
+  *
+  * <p>{@code gate} 为最近一次 Gate 结论，未评估时为 {@code null}；
+- * {@code passed/failed/error} 与 {@code engines} 由结果行汇总，列表页不需要再逐条查详情。
++ * {@code passed/failed/error} 与 {@code engines} 按查询实现项（{@code test_result} 行）汇总；
++ * {@code passedCases/failedCases/errorCases} 按契约用例汇总：一条用例的全部实现项均为 {@code PASS}
++ * 才算通过，任一实现项 {@code FAIL} 记失败，否则任一 {@code ERROR} 记错误。运行列表不需要再逐条查详情。
+  */
+ public record RunSummary(
+         Long id,
+@@ -24,6 +26,9 @@ public record RunSummary(
+         int passed,
+         int failed,
+         int error,
++        int passedCases,
++        int failedCases,
++        int errorCases,
+         List<String> engines,
+         Instant createdAt,
+         Instant startedAt,
+diff --git a/backend/src/test/java/com/example/datatrust/suite/RunServiceSummaryTest.java b/backend/src/test/java/com/example/datatrust/suite/RunServiceSummaryTest.java
+new file mode 100644
+index 0000000..fae408c
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/suite/RunServiceSummaryTest.java
+@@ -0,0 +1,82 @@
++package com.example.datatrust.suite;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.assertion.AssertionResultRepository;
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.gate.GateResultRepository;
++import com.example.datatrust.web.dto.RunSummary;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.time.Instant;
++import java.util.List;
++import java.util.Optional;
++import org.junit.jupiter.api.Test;
++
++class RunServiceSummaryTest {
++
++    @Test
++    void keepsImplementationAndCaseCountsOnSeparateDenominators() {
++        var runs = mock(TestRunRepository.class);
++        var suites = mock(TestSuiteRepository.class);
++        var cases = mock(QueryCaseRepository.class);
++        var results = mock(TestResultRepository.class);
++        var engines = mock(EngineProfileRepository.class);
++        var assertions = mock(AssertionResultRepository.class);
++        var gates = mock(GateResultRepository.class);
++        var orchestrator = mock(RunOrchestrator.class);
++        var composer = mock(CaseDiffComposer.class);
++        var service = new RunService(
++                runs, suites, cases, results, engines, assertions, gates, orchestrator, composer, new ObjectMapper());
++
++        TestRun run = new TestRun();
++        run.setId(14L);
++        run.setSuiteId(1L);
++        run.setStatus("SUCCESS");
++        run.setTotalCases(4);
++        run.setCompletedCases(4);
++        run.setCreatedAt(Instant.parse("2026-12-22T10:00:00Z"));
++        when(runs.findById(14L)).thenReturn(Optional.of(run));
++        when(suites.findById(1L)).thenReturn(Optional.empty());
++        when(gates.findTopByRunIdOrderByCreatedAtDesc(14L)).thenReturn(Optional.empty());
++
++        EngineProfile postgres = new EngineProfile();
++        postgres.setId(7L);
++        postgres.setName("postgres");
++        when(engines.findAll()).thenReturn(List.of(postgres));
++
++        when(results.findByRunIdOrderByIdAsc(14L)).thenReturn(List.of(
++                row(10L, "PASS"),
++                row(10L, "PASS"),
++                row(11L, "PASS"),
++                row(11L, "FAIL"),
++                row(12L, "ERROR"),
++                row(12L, "PASS"),
++                row(13L, "FAIL"),
++                row(13L, "ERROR")));
++
++        RunSummary summary = service.summary(14L);
++
++        // 8 个实现项结果：4 PASS / 2 FAIL / 2 ERROR
++        assertThat(summary.passed()).isEqualTo(4);
++        assertThat(summary.failed()).isEqualTo(2);
++        assertThat(summary.error()).isEqualTo(2);
++        // 4 条用例：1 条全部通过 / 2 条含失败 / 1 条仅错误（FAIL 优先于 ERROR）
++        assertThat(summary.passedCases()).isEqualTo(1);
++        assertThat(summary.failedCases()).isEqualTo(2);
++        assertThat(summary.errorCases()).isEqualTo(1);
++        assertThat(summary.totalCases()).isEqualTo(4);
++        assertThat(summary.engines()).containsExactly("postgres");
++    }
++
++    private static TestResult row(long caseId, String status) {
++        TestResult row = new TestResult();
++        row.setRunId(14L);
++        row.setQueryCaseId(caseId);
++        row.setEngineProfileId(7L);
++        row.setStatus(status);
++        return row;
++    }
++}
+diff --git a/docs/contracts.md b/docs/contracts.md
+index 2b7bcd4..c1d06fc 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -535,7 +535,7 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
+ | 发现 | `GET /api/issues`、`POST /api/issues`、`GET /api/issues/{id}/events`、`PATCH /api/issues/{id}` |
+ | 覆盖 | `GET /api/suites/{id}/cases`、`/runs`、`/results`、`/issues`、`/gates/{runId}` |
+ 
+-`RunSummary` 在基础字段外补充 `suiteName`、`gate`、`passed`、`failed`、`error`、`engines`，运行列表不需要再逐条查详情。`GET /api/runs/{id}/diff` 返回 `{caseId, title, diff}`，按用例聚合，`diff` 形状见 §9.1.1；没有差异时返回空数组，前端显示空态。
++`RunSummary` 在基础字段外补充 `suiteName`、`gate`、`passed`、`failed`、`error`、`passedCases`、`failedCases`、`errorCases`、`engines`，运行列表不需要再逐条查详情。其中 `passed/failed/error` 按查询实现项（`test_result` 行）汇总，`passedCases/failedCases/errorCases` 按契约用例汇总（用例的全部实现项均为 `PASS` 才算通过；任一 `FAIL` 记失败，否则任一 `ERROR` 记错误），前端不得把实现项计数除以用例总数。`GET /api/runs/{id}/diff` 返回 `{caseId, title, diff}`，按用例聚合，`diff` 形状见 §9.1.1；没有差异时返回空数组，前端显示空态。
+ 
+ 后端尚未提供的字段一律降级显示（`—` 或空态），不在前端伪造数据。
+ 
+diff --git a/docs/share.md b/docs/share.md
+index bddcf47..ca08e6c 100644
+--- a/docs/share.md
++++ b/docs/share.md
+@@ -38,7 +38,7 @@ Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `f
+ | POST | `/api/system/choose-directory` · `/choose-file` | 由后端在本机桌面弹出原生选择框，返回 `{selected, path?}` |
+ | POST | `/api/system/open-directory` | 在系统文件管理器中打开目录 |
+ | POST | `/api/runs` | 创建运行，返回 202；缺省用最近导入的套件 |
+-| GET | `/api/runs` | 最近运行（含 `gate / passed / failed / error / engines` 汇总） |
++| GET | `/api/runs` | 最近运行（含 `gate / passed / failed / error / passedCases / failedCases / errorCases / engines` 汇总；前者按实现项、后者按用例） |
+ | GET | `/api/runs/{id}` | 摘要 + 进度 + 各状态计数 |
+ | GET | `/api/runs/{id}/results` | 逐条结果 |
+ | GET | `/api/runs/{id}/diff` | 按用例聚合的跨引擎差异视图（golden 与各引擎并排）；无差异时为空数组 |
+diff --git a/frontend/src/data/adapters.js b/frontend/src/data/adapters.js
+index 7ad0fdc..85d23f7 100644
+--- a/frontend/src/data/adapters.js
++++ b/frontend/src/data/adapters.js
+@@ -67,6 +67,9 @@ export function toRun(api) {
+     passed: api.passed ?? 0,
+     failed: api.failed ?? 0,
+     error: api.error ?? 0,
++    passedCases: api.passedCases ?? 0,
++    failedCases: api.failedCases ?? 0,
++    errorCases: api.errorCases ?? 0,
+     duration: formatDuration(api.startedAt ?? api.createdAt, api.finishedAt),
+     startedAt: formatDateTime(api.startedAt ?? api.createdAt),
+     createdAt: api.createdAt,
+@@ -256,7 +259,10 @@ export function toGate(view, run) {
+       blockers: 0,
+       high: 0,
+       medium: 0,
+-      conformance: { passed: run?.passed ?? 0, total: run?.cases ?? 0 },
++      conformance: {
++        passed: run?.passed ?? 0,
++        total: (run?.passed ?? 0) + (run?.failed ?? 0) + (run?.error ?? 0)
++      },
+       reliability: { passed: 0, total: 0 },
+       reasons: []
+     };
+@@ -326,7 +332,7 @@ export function toDiffs(apiDiffs, run, cases) {
+           (meta?.engines ?? []).map((engine) => [
+             engine,
+             raw.impls?.[engine] ??
+-              `packs/movie-dw/queries/${engine}/${caseId}.${engine === 'neo4j' ? 'cypher' : 'sql'}`
++              `packs/${run?.suiteName ?? 'pack'}/queries/${engine}/${caseId}.${engine === 'neo4j' ? 'cypher' : 'sql'}`
+           ])
+         ),
+         summary: raw.summary ?? {
+@@ -350,15 +356,15 @@ export function toTrend(runs) {
+     .reverse()
+     .map((run) => ({
+       run: run.id.slice(-4),
+-      rate: run.cases ? Math.round((run.passed / run.cases) * 100) : 0
++      rate: run.cases ? Math.round((run.passedCases / run.cases) * 100) : 0
+     }));
+ }
+ 
+ export function toDataset(suite, cases, latestRun) {
+   const implementations = cases.reduce((total, item) => total + item.engines.length, 0);
+   return {
+-    name: suite?.name ?? 'movie-dw',
+-    label: 'Movie Data Warehouse',
++    name: suite?.name ?? '—',
++    label: suite?.name ?? '—',
+     cases: cases.length,
+     engines: new Set(cases.flatMap((item) => item.engines)).size,
+     implementations,
+diff --git a/frontend/src/pages/Overview.jsx b/frontend/src/pages/Overview.jsx
+index a74d531..f7c10b0 100644
+--- a/frontend/src/pages/Overview.jsx
++++ b/frontend/src/pages/Overview.jsx
+@@ -44,7 +44,8 @@ export default function Overview({
+   }
+ 
+   const latest = runs[0];
+-  const passRate = latest.cases ? ((latest.passed / latest.cases) * 100).toFixed(1) : '0.0';
++  const passRate = latest.cases ? ((latest.passedCases / latest.cases) * 100).toFixed(1) : '0.0';
++  const passTargetMet = Number(passRate) >= 100;
+   const openIssues = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status));
+   const highIssues = openIssues.filter((item) => item.severity === 'HIGH');
+   const acceptedIssues = issues.filter((item) => item.status === 'ACCEPTED');
+@@ -104,7 +105,7 @@ export default function Overview({
+               ? '执行中'
+               : `${latest.passed}/${latest.passed + latest.failed + latest.error}`
+           }
+-          sub={`${latest.id} · 一致性结果通过率`}
++          sub={`${latest.id} · 查询实现项通过率`}
+           icon="play"
+           tone="indigo"
+         />
+@@ -145,7 +146,9 @@ export default function Overview({
+             <span>
+               <i className="legend-dot tone-amber" /> 有失败
+             </span>
+-            <span className="muted">最近一次 {passRate}%，未达到 100% 验收目标</span>
++            <span className="muted">
++              最近一次 {passRate}%，{passTargetMet ? '已达到 100% 用例目标' : '未达到 100% 用例目标'}
++            </span>
+           </div>
+         </Card>
+ 
+@@ -167,8 +170,10 @@ export default function Overview({
+           </div>
+           <div className="engine-foot">
+             <div>
+-              <span>Hive 模式</span>
+-              <strong>单机 Spark 3.5.1</strong>
++              <span>在线引擎</span>
++              <strong>
++                {engines.filter((engine) => engine.status === 'UP').length}/{engines.length}
++              </strong>
+             </div>
+             <div>
+               <span>契约版本</span>
+@@ -228,11 +233,11 @@ export default function Overview({
+                     <td>
+                       <div className="case-cell">
+                         <span>
+-                          {run.passed}/{run.cases}
++                          {run.passedCases}/{run.cases}
+                         </span>
+                         <Progress
+-                          value={run.cases ? (run.passed / run.cases) * 100 : 0}
+-                          tone={run.failed ? 'amber' : 'green'}
++                          value={run.cases ? (run.passedCases / run.cases) * 100 : 0}
++                          tone={run.failedCases ? 'amber' : 'green'}
+                         />
+                       </div>
+                     </td>
+diff --git a/frontend/src/pages/Runs.jsx b/frontend/src/pages/Runs.jsx
+index ac26974..49c9e04 100644
+--- a/frontend/src/pages/Runs.jsx
++++ b/frontend/src/pages/Runs.jsx
+@@ -33,7 +33,7 @@ function Pipeline({ run }) {
+     { label: '创建运行', detail: `test_run ${run.id.slice(-4)}`, time: '—' },
+     { label: 'JMS 入队', detail: 'quality.run.queue', time: '—' },
+     { label: '查询执行', detail: `${run.cases} 条用例`, time: '—' },
+-    { label: '归一化比较', detail: `${run.passed} 通过 / ${run.failed} 失败`, time: '—' },
++    { label: '归一化比较', detail: `${run.passed} 实现通过 / ${run.failed} 失败`, time: '—' },
+     { label: '问题台账', detail: '自动建单 / 关闭', time: '—' },
+     { label: '证据与 Gate', detail: `${run.gate} · 100% 目标`, time: '—' }
+   ];
+@@ -117,6 +117,10 @@ export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, on
+         <Field label="开始时间">{run.startedAt}</Field>
+         <Field label="耗时">{run.duration}</Field>
+         <Field label="用例">
++          {run.passedCases} 通过 / {run.failedCases} 失败
++          {run.errorCases ? ` / ${run.errorCases} 错误` : ''}
++        </Field>
++        <Field label="实现项">
+           {run.passed} 通过 / {run.failed} 失败
+           {run.error ? ` / ${run.error} 错误` : ''}
+         </Field>
+@@ -326,7 +330,7 @@ export default function Runs({
+                         </span>
+                         <Progress
+                           value={run.cases ? (run.completed / run.cases) * 100 : 0}
+-                          tone={run.failed ? 'amber' : 'green'}
++                          tone={run.failedCases || run.failed ? 'amber' : 'green'}
+                         />
+                       </div>
+                     </td>
