@@ -125,6 +125,10 @@ public class PackStatusService {
         checks.add(new PackStatusView.Check("engines/*.yaml", engineFiles > 0 ? "OK" : "MISSING",
                 engineFiles + " 个引擎定义"));
 
+        boolean hasBootstrap = Files.isRegularFile(dir.resolve("bootstrap.yaml"));
+        checks.add(new PackStatusView.Check("bootstrap.yaml", hasBootstrap ? "OK" : "MISSING",
+                hasBootstrap ? "支持页面一键装载" : "缺少 bootstrap.yaml（可手工用脚本装载）"));
+
         Optional<TestSuite> imported = imported(id);
         checks.add(new PackStatusView.Check("导入状态",
                 imported.isPresent() ? "OK" : "WARN",

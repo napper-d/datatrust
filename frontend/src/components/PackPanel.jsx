@@ -1,16 +1,19 @@
 import { useState } from 'react';
+import * as api from '../api/client.js';
 import Icon from './Icon.jsx';
+import PackBootstrap from './PackBootstrap.jsx';
 import { Badge, Drawer } from './ui.jsx';
 
 const LAYOUT = `packs/
 └── <pack-id>/
-    ├── suite.yaml           用例、输出列、key、golden 路径
-    ├── golden/<CASE>.json   golden 结果（列定义 + 行）
-    ├── queries/postgres/*.sql
-    ├── queries/hive/*.sql
-    ├── queries/neo4j/*.cypher
-    ├── engines/*.yaml       引擎连接（密码写 \${ENV} 占位）
-    └── rules.yaml           24 项数据质量规则`;
+    ├── suite.yaml           用例、参数、tables、输出列、key、golden 路径
+    ├── golden/<CASE>.json   golden 结果（列定义 + 行；make_golden.py 生成）
+    ├── queries/<engine>/*   SQL / Cypher 查询正文
+    ├── engines/<name>.yaml  引擎连接（密码写 \${ENV:default} 占位）
+    ├── rules.yaml           数据质量断言（可选 engine）
+    ├── gate.yaml            Gate 策略
+    ├── bootstrap.yaml       页面/脚本一键装载步骤
+    └── bootstrap/           建表 / 派生表 / Hive DDL 等数据文件`;
 
 const TONE = {
   OK: 'green',
@@ -24,11 +27,13 @@ const TONE = {
  * 数据集与契约面板。
  *
  * <p>契约本身是磁盘上的文件（git 管版本、能评审），所以这里不做在线表单，
- * 只回答两件事：文件该放哪、现在差什么。差什么由 GET /api/packs 逐个文件核对。
+ * 只回答三件事：文件该放哪、现在差什么、怎么一键把数据装好。差什么由 GET /api/packs 逐个文件核对；
+ * 一键装载读取 packs/<id>/bootstrap.yaml，由后端弹出原生目录选择框并异步执行。
  */
 export default function PackPanel({ open, onClose, packs, onRefresh, onImport, notify }) {
   const [busy, setBusy] = useState(null);
   const [scanning, setScanning] = useState(false);
+  const [bootOpen, setBootOpen] = useState(null);
 
   const rescan = async () => {
     setScanning(true);
@@ -54,13 +59,24 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
     }
   };
 
+  const openPackDir = async (pack) => {
+    try {
+      await api.openDirectory(pack.path);
+    } catch (err) {
+      notify(err.message ?? String(err), 'error');
+    }
+  };
+
+  const hasBootstrap = (pack) =>
+    pack.checks?.some((check) => check.label === 'bootstrap.yaml' && check.status === 'OK');
+
   return (
     <Drawer
       open={open}
       title="数据集与契约"
-      sub="契约是磁盘上的文件，平台只负责校验、导入和执行"
+      sub="契约是磁盘上的文件，平台只负责校验、导入、装载和执行"
       onClose={onClose}
-      width={640}
+      width={720}
       footer={
         <button type="button" className="btn" onClick={rescan} disabled={scanning}>
           <Icon name="refresh" size={16} />
@@ -73,11 +89,13 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
           <h4>文件放在哪</h4>
           <p className="pack-hint">
             在仓库根的 <code>packs/</code> 下新建一个目录，目录名就是 <code>packId</code>。
-            放好后点「重新扫描」，下面的检查会逐项核对，齐了再点「导入」。
+            可以从 <code>packs/_template/</code> 复制一份最小模板，或参考 <code>docs/extending.md</code>。
+            放好后点「重新扫描」，下面的检查会逐项核对，齐了再点「导入」或「装载数据」。
           </p>
           <pre className="pack-layout">{LAYOUT}</pre>
           <p className="pack-hint">
-            命令行等价操作：<code>POST /api/suites/import?packId=&lt;pack-id&gt;</code>。
+            命令行等价操作：<code>python scripts/check_pack.py &lt;pack-id&gt;</code> 校验文件；
+            <code>powershell -File scripts/bootstrap_pack.ps1 -Pack &lt;pack-id&gt; -DataDir &lt;目录&gt;</code> 装载数据。
             同一 <code>dataset + name + version</code> 重复导入只更新结构，不会产生新套件。
           </p>
         </section>
@@ -132,6 +150,18 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
                 )}
 
                 <div className="pack-actions">
+                  <button type="button" className="btn" onClick={() => openPackDir(pack)}>
+                    <Icon name="external" size={15} />
+                    打开目录
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setBootOpen((current) => (current === pack.id ? null : pack.id))}
+                  >
+                    <Icon name="database" size={15} />
+                    {bootOpen === pack.id ? '收起装载' : hasBootstrap(pack) ? '装载数据' : '数据装载'}
+                  </button>
                   <button
                     type="button"
                     className="btn primary"
@@ -141,6 +171,10 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
                     {busy === pack.id ? '导入中…' : pack.imported ? '重新导入' : '导入'}
                   </button>
                 </div>
+
+                {bootOpen === pack.id && (
+                  <PackBootstrap pack={pack} onDone={onRefresh} notify={notify} />
+                )}
               </article>
             ))
           )}

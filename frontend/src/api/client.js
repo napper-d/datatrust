@@ -46,6 +46,45 @@ export function listPacks() {
   return request('/api/packs');
 }
 
+export function getPackBootstrap(packId) {
+  return request(`/api/packs/${encodeURIComponent(packId)}/bootstrap`);
+}
+
+export function startPackBootstrap(packId, body) {
+  return request(`/api/packs/${encodeURIComponent(packId)}/bootstrap`, {
+    method: 'POST',
+    body: JSON.stringify(body ?? {})
+  });
+}
+
+export function getBootstrapJob(packId, jobId) {
+  return request(
+    `/api/packs/${encodeURIComponent(packId)}/bootstrap/jobs/${encodeURIComponent(jobId)}`
+  );
+}
+
+// ---- 本机桌面动作（后端弹原生对话框 / 打开目录） ----
+export function chooseDirectory(body) {
+  return request('/api/system/choose-directory', {
+    method: 'POST',
+    body: JSON.stringify(body ?? {})
+  });
+}
+
+export function chooseFile(body) {
+  return request('/api/system/choose-file', {
+    method: 'POST',
+    body: JSON.stringify(body ?? {})
+  });
+}
+
+export function openDirectory(path) {
+  return request('/api/system/open-directory', {
+    method: 'POST',
+    body: JSON.stringify({ path })
+  });
+}
+
 // ---- 套件 ----
 export function listSuites() {
   return request('/api/suites');
