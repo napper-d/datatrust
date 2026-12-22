@@ -1,8 +1,9 @@
 # 契约
 
-> Owner：M1 ｜ 更新：2026-12-14 ｜ 状态：**v1.1（v1.0 冻结后只做加法）**
+> Owner：M1 ｜ 更新：2026-12-22 ｜ 状态：**v1.2（v1.0 冻结后只做加法）**
 > 冻结：W1 D2 → v0.1，**2026-12-10 → v1.0**。冻结后修改走本文第 8 节。
 > v1.1 增量：`QueryResult.evidenceSource`、`suite.yaml` 的 `key`、§9.1.1 差异视图、§9.7 断言口径。均为新增字段 / 新增段落，未改既有语义。
+> v1.2 增量（P0 可扩展性）：`QueryExecutor.engineType()` 与 `QueryRequest.engine` 改为字符串（删除 `EngineType` / `QueryLanguage` 枚举）；`suite.yaml` 新增 `tables`、`language` 可省略、引擎名不再有白名单；`engine.yaml` 的 `type` 可为 `JDBC` 或任意 SPI 实现类型；`rules.yaml` 可选 `engine`；§7 新增一键装载与桌面动作端点。均为字段放宽/新增，未改既有语义；扩展步骤见 [extending.md](extending.md)。
 
 契约先行是 4 人并行的前提。引擎 owner 只依赖本文与 `executor/spi`，不互相等代码。
 
@@ -31,7 +32,7 @@
 
 ```java
 public interface QueryExecutor {
-    EngineType engineType();
+    String engineType();          // 大写，与 engine_profile.type 对应，例如 "JDBC"
     QueryResult execute(QueryRequest request);
 }
 ```
@@ -44,18 +45,20 @@ public interface QueryExecutor {
 - 结果保持数据库返回的列顺序与行顺序；排序由查询自己保证。
 - 不在这里做 NULL/浮点归一化。
 
-`EngineType`：`POSTGRES` / `HIVE` / `NEO4J` / `FIXTURE`。
-`QueryLanguage`：`SQL` / `CYPHER`。
+引擎类型与查询语言都是**字符串**，不再是固定枚举：`engine_profile.type` 决定路由到哪个
+`QueryExecutor` Bean（`CaseRunner` 按 `engineType()` 收集），`engine_profile.language` 决定查询语言。
+内置类型：`JDBC`（通用 JDBC，任意 JDBC 数据库零代码接入）、`HIVE`、`NEO4J`、`FIXTURE`（回放用）。
+新增一种非 JDBC 类型只需加一个 `QueryExecutor` 实现类并声明 Bean，不改平台代码。
 
 ### QueryRequest
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `caseId` | string | 是 | 例如 `B01` |
-| `engine` | enum | 是 | 目标引擎 |
-| `language` | enum | 是 | SQL / CYPHER |
+| `engine` | string | 是 | 目标引擎名（`engine_profile.name`，小写） |
+| `language` | string | 是 | 查询语言，如 `SQL` / `CYPHER`；来自实现声明或引擎配置 |
 | `body` | string | 是 | 查询正文 |
-| `parameters` | map | 否 | 值允许 `null` |
+| `parameters` | map | 否 | 值允许 `null`；缺失的可选参数由执行器按语言补 `null` |
 | `timeoutMs` | int | 否 | 0 表示用平台默认 |
 | `maxRows` | int | 否 | 0 表示用平台默认 |
 
@@ -94,6 +97,7 @@ suite:
       severity: HIGH
       owners: [M2, M3, M4]
       params: { year_from: 1900, year_to: 2030 }
+      tables: [product, review, entity]
       output: [year, entity_count]
       key: [year]
       golden: golden/B01.json
@@ -101,6 +105,7 @@ suite:
         - { engine: postgres, language: SQL, file: queries/postgres/B01.sql }
         - { engine: hive, language: SQL, file: queries/hive/B01.sql }
         - { engine: neo4j, language: CYPHER, file: queries/neo4j/B01.cypher }
+        - { engine: mysql, file: queries/mysql/B01.sql }     # 任意新引擎；language 可省略
 ```
 
 | 字段 | 说明 |
@@ -109,12 +114,15 @@ suite:
 | `severity` | `CRITICAL` / `HIGH` / `MEDIUM` / `LOW` |
 | `tolerance` | 浮点相对/绝对容差，默认 `1e-6` |
 | `params` | 查询参数；必须与 golden 的 `params` 一致 |
+| `tables` | **v1.2 新增**，该用例读的逻辑表名（`^[A-Za-z_][A-Za-z0-9_]*$`，去重）；血缘 `TABLE` 节点与 `COVERS` 边由它生成，替代原 `MovieTables` 硬编码 |
 | `output` | 输出列顺序；必须与 golden 的 `columns` 一致 |
 | `key` | 行标识列，必须在 `output` 内；差异视图按它把不同引擎的同一行对齐。单行结果写 `key: []` |
 | `file` | 相对 pack 根目录的路径 |
 | `golden` | 相对 pack 根目录的 golden 文件；缺失时运行标记 `SKIPPED` |
 | `goldenVariants` | 同一用例的备选 golden，例如 `B03` 的 `quarter` |
 | `implementations` | 为空表示尚未实现，运行时 `SKIPPED` |
+| `implementations[].engine` | **v1.2 放宽**：`^[a-z0-9][a-z0-9_-]*$`，必须是同 pack `engines/` 下声明过的引擎 |
+| `implementations[].language` | **v1.2 可选**：省略时沿用 `engines/<engine>.yaml` 的 `language`；写了必须与之一致（大小写不敏感） |
 
 **为什么用文件引用而不是内联正文**：避免 YAML 膨胀、减少合并冲突、让每个引擎 owner 独立改自己的文件。
 
@@ -123,13 +131,13 @@ suite:
 ```yaml
 engine:
   name: postgres
-  type: POSTGRES          # POSTGRES | HIVE | NEO4J
-  language: SQL           # SQL | CYPHER
+  type: JDBC              # JDBC（任意 JDBC 库）| HIVE | NEO4J | 任意 SPI 实现类型（大写字符串）
+  language: SQL           # SQL | CYPHER | 其它自由字符串（大写透传）
   dialect: postgres
   dataset: movie_dw_sample
   url: jdbc:postgresql://localhost:5432/movie_dw_sample
   username: datatrust
-  password: ${POSTGRES_PASSWORD}
+  password: ${POSTGRES_PASSWORD}     # 占位符：${ENV} 或 ${ENV:default}
   readOnly: true
   timeoutMs: 60000
   maxRows: 10000
@@ -138,11 +146,18 @@ engine:
 > 示例里的库名是 `movie_dw_sample`（验收用的抽样库），不是全量 `movie_dw`。
 > 原因见 `runbook.md` §2.1：golden 来自 `sample.sqlite`，两边必须同源。
 
-Neo4j 用 `uri: bolt://localhost:7687`，无 `dialect`。
+Neo4j 用 `uri: bolt://localhost:7687`，无 `dialect`（`packs/movie-dw/engines/neo4j.yaml`：
+`uri: ${DATATRUST_NEO4J_URI:bolt://localhost:7687}`、`password: ${DATATRUST_NEO4J_PASSWORD:datatrust123}`）。
 
-- 密码只允许环境变量占位，不写明文。
+- **v1.2**：`type` 不再有白名单。`type: JDBC` 路由到通用 `JdbcQueryExecutor`，新 JDBC 数据库只写 YAML；
+  非 JDBC 类型由后端 `QueryExecutor` SPI 实现类的 `engineType()` 匹配。
+- 校验只要求：`name`、`type`、`language` 非空，`readOnly: true`，`url` 或 `uri` 至少一个。
+- 密码只允许环境变量占位符，不写明文；数据库只保存占位符原文（`passwordRef`）。
+  `POSTGRES_PASSWORD` 未设置时回退 `datatrust.target.postgres-password`（默认 `datatrust`）；
+  `${ENV:default}` 未设置时用显式默认值。
 - `readOnly` 必须为 `true`，否则拒绝注册。
 - Hive 额外有 `demoMode: live | fixture`；`fixture` 表示回放 `fixtures/recorded/`，证据来源记为 `RECORDED`。
+- 引擎名（`name`）小写，且与文件名一致；启动时 `EngineRegistry` 幂等 upsert 进 `engine_profile`。
 
 ## 5. rules.yaml
 
@@ -168,6 +183,8 @@ rules:
 - `target` 为 `table` 或 `table.column`。
 - 复合主键必须写全列，例如 `[entity_id, genre_id, source]`。
 - 规则只读，不修改数据。
+- **v1.2 可选 `engine`**：规则在哪个引擎上执行，缺省 `postgres`；必须是同 pack `engines/` 声明过的
+  **JDBC** 引擎（断言走 `JdbcConnections`）。`movie-dw` 的 24 条规则未写 `engine`，即跑在 `postgres` 上。
 
 ## 6. gate.yaml
 
@@ -205,8 +222,14 @@ gate:
 | POST | `/api/datasets/import` | 导入数据集 |
 | GET | `/api/datasets/{id}/schema` | 表/字段 |
 | POST | `/api/suites/import?packId=movie-dw` | 导入套件（幂等；`packId` 缺省时按目录里唯一的 pack 决定，多个则要求显式指定） |
-| GET | `/api/packs` | `packs/` 下所有契约包的就绪检查：用例数、golden、查询文件、rules、engines、是否已导入 |
+| GET | `/api/packs` | `packs/` 下所有契约包的就绪检查：用例数、golden、查询文件、rules、engines、gate、bootstrap.yaml、是否已导入 |
 | GET | `/api/packs/{id}` | 单个契约包的就绪检查 |
+| GET | `/api/packs/{id}/bootstrap` | **v1.2 新增**：一键装载计划（`available`、`description`、`steps[]`、`defaultDataDir`、`defaultEtlRepo`、`latestJob`、`message`） |
+| POST | `/api/packs/{id}/bootstrap` | **v1.2 新增**：启动异步装载任务（body 可省略：`{dataDir?, etlRepo?, steps?, force?}`）；返回 `jobId`；同 pack 已有运行中任务 → 409，未知步骤/不存在目录 → 400，无 `bootstrap.yaml` → 400 |
+| GET | `/api/packs/{id}/bootstrap/jobs/{jobId}` | **v1.2 新增**：装载任务状态与日志（`status: RUNNING/SUCCEEDED/FAILED`、`exitCode`、`log` 保留尾部 200k 字符、`truncated`、`command`） |
+| POST | `/api/system/choose-directory` | **v1.2 新增**：在本机桌面弹出原生目录选择框（body：`{title?, initialDir?}`）；返回 `{selected, path?}`，取消时 `selected=false` |
+| POST | `/api/system/choose-file` | **v1.2 新增**：原生文件选择框（body：`{title?, initialDir?, filter?}`），返回同上 |
+| POST | `/api/system/open-directory` | **v1.2 新增**：在系统文件管理器中打开目录（body：`{path}`）；不存在 → 400 |
 | GET | `/api/suites` | 套件列表 |
 | GET | `/api/suites/{id}/cases` | 套件里的查询契约目录（含 engines / owners / golden / params / tables） |
 | POST | `/api/runs` | 触发运行（202） |
@@ -232,6 +255,7 @@ gate:
 
 > 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组，含前端读侧需要的 `cases`、`assertions`、`events` 三个子资源。其余端点等对应模块交付。
 > 2026-12-21 已实现：`/api/lineage/coverage/{suiteId}` 与 `/api/lineage/mermaid/{suiteId}`；`/api/runs/{id}/assertions` 在运行收尾（`AcceptanceService.onRunFinished`）时由 `AssertionService` 按 `rules.yaml` 写入 24 条结果。`/api/reports/{runId}` 尚未实现（报告渲染延后）。
+> 2026-12-22 已实现（P0）：`/api/packs/{id}/bootstrap`、`/api/packs/{id}/bootstrap/jobs/{jobId}`、`/api/system/choose-directory`、`/api/system/choose-file`、`/api/system/open-directory`。原生对话框仅支持 Windows 本机桌面（其它系统返回 400），后端需从交互式终端启动；`POST /api/packs/{id}/bootstrap` 以仓库根为工作目录调用 `scripts/run_bootstrap.py`，不直接操作容器。
 
 ### 错误模型
 

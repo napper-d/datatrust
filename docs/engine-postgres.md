@@ -1,15 +1,15 @@
 # PostgreSQL 引擎说明
 
-> Owner：M2 ｜ 更新：2026-12-17 ｜ 状态：11 条 PostgreSQL 查询及 B14 多实体变体已通过抽样验收
+> Owner：M2 ｜ 更新：2026-12-22 ｜ 状态：11 条 PostgreSQL 查询及 B14 多实体变体已通过抽样验收（P0 后由通用 `executor/jdbc/JdbcQueryExecutor` 执行，`type: JDBC`）
 
 ## 连接
 
 - 团队默认库：`movie_dw_sample`（只读，抽样库；全量 `movie_dw` 只作展示）
 - 元数据库：`datatrust`（可写，Flyway 管理）
 - 驱动：`org.postgresql:postgresql`
-- 连接串示例：`jdbc:postgresql://localhost:5432/movie_dw_sample`
-- 数据库密码优先取后端进程环境变量 `POSTGRES_PASSWORD`；未设置时回退到 `application.yml` 的 `datatrust.target.postgres-password`（默认 `datatrust`，与 compose 一致）。引擎连接池首次执行时创建，修改配置后重启后端。
-- 团队独立建库见 `runbook.md` §2.1。装载脚本会重建目标库，请勿对已有 Amazon Movies 库执行。
+- 连接串示例：`jdbc:postgresql://localhost:5432/movie_dw_sample`；连接配置来自 `packs/movie-dw/engines/postgres.yaml`（`type: JDBC`，`JdbcConnections` 按 `engine_profile` 懒创建只读连接池，并设置 `SET TRANSACTION READ ONLY` 与 `SET LOCAL statement_timeout`）。
+- 数据库密码：`engines/postgres.yaml` 的 `password: ${POSTGRES_PASSWORD}` 占位符；优先取后端进程环境变量 `POSTGRES_PASSWORD`，未设置时回退到 `application.yml` 的 `datatrust.target.postgres-password`（默认 `datatrust`，与 compose 一致）。修改配置后重启后端。
+- 团队独立建库见 `runbook.md` §2.1。装载脚本（`scripts/loaders/pg_load.py` / `scripts/load_sample_pg.py`，建表 SQL 在 `packs/movie-dw/bootstrap/schema.sql`）会重建目标库，请勿对已有 Amazon Movies 库执行。
 
 ### 只读验收默认抽样库
 
@@ -74,7 +74,7 @@ B01、B02、B05–B09、B11–B14（共 11 条；B03/B04 按 ETL 契约只做 Hi
 mvn -f backend/pom.xml test -Dtest=PostgresExecutorTest
 ```
 
-### 2026-12-17 本机抽样验证（B09 优化前）
+### 2026-12-17 本机抽样验证（B09 优化前；`PostgresSampleIT` 的 `connections.read("postgres", ...)` 已适配 P0 通用连接层）
 
 以下为最后一轮单次 JDBC 耗时，包含结果读取。12 次查询按契约校验和按行顺序校验均通过，未发生截断。样本来自本机 Amazon Movies 的 SQLite 文件，文件 SHA-256 与 runbook 记录不同，10 张基础表行数和以下查询结果均已核对。
 

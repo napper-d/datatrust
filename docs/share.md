@@ -1,6 +1,6 @@
 # 共享说明 · 仓库现状与接入点
 
-> Owner：M1 ｜ 最后更新：2026-12-22 ｜ 对应 `main` @ 环境可复现性修复之后（三引擎全 LIVE 运行 #13 已通过）
+> Owner：M1 ｜ 最后更新：2026-12-22 ｜ 对应分支 `feat/extensible-p0`（P0 可扩展性改造已完成，三引擎全 LIVE 运行 #13 已通过）
 > 这篇只回答一件事：**现在仓库里什么已经能用、怎么接、什么还是空的**。
 > 任务分配看 [tasks/](tasks/)，接口定义看 [contracts.md](contracts.md)，跑起来看 [runbook.md](runbook.md)。
 
@@ -11,6 +11,15 @@
 M2（比较引擎 + PostgreSQL + 24 条规则）、M3（JMS 编排 + Hive 执行器 + fixture 回放 + observation）、M4（Neo4j + 血缘）均已合入 `main`（PR #2 / PR #3 / `bb83af6`）。
 24 条断言的通用执行器已接入运行收尾（A1，`f50a708`：`scope: sample`，`movie_dw_sample` 上 24 条全部 PASS）；覆盖页已接真实 `/api/lineage/*`（A3，`7555bd3`）。
 **2026-12-22 环境修复**：所有容器（`postgres` / `neo4j` / `activemq` / `spark`）统一由 compose 管理，抽样数据用 `scripts/bootstrap_demo.ps1` 一键装载；本机真实运行 #13 首次三引擎全 `LIVE` 全绿：33/33 实现 `PASS`（PG 11 / Neo4j 12 / Hive 10）、24/24 断言 `PASS`、Gate `PASS`（score 100）。
+
+**2026-12-22 P0 可扩展性**（分支 `feat/extensible-p0`，4 个提交 `dc840f2` → `ac05d89` → `1efad3c` → `bb75b15`，文档收尾随后）：
+- 引擎类型/语言改为字符串，删除 `EngineType`/`QueryLanguage` 枚举与 `executor/postgres/*`；`type: JDBC` 走通用 `JdbcQueryExecutor` + `JdbcConnections`，新 JDBC 数据库零 Java 接入。
+- `tables` 写入 `suite.yaml`（`LineageServiceImpl` 动态读用例 `tables` 与套件 `implementations`），删除 `MovieTables`。
+- `scripts/check_pack.py`（任意 pack 通用校验）、`packs/_template/`、`scripts/make_golden.py`（只编码/校验/登记来源，不执行 SQL）；`validate_pack.py` 改为 `check_pack.py movie-dw` 薄封装。
+- 通用 loader（`scripts/loaders/pg_load.py` / `hive_load.ps1` / `neo4j_load.ps1`）+ `packs/movie-dw/bootstrap.yaml` + `scripts/run_bootstrap.py` / `bootstrap_pack.ps1`；原三个装载脚本改为兼容薄封装；DDL/SQL 迁入 `packs/movie-dw/bootstrap/`。
+- 页面一键装载：`BootstrapService` + `/api/packs/{id}/bootstrap*` + 原生目录对话框 `/api/system/*` + 前端 `PackBootstrap`。
+- 扩展步骤见 [`extending.md`](extending.md)。
+
 仍为空的是：报告渲染（`report/` 只有实体与 README）；`GateService` 仍用默认策略、未读 `gate.yaml`（均已拍板延后）。
 Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `fixture` 可离线回放 recorded fixture，但按 Gate 策略 RECORDED 证据最多 `WARN`。
 
@@ -22,7 +31,12 @@ Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `f
 | GET | `/api/suites` | 套件列表 |
 | GET | `/api/suites/{id}/cases` | 契约目录（engines / owners / golden / params / tables / 实现数） |
 | GET | `/api/engines` | 已注册引擎（启动时从 `packs/*/engines/*.yaml` 自动导入） |
-| GET | `/api/packs` | `packs/` 下每个契约包的就绪检查（用例数、golden、查询文件、rules、engines、是否已导入） |
+| GET | `/api/packs` | `packs/` 下每个契约包的就绪检查（用例数、golden、查询文件、rules、engines、gate、bootstrap.yaml、是否已导入） |
+| GET | `/api/packs/{id}/bootstrap` | 一键装载计划（步骤、默认数据目录/ETL 仓库目录、最近任务、是否可用） |
+| POST | `/api/packs/{id}/bootstrap` | 启动异步装载任务（`dataDir/etlRepo/steps/force` 均可选）；同 pack 并发 409 |
+| GET | `/api/packs/{id}/bootstrap/jobs/{jobId}` | 装载任务状态与日志（`RUNNING/SUCCEEDED/FAILED`、`exitCode`、`log`） |
+| POST | `/api/system/choose-directory` · `/choose-file` | 由后端在本机桌面弹出原生选择框，返回 `{selected, path?}` |
+| POST | `/api/system/open-directory` | 在系统文件管理器中打开目录 |
 | POST | `/api/runs` | 创建运行，返回 202；缺省用最近导入的套件 |
 | GET | `/api/runs` | 最近运行（含 `gate / passed / failed / error / engines` 汇总） |
 | GET | `/api/runs/{id}` | 摘要 + 进度 + 各状态计数 |
@@ -50,11 +64,13 @@ Hive 默认 `demoMode: live`（需要 HiveServer2 装好抽样数据）；切 `f
 ### 3.1 执行器（`executor/spi/QueryExecutor`）
 
 ```java
-EngineType engineType();
+String engineType();               // 大写，与 engine_profile.type 对应，例如 "JDBC"
 QueryResult execute(QueryRequest request);
 ```
 
-实现成 Spring Bean 即可被发现，`engineType()` 决定它服务哪个引擎。
+实现成 Spring Bean 即可被发现，`engineType()` 决定它服务哪个引擎类型（`CaseRunner` 启动时收集所有 Bean 建路由表）。
+`type: JDBC` 已由通用 `JdbcQueryExecutor` 覆盖：新 JDBC 数据库只需写 `engines/<name>.yaml`，不需要写 Java。
+非 JDBC 引擎写一个实现类即可，步骤见 [`extending.md`](extending.md) §2。
 约束：只读、有超时与行数上限、异常统一包成 `QueryExecutionException`。
 执行器只返回结果；写 `test_result` 是编排层的事。
 
@@ -125,6 +141,7 @@ String toMermaid(long suiteId);
 ```
 
 `nodeKey` 形如 `contract:B05`、`table:product`；影响分析只向下游走，默认深度 6。
+表节点来自各用例 `suite.yaml` 的 `tables`（`MovieTables` 已删除）；引擎列来自套件的 `implementations`。
 M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据构建临时图，不要求 Neo4j 在线），
 见 [`lineage.md`](lineage.md)；前端覆盖页已接入 `/api/lineage/coverage` 与 `/api/lineage/.../impact`（A3，`7555bd3`），不再按 `caseId` 汇总问题推导证据链。
 
@@ -141,6 +158,7 @@ M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据�
 - Flyway V1–V5 已应用，14 张表（V5 只给 `test_result` 加了 `actual` 列）。
 - `engine_profile` 在启动时从 `packs/*/engines/*.yaml` 幂等 upsert（`postgres` / `hive` / `neo4j`），
   不需要再手工插行；密码只存 `${ENV}` 占位符，明文不入库。`GET /api/engines` 可核对。
+  `postgres` 的 `type` 为 `JDBC`（通用 JDBC 执行器），`neo4j` 的配置含 `uri/username/passwordRef` 占位符（默认值与 compose 一致）。
 - 目标库：验收运行必须连**抽样数据**（与 golden 的 `20261202-sample` 对齐）。
   - PostgreSQL：`movie_dw_sample`（product 10,228 / review 63,740），`packs/movie-dw/engines/postgres.yaml` 已指向它；
     目标库密码优先取环境变量 `POSTGRES_PASSWORD`，未设置时回退到 `application.yml` 的默认值 `datatrust`。
@@ -148,8 +166,8 @@ M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据�
     由 `docker/neo4j/load_sample.ps1` 导入；后端连接用 `DATATRUST_NEO4J_*`（默认与 compose 一致）。
   - Spark/Hive：compose 的 `datatrust-spark`（卷 `datatrust_sparkdata`）内是 sample 表（10 张表 / 178 分区），
     由 `docker/hive/load_sample.ps1` 装载。
-  - 一条命令重建三套数据：`powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>`；
-    细节见 [`docker/README.md`](../docker/README.md) 与 [`runbook.md`](runbook.md) §2。
+  - 一条命令重建三套数据：`powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>`（内部调用 `scripts/bootstrap_pack.ps1 -Pack movie-dw` 执行 `packs/movie-dw/bootstrap.yaml` 的三个步骤：`postgres` / `neo4j` / `hive`）；
+    页面「数据集与契约」→「装载数据」执行同一份 `bootstrap.yaml`；细节见 [`docker/README.md`](../docker/README.md)、[`runbook.md`](runbook.md) §2 与 [`extending.md`](extending.md)。
   - 本机 `movie_dw` 是全量数据，只能用于展示，不能用来跑验收，否则 33 个实现会因数据范围不同全部误报。
 - `test_suite=1`、`query_case=17`、`engine_profile=3` 是导入后的正常基线。
   运行 / 结果 / 问题 / Gate 表在空库上应为空；本地若跑过演示种子，按下面的顺序清理。
@@ -160,10 +178,12 @@ M4 已交付 `LineageServiceImpl`（基于平台 PostgreSQL 中的验收证据�
 
 | 命令 | 结果 |
 |---|---|
-| `mvn -B -f backend/pom.xml test` | 220 tests, 0 failures, 0 errors, 0 skipped（2026-12-22 环境修复后回归；不设 `POSTGRES_PASSWORD`/`DATATRUST_DB_PASSWORD`，避免 `SuiteAndRunApiTest` 真实运行拖慢） |
-| `cd frontend && npm run build` | 44 modules，built |
-| `python scripts/validate_pack.py` | 17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12）/ 19 golden / 10 recorded fixtures / 0 dev |
-| `powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>` | exit 0；PG `movie_dw_sample`、Neo4j 抽样图、Spark sample 表全部装载成功；ETL 仓库工作区保持 clean |
+| `mvn -B -f backend/pom.xml test` | 221+ tests, 0 failures, 0 errors, 0 skipped（2026-12-22 P0 后全量回归；不设 `POSTGRES_PASSWORD`/`DATATRUST_DB_PASSWORD`，避免 `SuiteAndRunApiTest` 真实运行拖慢） |
+| `cd frontend && npm run build` | 45 modules，built |
+| `python -X utf8 -B scripts/check_pack.py` | `[movie-dw] OK: 17 cases, 33 implementations (hive 10 / neo4j 12 / postgres 11), 19 golden, 10 recorded fixtures, 0 dev fixtures, 24 rules, 3 bootstrap steps`；`check_pack.py packs/_template` 同样 OK |
+| `python -X utf8 -B scripts/run_bootstrap.py --pack movie-dw --data-dir <ETL> --etl-repo <ETL> --dry-run` | 解析出 3 条正确的 loader 命令 |
+| `powershell -ExecutionPolicy Bypass -File scripts/bootstrap_pack.ps1 -Pack movie-dw -DataDir <ETL> -EtlRepo <ETL>` | exit 0（约 9 分钟）；PG 重建 + 10 表行数一致 + 3 派生表；Neo4j 5 节点文件 + 4 关系文件；Hive 10 表 / 178 分区 |
+| `POST /api/packs/movie-dw/bootstrap`（`steps: ["postgres"]`） | 异步任务 `SUCCEEDED` exit 0，日志含 10 表行数核对与 3 派生表；未知 pack 404、未知 job 404、未知步骤/不存在目录 400 |
 | 真实运行 #13（三引擎全 `LIVE`） | `RUN SUCCESS 17/17`；33/33 `PASS`（PG 11 / Neo4j 12 / Hive 10）；24/24 断言 `PASS`；Gate `PASS`，BLOCKER 0 / WARNING 0，score 100 |
 
 **已验证**：真实三引擎端到端全绿运行（上述运行 #13）；`AssertionSampleIT` 单独跑通 24 条规则；

@@ -12,7 +12,7 @@ Invoke-RestMethod 'http://localhost:8080/api/lineage/contract:B05/impact'
 Invoke-RestMethod 'http://localhost:8080/api/lineage/table:product/impact?maxDepth=1'
 ```
 
-- `coverage(suiteId)` 返回 17 行 × 3 列。33 格有实现声明，尚无结果时显示 PENDING。18 格无声明，显示 MISSING。声明与文件是否就绪分开判断，文件见 `GET /api/packs`。
+- `coverage(suiteId)` 返回 17 行 × 3 列（引擎列由套件 `implementations` 动态提取，不写死引擎名）。33 格有实现声明，尚无结果时显示 PENDING。18 格无声明，显示 MISSING。声明与文件是否就绪分开判断，文件见 `GET /api/packs`。
 - `impact(nodeKey, maxDepth)` 只沿下游遍历。表、契约、实现取创建时间最近的套件，同一时间取较大 ID。指定执行、差异或发现时按实际结果 ID 定位历史证据。空库、未知节点返回空集合。根节点由 root 单独表示。
 - `toMermaid(suiteId)` 输出 flowchart LR 文本；HTTP 端点为 `GET /api/lineage/mermaid/{suiteId}`（`text/plain`），覆盖页“导出 Mermaid”按钮直接复制该文本。
 
@@ -22,7 +22,7 @@ Invoke-RestMethod 'http://localhost:8080/api/lineage/table:product/impact?maxDep
 
 | 节点示例 | 来源与下游 |
 |---|---|
-| `table:product` | MovieTables 维护 movie-dw 的逻辑输入，COVERS 指向 B02、B03、B04、B13。按表维护，不解析字段级血缘。 |
+| `table:product` | 逻辑输入表来自各用例 `suite.yaml` 的 `tables`（P0 起不再有 `MovieTables` 硬编码）；COVERS 指向读取该表的契约（例如 B02、B03、B04、B13）。按表维护，不解析字段级血缘。 |
 | `contract:B05` | 由 query_case 导入快照生成，COVERS 指向声明的三个实现。 |
 | `impl:B05:neo4j` | 文件、最近状态来自声明和结果，EXECUTES 指向一次执行。 |
 | `run:7:42` | 表示运行 7 的结果 42。用结果 ID 隔离同批其他用例，PRODUCES 指向差异和运行级 Gate。 |

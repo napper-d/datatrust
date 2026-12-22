@@ -18,6 +18,8 @@
 
 | 文档 | 内容 | Owner |
 |---|---|---|
+| [docs/README.md](README.md) | 文档索引 | M1 |
+| [docs/extending.md](extending.md) | 扩展指南：新 JDBC 引擎（零 Java）、非 JDBC SPI 引擎、新 pack（`make_golden` + `bootstrap.yaml`） | M1 |
 | [architecture.md](architecture.md) | 分层、模块、运行时序、非目标 | M1 |
 | [roles.md](roles.md) | 分工、所有权、查询分配、排期、检查点 | M1 |
 | [roadmap.md](roadmap.md) | 三个深度块、目录发布前置清单、未决问题 | M1 |

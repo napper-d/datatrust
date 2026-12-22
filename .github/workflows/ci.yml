@@ -60,4 +60,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python scripts/validate_pack.py
+      - run: python scripts/check_pack.py movie-dw
+      - run: python scripts/check_pack.py packs/_template

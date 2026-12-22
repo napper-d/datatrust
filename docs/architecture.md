@@ -1,6 +1,6 @@
 # 架构
 
-> Owner：M1 ｜ 更新：2026-12-11 ｜ 状态：v0.1（骨架）
+> Owner：M1 ｜ 更新：2026-12-22 ｜ 状态：v1.0（P0 可扩展性改造后同步）
 
 ## 1. 目标与非目标
 
@@ -54,7 +54,8 @@
 |---|---|---|
 | `catalog` | 引擎、数据集、结构快照 | M1（模型）/ M2·M3·M4（introspector） |
 | `suite` | 套件、用例、运行、结果；单条执行（Planner / Runner / Recorder） | M1（模型/导入/执行装配）/ M3（编排） |
-| `executor` | 查询执行 SPI 与适配 | M1（SPI）/ M2·M3·M4 |
+| `executor` | 查询执行 SPI 与适配：`spi`（M1）、通用 `jdbc`（M1，`type: JDBC`）、`hive`/`fixture`（M3）、`neo4j`（M4） | M1（SPI + JDBC）/ M3 / M4 |
+| `bootstrap` | 页面一键装载：解析 `bootstrap.yaml`、异步执行 `run_bootstrap.py`、原生目录对话框 | M1 |
 | `compare` | 归一化、哈希、比较、差异 | M2 |
 | `assertion` | 断言执行器；规则见 `rules.yaml` | M1（执行器）/ M2（24 项规则） |
 | `issue` | 问题台账与状态机 | M1 |
@@ -63,6 +64,12 @@
 | `lineage` | 血缘与影响分析 | M4 |
 | `observation` | 性能数据导入与对比 | M3 |
 | `web` / `config` / `common` | 接口、配置、通用类型 | M1 |
+
+**可扩展性（P0）**：引擎类型/语言是字符串（`engine_profile.type` / `language`），`CaseRunner` 按
+`QueryExecutor.engineType()` 自动路由；任意 JDBC 数据库只写 `engines/<name>.yaml`（`type: JDBC`），
+非 JDBC 引擎写一个 `QueryExecutor` 实现类。契约与数据装载都在 pack 内（`suite.yaml` 的 `tables`、
+`rules.yaml`、`gate.yaml`、`bootstrap.yaml`），表结构由 `packs/<id>/bootstrap/` 提供；扩展步骤见
+[`extending.md`](extending.md)。
 
 ## 5. 运行时序
 
@@ -96,7 +103,7 @@ POST /api/runs
 | 存储 | 内容 | 备注 |
 |---|---|---|
 | PostgreSQL `datatrust` | 元数据、运行、结果、问题、血缘 | Flyway 管理 |
-| PostgreSQL `movie_dw` | 查询目标（关系型） | 只读 |
+| PostgreSQL `movie_dw_sample` | 查询目标（关系型；验收用抽样库，全量 `movie_dw` 只展示） | 只读 |
 | Neo4j | 查询目标（图） | 只读 |
 | Hive / Spark（单机） | 查询目标（Hive 方言） | live 优先，`--profile hive` |
 | ActiveMQ | 运行消息 | 本地内嵌或容器 |
@@ -109,7 +116,7 @@ POST /api/runs
 |---|---|
 | 可复现 | 数据版本、查询版本、引擎配置写入 `run_manifest` |
 | 可追溯 | 结果 append-only；问题单关联 run/result |
-| 安全 | 目标库只读、参数绑定、密码加密、超时与行数上限 |
+| 安全 | 目标库只读、参数绑定、密码只写 `${ENV:default}` 占位符（数据库只存占位符原文，运行时解析，不落库）、超时与行数上限 |
 | 可观测 | Actuator、Micrometer、运行耗时、DLQ |
 | 可测试 | Testcontainers、fixture、mock executor |
 

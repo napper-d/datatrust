@@ -1,6 +1,6 @@
 # 运行手册
 
-> Owner：M3 ｜ 更新：2026-12-22
+> Owner：M3 ｜ 更新：2026-12-22（P0：通用 loader + `bootstrap.yaml` + 页面一键装载）
 
 ## 1. 前置条件
 
@@ -10,7 +10,8 @@
 | Maven | 3.9+ | `mvn -v` |
 | Node | 20+ | `node -v` |
 | Docker | 24+ | `docker --version` |
-| Python | 3.x | `python --version`（`load_sample_pg.py` 只用标准库） |
+| Python | 3.x | `python --version`（`scripts/` 下脚本只用标准库，不依赖 PyYAML） |
+| PowerShell | 5.1+（Windows） | `powershell -v`（`hive`/`neo4j` loader、`bootstrap_pack.ps1`、原生目录对话框） |
 
 ## 2. 首次启动
 
@@ -34,11 +35,19 @@ npm install
 npm run dev
 ```
 
-`bootstrap_demo.ps1` 依次完成：起 `postgres`/`neo4j`/`activemq` → 用 `scripts/load_sample_pg.py` 建
-`movie_dw_sample` → 用 `docker/neo4j/load_sample.ps1` 把抽样图导入 compose 管理的 `datatrust-neo4j`
-→ `--profile hive` 起 `datatrust-spark`、按需从 `sample.sqlite` 导出 sample Parquet（放在本仓库
-`tmp/sample_dw/`，已 gitignore）→ 用 `docker/hive/load_sample.ps1` 注册 10 张表与 178 个分区。
-所有容器与数据卷（含 `datatrust_sparkdata`）都由 compose 管理，**不要再手工 `docker run` 独立容器**。
+`bootstrap_demo.ps1` 依次完成：起 `postgres`/`neo4j`/`activemq`（需要 Hive 时 `--profile hive` 起 `datatrust-spark`）
+并等健康检查通过 → 调用 `scripts/bootstrap_pack.ps1 -Pack movie-dw -DataDir <ETL 仓库> -EtlRepo <ETL 仓库>`。
+`bootstrap_pack.ps1` 只是 `scripts/run_bootstrap.py` 的封装：读取 `packs/movie-dw/bootstrap.yaml`，
+按步骤调用通用 loader —— `pg_load.py` 重建 `movie_dw_sample`（10 张基础表 + 3 张派生表）、
+`neo4j_load.ps1` 用 `neo4j-admin` 全量导入抽样图 CSV 到 compose 管理的 `datatrust-neo4j`、
+`hive_load.ps1` 必要时从 `sample.sqlite` 导出 sample Parquet（放本仓库 `tmp/sample_dw/`，已 gitignore）
+并注册 10 张表与 178 个分区。所有容器与数据卷（含 `datatrust_sparkdata`）都由 compose 管理，
+**不要再手工 `docker run` 独立容器**。
+
+也可以不跑 `bootstrap_demo.ps1`：自己 `docker compose up -d` 后，在页面「数据集与契约」→ 对应 pack →
+「装载数据」里填写/选择数据目录与 ETL 仓库目录 → 勾选步骤 →「一键装载数据」。页面通过
+`POST /api/packs/{id}/bootstrap` 异步执行同一个 `run_bootstrap.py`，并实时显示日志。
+「选择目录…」由后端在本机桌面弹出原生对话框（`scripts/native_dialog.ps1`），所以后端要从交互式终端启动。
 
 首次启动时 Flyway 会自动执行 `V1`–`V5` 五个迁移（基线 / 验收模型 / 4 态问题 / 证据来源 / 结果实际行）。
 
@@ -46,11 +55,11 @@ npm run dev
 
 `movie_dw` 的数据**不在本仓库**。仓库只保留契约、golden 与回放数据。验收要求三套引擎数据**同源**（`20261202-sample`）：
 
-| 引擎 | 验收数据 | 容器 / 卷 | 装载脚本 |
+| 引擎 | 验收数据 | 容器 / 卷 | 装载（`packs/movie-dw/bootstrap.yaml` 的步骤） |
 |---|---|---|---|
-| PostgreSQL | `movie_dw_sample`（product 10,228 / review 63,740） | `datatrust-postgres` | `scripts/load_sample_pg.py` |
-| Neo4j | 抽样图（94,790 节点 / 141,163 关系） | `datatrust-neo4j` / `datatrust_neo4jdata` | `docker/neo4j/load_sample.ps1` |
-| Spark / Hive | `movie_dw`（10 张表 / 178 分区；entity 5,000 / review 63,740） | `datatrust-spark` / `datatrust_sparkdata` | `docker/hive/load_sample.ps1` |
+| PostgreSQL | `movie_dw_sample`（product 10,228 / review 63,740） | `datatrust-postgres` | `postgres`：`scripts/loaders/pg_load.py`（`load_sample_pg.py` 为兼容薄封装） |
+| Neo4j | 抽样图（94,790 节点 / 141,163 关系） | `datatrust-neo4j` / `datatrust_neo4jdata` | `neo4j`：`scripts/loaders/neo4j_load.ps1`（`docker/neo4j/load_sample.ps1` 为薄封装） |
+| Spark / Hive | `movie_dw`（10 张表 / 178 分区；entity 5,000 / review 63,740） | `datatrust-spark` / `datatrust_sparkdata` | `hive`：`scripts/loaders/hive_load.ps1`（`docker/hive/load_sample.ps1` 为薄封装） |
 
 > 全量 `movie_dw`（product 253,059 / review 1,916,021）只用于展示，不能跑验收（计数类 golden 会全部误报）。
 > 19 份 golden 全部是 `20261202-sample`，从 `sample.sqlite` 生成；**golden 和被测数据必须同源**。
@@ -61,9 +70,16 @@ npm run dev
 powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo 'D:\path\to\amazon-movie-warehouse'
 ```
 
-也可以分步执行，或加 `-SkipPostgres` / `-SkipNeo4j` / `-SkipSpark` 只装某一个引擎；细节见
-[`docker/README.md`](../docker/README.md)、[`docker/hive/README.md`](../docker/hive/README.md)、
-[`docker/neo4j/README.md`](../docker/neo4j/README.md)。
+也可以分步执行，或加 `-SkipPostgres` / `-SkipNeo4j` / `-SkipSpark` 只装某一个引擎；只跑某个 pack 的装载：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/bootstrap_pack.ps1 `
+  -Pack movie-dw -DataDir 'D:\path\to\amazon-movie-warehouse' -Steps postgres
+python -X utf8 -B scripts/run_bootstrap.py --pack movie-dw --data-dir <目录> --dry-run   # 只打印将执行的命令
+```
+
+细节见 [`docker/README.md`](../docker/README.md)、[`docker/hive/README.md`](../docker/hive/README.md)、
+[`docker/neo4j/README.md`](../docker/neo4j/README.md) 与 [`extending.md`](extending.md) §3.3。
 
 #### 单独建 PostgreSQL `movie_dw_sample`
 
@@ -71,8 +87,10 @@ powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo 'D:
 python scripts/load_sample_pg.py --sqlite "../数据存储与管理/final/data/sample.sqlite"
 ```
 
-脚本会：建库 → 按 `scripts/sql/movie_dw_sample_schema.sql` 建 13 张表 → 装载 10 张基础表 →
-重算 3 张派生表（`entity_review_score` / `movie_review_year` / `genre_entity_count`）→ 逐表核对行数。
+`load_sample_pg.py` 是 `scripts/loaders/pg_load.py` 的兼容薄封装，默认参数与 `bootstrap.yaml` 的 `postgres`
+步骤一致：建库 → 按 `packs/movie-dw/bootstrap/schema.sql` 建 13 张表 → 装载 10 张基础表 →
+按 `packs/movie-dw/bootstrap/derived.sql` 重算 3 张派生表（`entity_review_score` / `movie_review_year` /
+`genre_entity_count`）→ 逐表核对行数。
 
 - **库名守卫**：拒绝重建不以 `_sample` 结尾的库，防止误删全量 `movie_dw`。
 - 重复执行会重建整库，不会产生重复数据。
@@ -203,14 +221,18 @@ npm run dev
 | `DATATRUST_DB_PASSWORD` | `datatrust` | 元数据库密码 |
 | `DATATRUST_BROKER_URL` | `vm://localhost?broker.persistent=false` | JMS |
 | `DATATRUST_BROKER_IN_MEMORY` | `true` | 内嵌 broker |
-| `DATATRUST_NEO4J_URI` | `bolt://localhost:7687` | 图目标库 |
-| `DATATRUST_NEO4J_USER` | `neo4j` | 图库用户 |
-| `DATATRUST_NEO4J_PASSWORD` | `datatrust123` | 与 `NEO4J_AUTH` 一致 |
-| `DATATRUST_EXECUTOR_TIMEOUT_MS` | `60000` | 查询超时 |
-| `DATATRUST_EXECUTOR_MAX_ROWS` | `10000` | 行数上限 |
+| `DATATRUST_NEO4J_URI` | `bolt://localhost:7687` | 图目标库（`engines/neo4j.yaml` 的 `uri` 占位符默认值） |
+| `DATATRUST_NEO4J_USER` | `neo4j` | 图库用户（`engines/neo4j.yaml` 的 `username` 占位符默认值） |
+| `DATATRUST_NEO4J_PASSWORD` | `datatrust123` | 图库密码（`engines/neo4j.yaml` 的 `password` 占位符默认值，与 `NEO4J_AUTH` 一致） |
+| `DATATRUST_EXECUTOR_TIMEOUT_MS` | `60000` | 查询超时默认值 |
+| `DATATRUST_EXECUTOR_MAX_ROWS` | `10000` | 行数上限默认值 |
 | `DATATRUST_PACKS_ROOT` | `../packs` | pack 根目录 |
-| `POSTGRES_PASSWORD` | `datatrust`（回退到 `datatrust.target.postgres-password`） | 目标库 PostgreSQL 密码；未设置时用 `application.yml` 的本地默认值，与 compose 一致 |
-| `NEO4J_PASSWORD` | `datatrust123` | 仅 compose 的 `NEO4J_AUTH` 使用；后端连 Neo4j 用上面的 `DATATRUST_NEO4J_*`，两端应保持一致 |
+| `DATATRUST_PYTHON` | `python` | 页面一键装载运行 `scripts/run_bootstrap.py` 的 Python |
+| `DATATRUST_POWERSHELL` | `powershell` | `hive`/`neo4j` loader 与原生对话框的 PowerShell |
+| `DATATRUST_DATA_DIR` | 空 | 页面一键装载默认「数据目录」（也可在页面输入或选择） |
+| `DATATRUST_ETL_REPO` | 空 | 页面一键装载默认「ETL 仓库目录」（缺省回退 `DATATRUST_DATA_DIR`） |
+| `POSTGRES_PASSWORD` | 未设置时回退 `datatrust.target.postgres-password`（默认 `datatrust`） | 目标库 PostgreSQL 密码（`engines/postgres.yaml` 的 `password` 占位符） |
+| `NEO4J_PASSWORD` | `datatrust123` | 仅 compose 的 `NEO4J_AUTH` 使用；后端连 Neo4j 用 `DATATRUST_NEO4J_PASSWORD`（占位符默认值同），两端应保持一致 |
 | `SERVER_PORT` | `8080` | 后端端口 |
 
 ## 5. 常用命令
@@ -247,7 +269,10 @@ cd frontend && npm run build
 | `movie_dw` / `movie_dw_sample` 不存在 | initdb 只在首次执行，抽样库需脚本装载 | `powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>` |
 | 运行结果里某引擎 `ERROR`/`FAIL` | 对应容器未起或数据未装载 | `docker compose ps`；按 `docker/README.md` 重跑对应装载步骤 |
 | ActiveMQ 连不上 | broker-url 错/容器未起 | 检查 `DATATRUST_BROKER_URL` |
-| Neo4j 认证失败 | 密码不一致 | 看 `NEO4J_AUTH` / `NEO4J_PASSWORD` 与 `DATATRUST_NEO4J_PASSWORD` |
+| Neo4j 认证失败 | 密码不一致 | 看 `NEO4J_AUTH` / `NEO4J_PASSWORD` 与 `DATATRUST_NEO4J_PASSWORD`（`engines/neo4j.yaml` 占位符） |
+| 点「选择目录…」没有弹出对话框或等待超时 | 后端不在用户可交互的桌面上（如由后台服务/非交互终端启动） | 在登录后的本机终端里重启后端；或直接在输入框粘贴目录路径（`open-directory` 也会受同一限制） |
+| 一键装载失败 | 容器未起、数据目录不对、库名守卫拒绝 | 看页面任务日志或 `run_bootstrap.py --dry-run`；先 `docker compose ps` 确认容器 healthy |
+| 一键装载报 `未知步骤` / `未定义变量` | `bootstrap.yaml` 与请求不一致 | 页面「刷新计划」重新读取 `bootstrap.yaml`；`--var KEY=VALUE` 或 `DATATRUST_DATA_DIR` 提供变量 |
 | Swagger 404 | 路径大小写 | 用 `/swagger-ui.html` |
 | 测试卡住 | Testcontainers 拉镜像慢 | 先 `docker pull`；或跳过集成测试 |
 | 端口 8080 占用 | 其他进程 | `SERVER_PORT=8081` |

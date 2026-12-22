@@ -15,8 +15,12 @@ DataTrust 验收的 golden 来自 `20261202-sample`，对应 `movie_dw_sample` �
 
 | 文件 | 内容 |
 |---|---|
-| `01_create_tables.sql` | Hive/Spark 兼容外部表 DDL，来自 ETL R3 `warehouse/distributed/ddl/01_create_tables.sql`；`__DATA_ROOT__` 为数据根占位 |
-| `load_sample.ps1` | 把 sample Parquet 复制到 `datatrust-spark`，替换 DDL 路径、生成显式 `ADD PARTITION`，用容器内 `beeline` 执行并打印行数冒烟 |
+| [`packs/movie-dw/bootstrap/hive_ddl.sql`](../../packs/movie-dw/bootstrap/hive_ddl.sql) | Hive/Spark 兼容外部表 DDL，来自 ETL R3 `warehouse/distributed/ddl/01_create_tables.sql`；`__DATA_ROOT__` / `__DATABASE__` 为占位符（P0 起从 `docker/hive/` 迁入 pack） |
+| [`scripts/loaders/hive_load.ps1`](../../scripts/loaders/hive_load.ps1) | **通用 Hive/Spark loader**（P0）：参数 `-ParquetDir` `-DdlFile` `-Container` `-JdbcUrl` `-Database` `-ContainerRoot` `-Tables` `-Sqlite` `-ExportScript` `-ExportPython` `-ForceExport`；把 Parquet 复制到容器、替换 DDL 占位符、按 `col=value` 目录自动发现分区生成 `ADD PARTITION`、用容器内 `beeline` 执行并打印行数冒烟 |
+| [`docker/hive/load_sample.ps1`](load_sample.ps1) | 兼容薄封装：把默认值（`movie_dw` 库、10 张表、`packs/movie-dw/bootstrap/hive_ddl.sql`）转发给 `scripts/loaders/hive_load.ps1` |
+
+装载步骤也写在 [`packs/movie-dw/bootstrap.yaml`](../../packs/movie-dw/bootstrap.yaml) 的 `hive` 步骤里：
+`scripts/run_bootstrap.py --pack movie-dw --steps hive`（页面「装载数据」勾选 `hive` 是同一件事）。
 
 ## 数据从哪来
 
@@ -43,8 +47,14 @@ docker compose -f docker/docker-compose.yml --profile hive up -d spark
 docker inspect -f '{{.State.Health.Status}}' datatrust-spark
 
 # 2. 装载 sample（ParquetDir 指向 sample_dw，不要用全量）
+#    兼容薄封装（默认 movie_dw / 10 表 / packs/movie-dw/bootstrap/hive_ddl.sql）：
 powershell -ExecutionPolicy Bypass -File docker/hive/load_sample.ps1 `
   -ParquetDir "$env:ETL_REPO\warehouse\distributed\data\sample_dw\movie_dw.db"
+#    或直接调用通用 loader（自定义库/表/DDL 时）：
+powershell -ExecutionPolicy Bypass -File scripts/loaders/hive_load.ps1 `
+  -ParquetDir "$env:ETL_REPO\warehouse\distributed\data\sample_dw\movie_dw.db" `
+  -DdlFile packs/movie-dw/bootstrap/hive_ddl.sql -Database movie_dw `
+  -Tables genre_dim,product,review,entity,entity_product,product_genre,entity_genre,person,person_alias,entity_person
 
 # 3. 冒烟（也可以直接 beeline）
 docker exec datatrust-spark /opt/spark/bin/beeline `
@@ -56,7 +66,7 @@ docker exec datatrust-spark /opt/spark/bin/beeline `
 
 ## 说明与限制
 
-- `/tmp/spark-warehouse` 挂在命名卷 `datatrust_sparkdata` 上：`docker compose down` 后重新 `up` 不用重装；`docker compose down -v` 会清空，需要重跑 `load_sample.ps1`。
-- `load_sample.ps1` 以默认库（不带 `/movie_dw`）连接 HiveServer2 执行 DDL（先建库再建表）；`docker cp` 后用 root `chown` 给 `spark(185)`，否则重跑时 `rm -rf` 会 Permission denied。
+- `/tmp/spark-warehouse` 挂在命名卷 `datatrust_sparkdata` 上：`docker compose down` 后重新 `up` 不用重装；`docker compose down -v` 会清空，需要重跑 `load_sample.ps1`（或 `run_bootstrap.py --pack movie-dw --steps hive`）。
+- `hive_load.ps1` 以默认库（不带 `/movie_dw`）连接 HiveServer2 执行 DDL（先建库再建表）；`docker cp` 后用 root `chown` 给 `spark(185)`，否则重跑时 `rm -rf` 会 Permission denied。表清单为空时按 `ParquetDir` 下含 `*.parquet` 的子目录自动发现；显式 `-Tables` 时按给定顺序冒烟。
 - 数据只导入 `movie_dw`（`hive.yaml` 的 database）；不修改 ETL 项目任何文件。
 - 如果现场没有启动 Spark：把 `packs/movie-dw/engines/hive.yaml` 的 `demoMode` 改为 `fixture` 可回放 `fixtures/recorded/`（证据为 `RECORDED`，Gate 最多 `WARN`）。

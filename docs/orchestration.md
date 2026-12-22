@@ -154,10 +154,10 @@ PENDING ──▶ RUNNING ──▶ SUCCESS
 - 证据来源由 Gate 判定：全部 LIVE 才可能 PASS；出现 RECORDED 最多 WARN；
   SYNTHETIC 直接 BLOCK。`dev/` 目录不参与验收回放。
 
-> fixture 选路注记：`CasePlanner` 只按引擎名映射 `EngineType.HIVE`，不消费 `demoMode`；
-> 因此选路由 `HiveQueryExecutor` 在内部读 `engineProfile.config.demoMode` 并委托
-> `FixtureQueryExecutor`（其 `engineType()=FIXTURE`，不作为第二个 HIVE Bean 注册），
-> 不另建 `ExecutorRegistry`，也不改 `CaseRunner` 的查找规则。
+> fixture 选路注记（P0 后）：`CasePlanner` 不再有 `EngineType` 枚举，`engine_profile.type` 是字符串（`HIVE`）；
+> `demoMode` 仍不由 `CasePlanner` 消费，而由 `HiveQueryExecutor` 在内部读 `engineProfile.config.demoMode` 并委托
+> `FixtureQueryExecutor`（其 `engineType()=FIXTURE`，不作为第二个 HIVE Bean 注册）。
+> `CaseRunner` 按所有 `QueryExecutor.engineType()` 建路由表，不另建 `ExecutorRegistry`。
 
 ## 6. 配置与运行
 

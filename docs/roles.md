@@ -44,7 +44,7 @@
 | `suite` 模型/导入 | M1 | 全员 | 套件、用例、结果 |
 | `suite` 编排 | **M3** | M1 | 提交、状态机、重试、死信 |
 | `executor/spi` | M1 | 全员 | 接口与 DTO |
-| `executor/postgres` | M2 | M1 | JDBC + 方言 |
+| `executor/jdbc` | M1 | M2 | 通用 JDBC 执行器与连接池（`type: JDBC`；PG 只读事务与超时） |
 | `executor/hive` | M3 | M1 | JDBC + 方言 |
 | `executor/neo4j` | M4 | M1 | Cypher + 图结果 |
 | `executor/fixture` | M3 | M1 | 回放 |
@@ -124,7 +124,7 @@
 
 ### M2 — PostgreSQL 与一致性比较
 
-**主责目录**：`compare/`、`executor/postgres/`、`packs/movie-dw/queries/postgres/`、`packs/movie-dw/rules.yaml`、`docs/compare.md`、`docs/engine-postgres.md`。
+**主责目录**：`compare/`、`packs/movie-dw/queries/postgres/`、`packs/movie-dw/rules.yaml`、`docs/compare.md`、`docs/engine-postgres.md`（P0 后 PostgreSQL 由 M1 的通用 `executor/jdbc/` 执行，M2 评审连接/只读语义）。
 
 **深度块：比较引擎**
 
@@ -161,7 +161,7 @@
 - 幂等：同一 runId 只执行一次。
 - 部分失败：单条 `ERROR` 不拖垮整体。
 - 重试 2 次后进 DLQ。
-- 执行器查找复用 `CaseRunner` 内部的 `EngineType` 映射，不另建 `ExecutorRegistry`。
+- 执行器查找复用 `CaseRunner` 内部按 `QueryExecutor.engineType()` 建立的路由表，不另建 `ExecutorRegistry`。
 
 **其余交付**
 

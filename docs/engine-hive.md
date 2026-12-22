@@ -130,7 +130,7 @@ DDL + 本地 Hive catalog 完成上述 10 条录制。
 ## 7. 演示策略与证据来源
 
 1. **默认 live**：`--profile hive` 起单机 Spark，后端连 `jdbc:hive2://localhost:10000/movie_dw`；
-   用 `powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>` 一键起容器并装载 sample（或按 `docker/hive/README.md` 分步执行）。
+   用 `powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 -EtlRepo <ETL 仓库>` 一键起容器并装载 sample（或按 `docker/hive/README.md` 分步执行；页面「数据集与契约」→「装载数据」执行的是同一个 `packs/movie-dw/bootstrap.yaml` 的 `hive` 步骤，底层为通用 `scripts/loaders/hive_load.ps1`）。
 2. **离线回放**：把 `packs/movie-dw/engines/hive.yaml` 的 `demoMode` 改为 `fixture`
    （或运行时覆盖配置），`HiveQueryExecutor` 委托 `FixtureQueryExecutor` 回放 10 个 recorded JSON。
 3. 不承诺现场性能对比；`elapsedMs` 在 fixture 中只是录制时耗时。
@@ -145,11 +145,13 @@ DDL + 本地 Hive catalog 完成上述 10 条录制。
 ## 8. 验证命令
 
 ```bash
-python scripts/validate_pack.py
-# 期望 OK: ... 19 golden, 10 recorded fixtures, 0 dev fixtures
+python -X utf8 -B scripts/validate_pack.py
+# 期望 OK: ... 17 cases, 33 implementations (hive 10 / neo4j 12 / postgres 11), 19 golden, 10 recorded fixtures, 0 dev fixtures, 24 rules, 3 bootstrap steps
 
 mvn -f backend/pom.xml -Dtest='Hive*Test,Fixture*Test,Run*Test,OrchestratorAutoConfigurationTest' test
 ```
+
+`validate_pack.py` 是 `check_pack.py movie-dw` 的薄封装；`check_pack.py <pack-id>` 可校验任意 pack（不写死 pack 名或用例数）。
 
 单测覆盖：参数渲染/转义/null、只读校验（SELECT/WITH 通过，DML/DDL/多语句拒绝）、JDBC 值到
 LIVE QueryResult、maxRows 截断、SQLException 包装、超时 cancel、demoMode=fixture 分派、
@@ -167,6 +169,10 @@ recorded fixture 回放（RECORDED / 缺失 → FixtureMissingException / dev �
   2026-12-22 已与 Docker `datatrust-spark`（Spark 3.5.1 Thrift Server）实测 10 条 live 通过。
 - [x] `docker/hive/load_sample.ps1` 的 `docker cp .` 与 beeline 参数在真 Docker 上复核（2026-12-22）：
   已修两处问题——beeline 连接不带 `/movie_dw`（先建库再建表）、`docker cp` 后 root `chown spark:spark`（否则重跑时 `rm -rf` Permission denied）。
+- [x] 通用化（P0，`1efad3c`）：DDL 移到 `packs/movie-dw/bootstrap/hive_ddl.sql`；装载逻辑移到
+  `scripts/loaders/hive_load.ps1`（表名/容器/库名/DDL/parquet 目录/可选导出脚本全部参数化，按 `col=value`
+  目录段自动发现分区）；`docker/hive/load_sample.ps1` 保留为兼容薄封装；`scripts/bootstrap_pack.ps1 -Pack movie-dw`
+  的 `hive` 步骤真实跑通（10 表 / 178 分区，行数正确）。
 
 ## 相关
 
