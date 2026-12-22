@@ -1,7 +1,7 @@
 # 被引用 commit 的 `git show` 存档
 
 > 由 `scripts/export_ai4se_commits.py` 生成，请勿手改；交付前重新运行即可刷新。
-> 覆盖范围：`HEAD` 可达的全部 71 个 commit（截至生成时）。
+> 覆盖范围：`HEAD` 可达的全部 74 个 commit（截至生成时）。
 > 每个文件是对应 commit 的完整 `git show --format=fuller --stat --patch` 输出；
 > 合并提交使用 `-m --first-parent`，展示相对第一父提交带进来的改动。
 
@@ -78,3 +78,6 @@
 | [`960a0be`](960a0be.txt) | 2026-12-22 | docs(ui): 同步数据集与契约页易用性调整的说明与测试清单 | — |
 | [`18c4c4e`](18c4c4e.txt) | 2026-12-22 | docs(ai4se): regenerate commit archive after pack page UX fixes | — |
 | [`304a276`](304a276.txt) | 2026-12-22 | fix(ui): enable per-monitor-v2 DPI awareness in native dialog helper | — |
+| [`fdc2255`](fdc2255.txt) | 2026-12-22 | docs(ai4se): regenerate commit archive after DPI awareness fix | — |
+| [`bf33c27`](bf33c27.txt) | 2026-12-23 | fix(ui): keep trend chart points and value pill inside the plot | m1.md |
+| [`7712a6d`](7712a6d.txt) | 2026-12-23 | docs(ai4se): record trend chart clipping fix | — |
