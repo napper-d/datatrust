@@ -44,7 +44,7 @@ export default function Overview({
   }
 
   const latest = runs[0];
-  const passRate = latest.cases ? ((latest.passed / latest.cases) * 100).toFixed(1) : '0.0';
+  const passRate = latest.units ? ((latest.passed / latest.units) * 100).toFixed(1) : '0.0';
   const openIssues = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status));
   const highIssues = openIssues.filter((item) => item.severity === 'HIGH');
   const acceptedIssues = issues.filter((item) => item.status === 'ACCEPTED');
@@ -109,8 +109,8 @@ export default function Overview({
           tone="indigo"
         />
         <Kpi
-          label="契约覆盖"
-          value={`${dataset.cases}/${dataset.cases}`}
+          label="用例进度"
+          value={`${latest.completed}/${latest.cases}`}
           sub={`${dataset.implementations} 个查询实现 · ${dataset.engines} 个引擎`}
           icon="target"
           tone="green"
@@ -145,7 +145,7 @@ export default function Overview({
             <span>
               <i className="legend-dot tone-amber" /> 有失败
             </span>
-            <span className="muted">最近一次 {passRate}%，未达到 100% 验收目标</span>
+            <span className="muted">最近一次已返回结果通过率 {passRate}%</span>
           </div>
         </Card>
 
@@ -228,10 +228,10 @@ export default function Overview({
                     <td>
                       <div className="case-cell">
                         <span>
-                          {run.passed}/{run.cases}
+                          {run.passed}/{run.units}
                         </span>
                         <Progress
-                          value={run.cases ? (run.passed / run.cases) * 100 : 0}
+                          value={run.units ? (run.passed / run.units) * 100 : 0}
                           tone={run.failed ? 'amber' : 'green'}
                         />
                       </div>

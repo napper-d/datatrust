@@ -63,21 +63,21 @@ export default function Evidence({
       <PageHead
         eyebrow="测试 · 符合性证据"
         title="符合性证据与验收 Gate"
-        sub={`${assertions.length} 条证据项：${conformance.length} 条一致性 + ${reliability.length} 条数据可靠性；Gate 按 100% 验收口径判定。`}
+        sub={run?.focusedCase ? `${run.focusedCase} 单用例复测 · 不参与整套验收` : `${assertions.length} 条证据项：${conformance.length} 条一致性 + ${reliability.length} 条数据可靠性；Gate 按 100% 验收口径判定。`}
         actions={
           <>
             <button
               type="button"
               className="btn"
-              onClick={() => notify('证据包导出尚未实现，等待 M3 编排接入', 'info')}
+              disabled={!run} onClick={() => window.location.assign('/api/agent/platform/runs/'+run.runId+'/report')}
             >
               <Icon name="download" size={16} />
-              导出证据包
+              导出 JSON 报告
             </button>
             <button
               type="button"
               className="btn primary"
-              disabled={!run || evaluating}
+              disabled={!run || run.focusedCase || evaluating}
               onClick={onEvaluate}
             >
               <Icon name="refresh" size={16} />

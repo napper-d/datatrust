@@ -94,7 +94,7 @@ public class LineageServiceImpl implements LineageService {
                 left join lateral (
                     select t.id, t.status
                     from test_result t join test_run run on run.id = t.run_id
-                    where t.query_case_id = c.id and t.engine_profile_id = e.id and run.suite_id = c.suite_id
+                    where run.focused_case is null and t.query_case_id = c.id and t.engine_profile_id = e.id and run.suite_id = c.suite_id
                     order by run.created_at desc, run.id desc, t.id desc limit 1
                 ) r on true
                 where c.suite_id = ? order by c.query_id, impl->>'engine'

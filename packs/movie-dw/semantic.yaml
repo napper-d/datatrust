@@ -1,0 +1,33 @@
+# Agent 只允许目录中登记的 IMDb 类型，中文别名映射到稳定 ID。
+genres:
+  剧情: G_DRAMA
+  喜剧: G_COMEDY
+  动作: G_ACTION_ADVENTURE
+  动画: G_ANIMATION
+  传记: G_BIOGRAPHY
+  犯罪: G_CRIME
+  纪录: G_DOCUMENTARY
+  家庭: G_FAMILY
+  奇幻: G_FANTASY
+  黑色电影: G_FILM_NOIR
+  历史: G_HISTORY
+  恐怖: G_HORROR
+  音乐: G_MUSIC
+  歌舞: G_MUSICAL
+  悬疑: G_MYSTERY
+  爱情: G_ROMANCE
+  科幻: G_SCI_FI
+  短片: G_SHORT
+  体育: G_SPORT
+  惊悚: G_THRILLER
+  战争: G_WAR
+  西部: G_WESTERN
+domains:
+  WORK:
+    description: 按作品年份和 entity_id 去重计数，类型关联仅用 IMDb 来源
+    sql: [entity]
+    graph: ['node:Entity']
+  REVIEW:
+    description: 仅电影商品，按评论日期统计评论条数、评分总和或均分
+    sql: [review, product]
+    graph: ['rel:REVIEWED', 'node:Product', 'node:Reviewer']

@@ -9,7 +9,7 @@ function parseBody(text) {
   }
 }
 
-async function request(path, options = {}) {
+export async function request(path, options = {}) {
   const hasBody = options.body != null;
   const response = await fetch(path, {
     ...options,

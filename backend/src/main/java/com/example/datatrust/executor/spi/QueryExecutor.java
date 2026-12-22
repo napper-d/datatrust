@@ -17,5 +17,10 @@ public interface QueryExecutor {
 
     EngineType engineType();
 
+    /** Parse and plan an already validated native statement, without reading result rows. */
+    default void explain(QueryRequest request) {
+        throw new UnsupportedOperationException("引擎不支持预检。");
+    }
+
     QueryResult execute(QueryRequest request);
 }

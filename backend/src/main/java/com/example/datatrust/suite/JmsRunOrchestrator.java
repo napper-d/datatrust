@@ -244,7 +244,8 @@ public class JmsRunOrchestrator implements RunOrchestrator {
                 if (handle.isCancelled()) {
                     return;
                 }
-                if (completeSuccess(runId, handle, attempt)) {
+                if (completeSuccess(runId, handle, attempt)
+                        && runs.findById(runId).orElseThrow().getFocusedCase() == null) {
                     try {
                         acceptance.onRunFinished(runId);
                     } catch (RuntimeException ex) {
@@ -287,7 +288,7 @@ public class JmsRunOrchestrator implements RunOrchestrator {
         }
         TestSuite suite = suites.findById(run.getSuiteId()).orElseThrow(() ->
                 new IllegalStateException("套件不存在：" + run.getSuiteId()));
-        List<QueryCase> caseList = cases.findBySuiteIdOrderByQueryIdAsc(run.getSuiteId());
+        List<QueryCase> caseList = run.scope(cases.findBySuiteIdOrderByQueryIdAsc(run.getSuiteId()));
         int total = caseList.size();
         int alreadyDone = Math.max(0, Math.min(run.getCompletedCases(), total));
 

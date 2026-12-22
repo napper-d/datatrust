@@ -74,7 +74,7 @@ public class CaseDiffComposer {
                 .collect(Collectors.groupingBy(TestResult::getQueryCaseId, LinkedHashMap::new, Collectors.toList()));
 
         List<CaseDiff> diffs = new ArrayList<>();
-        for (QueryCase queryCase : cases.findBySuiteIdOrderByQueryIdAsc(suite.getId())) {
+        for (QueryCase queryCase : run.scope(cases.findBySuiteIdOrderByQueryIdAsc(suite.getId()))) {
             List<TestResult> rows = byCase.getOrDefault(queryCase.getId(), List.of());
             if (rows.isEmpty()) {
                 continue;

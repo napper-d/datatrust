@@ -107,6 +107,22 @@ public class HiveQueryExecutor implements QueryExecutor {
     }
 
     @Override
+    public void explain(QueryRequest request) {
+        var profile = engines.findByName(ENGINE_NAME).orElseThrow();
+        var settings = Settings.load(profile,json,defaults,request);
+        if (request.engine()!=engineType() || !"live".equals(settings.demoMode()))
+            throw new IllegalArgumentException("预检需要现场引擎。");
+        String sql = HiveSql.readOnlySingleStatement(request.body());
+        var result = runOnHive(request,settings,"EXPLAIN "+sql);
+        for (var row : result.rows()) {
+            for (var cell : row) {
+                if (String.valueOf(cell).matches("(?is).*(error occurred during query planning|analysisexception|parseexception|error in query).*"))
+                    throw new IllegalArgumentException("SPARK_ANALYSIS_FAILED");
+            }
+        }
+    }
+
+    @Override
     public QueryResult execute(QueryRequest request) {
         if (request.engine() != EngineType.HIVE) {
             throw new QueryExecutionException(request.caseId(), EngineType.HIVE,

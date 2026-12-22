@@ -56,7 +56,8 @@ export function toRun(api) {
   return {
     id: runLabel(api.id),
     runId: api.id,
-    suite: api.suiteName ? `${api.suiteName} / acceptance` : '—',
+    focusedCase: api.focusedCase,
+    suite: api.suiteName ? `${api.suiteName} / ${api.focusedCase || 'acceptance'}` : '—',
     suiteName: api.suiteName ?? '—',
     trigger: String(api.trigger ?? 'MANUAL').toLowerCase(),
     status: runStatus(api.status),
@@ -64,6 +65,7 @@ export function toRun(api) {
     gate: api.gate ?? 'PENDING',
     cases: api.totalCases ?? 0,
     completed: api.completedCases ?? 0,
+    units: (api.passed ?? 0) + (api.failed ?? 0) + (api.error ?? 0),
     passed: api.passed ?? 0,
     failed: api.failed ?? 0,
     error: api.error ?? 0,
@@ -250,13 +252,13 @@ export function toGate(view, run) {
     return {
       status: 'PENDING',
       score: 0,
-      label: '未评估',
-      policy: '运行结束后由 GateEvaluator 自动评估；当前没有 Gate 结论。',
+      label: run?.focusedCase ? '不适用' : '未评估',
+      policy: run?.focusedCase ? '单用例复测不产生 Gate。' : '运行结束后由 GateEvaluator 自动评估；当前没有 Gate 结论。',
       decidedAt: '—',
       blockers: 0,
       high: 0,
       medium: 0,
-      conformance: { passed: run?.passed ?? 0, total: run?.cases ?? 0 },
+      conformance: { passed: run?.passed ?? 0, total: run?.units ?? 0 },
       reliability: { passed: 0, total: 0 },
       reasons: []
     };
@@ -350,7 +352,7 @@ export function toTrend(runs) {
     .reverse()
     .map((run) => ({
       run: run.id.slice(-4),
-      rate: run.cases ? Math.round((run.passed / run.cases) * 100) : 0
+      rate: run.units ? Math.round((run.passed / run.units) * 100) : 0
     }));
 }
 

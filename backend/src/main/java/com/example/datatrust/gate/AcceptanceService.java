@@ -27,6 +27,7 @@ public class AcceptanceService {
 
     @Transactional
     public GateView onRunFinished(long runId) {
+        gates.requireFullRun(runId);
         assertions.runForRun(runId);
         issues.reconcile(runId);
         return gates.evaluate(runId);

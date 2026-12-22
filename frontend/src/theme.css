@@ -1,0 +1,49 @@
+/* Shared navigation */
+:root { --accent:#5052dc; --accent-strong:#393abc; --ink:#1a2338; --border:#e6e9f1; --bg:#f7f8fc; }
+body { background:var(--bg); }
+.sidebar { height:100dvh; background:#f7f8fc; border-color:#e4e7f0; gap:20px; color:#475269; }
+.brand-mark { width:33px; height:33px; box-shadow:0 3px 7px #424ad323; }
+.brand-text strong { color:#151c32; font-size:19px; letter-spacing:-.55px; }
+.workspace { border-color:#dfe3ed; background:white; color:#77839d; padding:7px 10px; }
+.workspace-main strong { color:#344059; font-size:14px; }
+.workspace-icon { color:#6366bf; background:#f1f2fc; }
+.workspace:hover, .nav-item:hover { background:#edf0f8; color:#353f58; }
+.nav { gap:20px; }
+.nav-label { color:#778197; font-size:11px; letter-spacing:.04em; font-weight:500; }
+.nav-item { padding:10px 12px; gap:12px; font-size:14px; color:#4b5870; }
+.nav-item svg { color:#6c7791; }
+.nav-item.active { color:#4646cb; background:#e8eafe; box-shadow:none; font-weight:600; }
+.nav-item.active svg { color:inherit; }
+.nav-count { background:#ffe6e8; color:#ba384f; }
+.env-card { border-color:#e4e7ee; background:#ffffffa8; padding:13px; }
+.env-head,.env-row em,.api-foot { font-size:11px; color:#69758c; }
+.env-state { color:#168160; }
+.env-row { font-size:12px; color:#47536b; padding:5px 0; }
+.api-foot { padding:6px 10px; }
+.topbar { background:#fff; }
+.is-agent .content { padding:0; max-width:none; }
+@media (max-width:980px) {
+  .api-foot span:last-child { display:none; }
+  .nav-item { padding:11px; }
+}
+@media (max-height:790px) {
+  .sidebar { gap:15px; padding-block:16px; scrollbar-width:thin; }
+  .nav { gap:14px; }
+  .nav-item { padding-block:9px; }
+  .env-card { padding:10px; }
+}
+@media (max-width:650px) {
+  .app-shell { grid-template-columns: minmax(0,1fr); grid-template-rows:auto 1fr; }
+  .sidebar { height:54px; padding:5px 10px; border:0; border-bottom:1px solid var(--border); position:static; }
+  .sidebar .brand,.sidebar-foot { display:none; }
+  .sidebar { flex-direction:row; gap:4px; align-items:center; }
+  .sidebar .workspace { width:36px; height:36px; background:none; border:0; padding:0; }
+  .nav { flex:1; }
+  .nav { display:flex; flex-direction:row; gap:0; justify-content:space-between; }
+  .nav-group { display:contents; }
+  .nav-item { flex:1; min-width:0; padding:12px 0; }
+  .is-agent .agent { height:calc(100dvh - 54px); }
+}
+@media (prefers-reduced-motion:reduce) {
+  .agent *, .page { animation:none!important; transition:none!important; }
+}

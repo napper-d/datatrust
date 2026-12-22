@@ -36,6 +36,19 @@ public final class PostgresQueryExecutor implements QueryExecutor {
     }
 
     @Override
+    public void explain(QueryRequest request) {
+        String sql = request.body().strip();
+        if (request.engine()!=engineType() || !QUERY.matcher(sql).find() || sql.contains(";"))
+            throw new IllegalArgumentException("只允许单条只读查询。");
+        connections.read(request.caseId(), request.timeoutMs(), connection -> {
+            try (var statement = connection.prepareStatement("EXPLAIN " + sql)) {
+                statement.executeQuery().close();
+            }
+            return null;
+        });
+    }
+
+    @Override
     public QueryResult execute(QueryRequest request) {
         long start = System.nanoTime();
         if (request.engine() != engineType() || request.language() != QueryLanguage.SQL) {

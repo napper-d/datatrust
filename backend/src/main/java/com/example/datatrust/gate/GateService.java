@@ -71,9 +71,16 @@ public class GateService {
         this.json = json;
     }
 
+    TestRun requireFullRun(long runId) {
+        TestRun run = requireRun(runId);
+        if (run.getFocusedCase() != null)
+            throw new ApiException(ErrorCode.INVALID_REQUEST, "单用例复测不参与整套验收");
+        return run;
+    }
+
     @Transactional
     public GateView evaluate(long runId) {
-        TestRun run = requireRun(runId);
+        TestRun run = requireFullRun(runId);
         GateOutcome outcome = evaluator.evaluate(input(run));
 
         GateResult entity = gates.findTopByRunIdOrderByCreatedAtDesc(runId).orElseGet(GateResult::new);

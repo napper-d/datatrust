@@ -15,6 +15,12 @@ import {
 } from './adapters.js';
 
 const POLL_MS = 4000;
+// React StrictMode may mount twice while the first import is still pending.
+const imports = new Map();
+function importInitialSuite(id) {
+  if (!imports.has(id)) imports.set(id, api.importSuite(id).finally(() => imports.delete(id)));
+  return imports.get(id);
+}
 
 /**
  * 平台数据入口：负责加载套件、运行、问题，以及当前选中运行的证据。
@@ -52,7 +58,7 @@ export function usePlatform() {
       const available = await loadPacks();
       const target = available.length === 1 ? available[0].id : null;
       if (target) {
-        await api.importSuite(target);
+        await importInitialSuite(target);
         list = await api.listSuites();
       }
     }
@@ -79,6 +85,15 @@ export function usePlatform() {
     setRuns(mapped);
     return mapped;
   }, []);
+
+  const loadPlatformRun = useCallback(async id => {
+    const list = await loadRuns();
+    if (!list.some(run => run.runId === id)) {
+      const detail = await api.getRun(id);
+      setRuns([...list, toRun(detail.run)]);
+    }
+    setDetailNonce(n => n + 1);
+  }, [loadRuns]);
 
   const loadIssues = useCallback(async () => {
     const list = await api.listIssues();
@@ -257,8 +272,8 @@ export function usePlatform() {
   );
   const caseCatalog = useMemo(() => toCaseCatalog(cases), [cases]);
   const suite = suites[0] ?? null;
-  const dataset = useMemo(() => toDataset(suite, caseCatalog, runs[0]), [suite, caseCatalog, runs]);
-  const trend = useMemo(() => toTrend(runs), [runs]);
+  const dataset = useMemo(() => toDataset(suite, caseCatalog, runs.find(r => !r.focusedCase)), [suite, caseCatalog, runs]);
+  const trend = useMemo(() => toTrend(runs.filter(r => !r.focusedCase)), [runs]);
 
   const selectedResults = details?.runId === selectedRunId ? details.results : [];
   const selectedDiffs = useMemo(
@@ -301,6 +316,7 @@ export function usePlatform() {
     error,
     packs,
     loadPacks,
+    loadPlatformRun,
     importPack,
     suites,
     suite,

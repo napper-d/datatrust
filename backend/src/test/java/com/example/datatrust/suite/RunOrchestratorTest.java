@@ -126,6 +126,27 @@ class RunOrchestratorTest {
     // ------------------------------------------------------------------
 
     @Test
+    void focusedRunUsesOnlyFrozenCaseAndDoesNotReconcileOrGate() {
+        var run=newRun(14L,1);
+        addCase("B01","hive");
+        var original=addCase("B03","postgres","neo4j");
+        run.focus(TestRun.snapshot(original,"{\"params\":{\"granularity\":\"quarter\"}}"));
+        orchestrator.onRunMessage("14");
+        orchestrator.onRunMessage("14");
+
+        var captured=org.mockito.ArgumentCaptor.forClass(QueryCase.class);
+        verify(runner,times(2)).run(any(),any(),captured.capture(),anyString());
+        assertThat(captured.getAllValues()).allSatisfy(c -> {
+            assertThat(c.getQueryId()).isEqualTo("B03");
+            assertThat(c.getDefinition()).contains("quarter");
+            assertThat(c.getId()).isEqualTo(original.getId());
+        });
+        assertThat(original.getDefinition()).doesNotContain("quarter");
+        assertThat(run.getCompletedCases()).isEqualTo(1);
+        verify(acceptance,never()).onRunFinished(anyLong());
+    }
+
+    @Test
     void theSameRunDeliveredThreeTimesIsExecutedOnlyOnce() {
         newRun(7L, 2);
         addCase("B01", "postgres", "hive");

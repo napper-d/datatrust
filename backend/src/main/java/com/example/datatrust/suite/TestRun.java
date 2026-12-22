@@ -59,6 +59,37 @@ public class TestRun {
     @Column(name = "completed_cases", nullable = false)
     private int completedCases;
 
+    @Column(name = "focused_case")
+    private String focusedCase;
+
+    @Column(name = "focused_definition")
+    private String focusedDefinition;
+
+    public String getFocusedCase() { return focusedCase; }
+    public String getFocusedDefinition() { return focusedDefinition; }
+
+    void focus(QueryCase selected) {
+        if (!suiteId.equals(selected.getSuiteId())) throw new IllegalArgumentException("用例不属于当前套件");
+        focusedCase = selected.getQueryId();
+        focusedDefinition = selected.getDefinition();
+    }
+
+    // A detached copy prevents variant parameters from leaking into the imported contract.
+    public static QueryCase snapshot(QueryCase original, String definition) {
+        QueryCase copy = new QueryCase();
+        org.springframework.beans.BeanUtils.copyProperties(original, copy);
+        copy.setDefinition(definition);
+        return copy;
+    }
+
+    java.util.List<QueryCase> scope(java.util.List<QueryCase> all) {
+        if (focusedCase == null) return all;
+        QueryCase selected = all.stream()
+                .filter(c -> focusedCase.equals(c.getQueryId()) && suiteId.equals(c.getSuiteId()))
+                .findFirst().orElseThrow(() -> new IllegalStateException("原用例已移除，停止复测"));
+        return java.util.List.of(snapshot(selected, focusedDefinition));
+    }
+
     @PrePersist
     void prePersist() {
         if (createdAt == null) {

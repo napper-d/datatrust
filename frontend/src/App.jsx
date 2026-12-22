@@ -9,6 +9,7 @@ import Diff from './pages/Diff.jsx';
 import Evidence from './pages/Evidence.jsx';
 import Findings from './pages/Findings.jsx';
 import Lineage from './pages/Lineage.jsx';
+import Agent from './pages/Agent.jsx';
 
 const NAV_GROUPS = [
   {
@@ -18,6 +19,7 @@ const NAV_GROUPS = [
   {
     label: '测试',
     items: [
+      { key: 'agent', label: '智能测试', icon: 'spark' },
       { key: 'runs', label: '运行', icon: 'play' },
       { key: 'diff', label: '差异', icon: 'columns' },
       { key: 'evidence', label: '证据', icon: 'shield' }
@@ -33,6 +35,7 @@ const NAV_GROUPS = [
 ];
 
 const PAGE_LABEL = {
+  agent: '智能测试',
   overview: '概览',
   runs: '运行',
   diff: '差异',
@@ -220,6 +223,11 @@ export default function App() {
   } = platform;
 
   const [active, setActive] = useState(initialPage);
+  const conversation = useState([]);
+  const latestFullId = runs.find(r => !r.focusedCase)?.runId;
+  useEffect(() => {
+    if (active === 'overview' && latestFullId) setSelectedRunId(latestFullId);
+  }, [active, latestFullId, setSelectedRunId]);
   const [runModal, setRunModal] = useState(false);
   const [packOpen, setPackOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -306,12 +314,18 @@ export default function App() {
   const openFindingCount = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status)).length;
 
   const content = () => {
+    if (active === 'agent') return <Agent conversation={conversation} onOpen={async id => {
+      try {
+        await platform.loadPlatformRun(id);
+        openRun(id);
+      } catch (err) { notify(err.message,'error'); }
+    }} refreshPlatform={refresh} />;
     if (loading) return <Loading />;
     if (error) return <ErrorState message={error} onRetry={reload} />;
     if (active === 'overview') {
       return (
         <Overview
-          runs={runs}
+          runs={runs.filter(r => !r.focusedCase)}
           issues={issues}
           dataset={dataset}
           gate={gate}
@@ -406,7 +420,7 @@ export default function App() {
   };
 
   return (
-    <div className="app-shell">
+    <div className={active === 'agent' ? 'app-shell is-agent' : 'app-shell'}>
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark">
@@ -414,7 +428,6 @@ export default function App() {
           </div>
           <div className="brand-text">
             <strong>DataTrust</strong>
-            <span>conformance evidence</span>
           </div>
         </div>
 
@@ -430,9 +443,6 @@ export default function App() {
           </span>
           <span className="workspace-main">
             <strong>{dataset.name}</strong>
-            <small>
-              {dataset.cases} cases · {dataset.implementations} impls
-            </small>
           </span>
           <Icon name="chevronDown" size={14} />
         </button>
@@ -464,30 +474,25 @@ export default function App() {
         <div className="sidebar-foot">
           <div className="env-card">
             <div className="env-head">
-              <span>契约 {dataset.contractVersion}</span>
-              <span className="env-state">
-                <i className="dot ok" /> {engines.filter((engine) => engine.status === 'UP').length} /{' '}
-                {engines.length}
-              </span>
+              <span>{active === 'agent' ? '数据源' : '所选运行 · 数据源'}</span>
             </div>
             {engines.map((engine) => (
               <div className="env-row" key={engine.id}>
                 <i className="dot" style={{ background: engine.color }} />
                 <span>{engine.name}</span>
-                <em>{engine.mode === 'FIXTURE' ? 'fixture' : engine.latency}</em>
+                {active !== 'agent' && <em>{engine.mode === 'FIXTURE' ? '样例' : engine.latency}</em>}
               </div>
             ))}
           </div>
           <div className="api-foot">
             <span className={`dot ${error ? 'bad' : 'ok'}`} />
-            <span>API {error ? 'OFFLINE' : 'UP'}</span>
-            <span className="api-ver">v0.1.0 · local</span>
+            <span>{error ? '服务离线' : '服务在线'}</span>
           </div>
         </div>
       </aside>
 
       <div className="main">
-        <header className="topbar">
+        {active !== 'agent' && <header className="topbar">
           <div className="topbar-left">
             <span className="crumb-chip">
               <Icon name="database" size={14} />
@@ -497,10 +502,6 @@ export default function App() {
             <span className="crumb-current">{PAGE_LABEL[active]}</span>
           </div>
           <div className="topbar-right">
-            <span className={`health-pill ${error ? 'bad' : 'ok'}`}>
-              <i className={`dot ${error ? 'bad' : 'ok'}`} />
-              API {error ? 'OFFLINE' : 'UP'}
-            </span>
             <button
               type="button"
               className="icon-btn"
@@ -518,7 +519,7 @@ export default function App() {
               新建运行
             </button>
           </div>
-        </header>
+        </header>}
 
         <main className="content">{content()}</main>
       </div>
@@ -528,7 +529,7 @@ export default function App() {
         onClose={() => setRunModal(false)}
         onCreate={handleCreateRun}
         suites={suites}
-        latestRun={runs[0]}
+        latestRun={runs.find(r => !r.focusedCase)}
         busy={creating}
       />
       <PackPanel

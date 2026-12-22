@@ -32,6 +32,28 @@ public final class PostgresSchemaIntrospector implements SchemaIntrospector {
         this.connections = connections;
     }
 
+    /** Single-column, validated foreign keys only. Composite keys need a joint predicate. */
+    public List<String> foreignKeys() {
+        return connections.read("foreign-keys", 10000, connection -> {
+            var edges = new ArrayList<String>();
+            try (var query = connection.prepareStatement("""
+                    SELECT t.relname, a.attname, r.relname, b.attname
+                    FROM pg_catalog.pg_constraint k
+                    JOIN pg_catalog.pg_class t ON t.oid=k.conrelid
+                    JOIN pg_catalog.pg_class r ON r.oid=k.confrelid
+                    JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.conkey[1]
+                    JOIN pg_catalog.pg_attribute b ON b.attrelid=r.oid AND b.attnum=k.confkey[1]
+                    WHERE k.contype='f' AND k.convalidated AND cardinality(k.conkey)=1
+                      AND t.relnamespace='public'::regnamespace AND r.relnamespace=t.relnamespace
+                    ORDER BY 1,2
+                    """); var rows = query.executeQuery()) {
+                while (rows.next()) edges.add(rows.getString(1)+"."+rows.getString(2)+"="
+                        +rows.getString(3)+"."+rows.getString(4));
+            }
+            return List.copyOf(edges);
+        });
+    }
+
     @Override
     public EngineType engineType() {
         return EngineType.POSTGRES;

@@ -27,6 +27,7 @@ public record RunSummary(
         List<String> engines,
         Instant createdAt,
         Instant startedAt,
-        Instant finishedAt
+        Instant finishedAt,
+        String focusedCase
 ) {
 }

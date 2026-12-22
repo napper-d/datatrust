@@ -80,6 +80,11 @@ public class RunService {
 
     @Transactional
     public TestRun create(CreateRunRequest request) {
+        return create(request, null);
+    }
+
+    @Transactional
+    public TestRun create(CreateRunRequest request, QueryCase selected) {
         CreateRunRequest body = request == null
                 ? new CreateRunRequest(null, null, null, null, null)
                 : request;
@@ -98,7 +103,8 @@ public class RunService {
         run.setContractVersion(firstNonBlank(body.contractVersion(), suite.getVersion()));
         run.setSutBuild(body.sutBuild());
         run.setSutCommit(body.sutCommit());
-        run.setTotalCases(caseList.size());
+        if (selected != null) run.focus(selected);
+        run.setTotalCases(run.scope(caseList).size());
         run.setCompletedCases(0);
         run.setSummary("{}");
         return runs.save(run);
@@ -270,7 +276,7 @@ public class RunService {
                 List.copyOf(usedEngines),
                 run.getCreatedAt(),
                 run.getStartedAt(),
-                run.getFinishedAt());
+                run.getFinishedAt(), run.getFocusedCase());
     }
 
     private AssertionResultView toAssertionView(AssertionResult assertion) {

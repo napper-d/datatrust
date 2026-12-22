@@ -46,3 +46,6 @@ docker/.env
 # Test / coverage
 coverage/
 *.hprof
+__pycache__/
+*.pyc
+DataTrust-DeepSeek.key

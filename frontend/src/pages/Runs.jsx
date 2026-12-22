@@ -34,8 +34,8 @@ function Pipeline({ run }) {
     { label: 'JMS 入队', detail: 'quality.run.queue', time: '—' },
     { label: '查询执行', detail: `${run.cases} 条用例`, time: '—' },
     { label: '归一化比较', detail: `${run.passed} 通过 / ${run.failed} 失败`, time: '—' },
-    { label: '问题台账', detail: '自动建单 / 关闭', time: '—' },
-    { label: '证据与 Gate', detail: `${run.gate} · 100% 目标`, time: '—' }
+    ...(run.focusedCase ? [] : [{ label: '问题台账', detail: '自动建单 / 关闭', time: '—' },
+    { label: '证据与 Gate', detail: `${run.gate} · 100% 目标`, time: '—' }])
   ];
 
   return (
@@ -45,7 +45,7 @@ function Pipeline({ run }) {
           run.status === 'RUNNING' && index > 2
             ? 'pending'
             : index === steps.length - 1
-              ? run.gate === 'PASS'
+              ? run.focusedCase ? (run.failed || run.error ? 'warn' : 'done') : run.gate === 'PASS'
                 ? 'done'
                 : 'warn'
               : 'done';
@@ -83,10 +83,10 @@ export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, on
           <button
             type="button"
             className="btn"
-            onClick={() => notify('证据包导出尚未实现，等待 M3 编排接入', 'info')}
+            disabled={!run} onClick={() => window.location.assign('/api/agent/platform/runs/'+run.runId+'/report')}
           >
             <Icon name="download" size={16} />
-            导出证据包
+            导出 JSON 报告
           </button>
           <button
             type="button"
@@ -105,7 +105,7 @@ export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, on
       <div className="drawer-status">
         <StatusBadge status={run.status} />
         <span className="muted">Gate</span>
-        <StatusBadge status={run.gate} dot={false} />
+        {run.focusedCase ? <span className="muted">{run.focusedCase} 复测</span> : <StatusBadge status={run.gate} dot={false} />}
         <span className="drawer-status-spacer" />
         <span className="mono muted">{run.contractVersion}</span>
       </div>
@@ -332,7 +332,7 @@ export default function Runs({
                     </td>
                     <td className="mono nowrap">{run.duration}</td>
                     <td>
-                      <StatusBadge status={run.gate} dot={false} />
+                      {run.focusedCase ? <span className="muted">{run.focusedCase} 复测</span> : <StatusBadge status={run.gate} dot={false} />}
                     </td>
                     <td className="muted mono nowrap">{run.startedAt}</td>
                     <td className="chevron-cell">

@@ -5,12 +5,17 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --test test/dialogue.test.js",
     "build": "vite build",
     "preview": "vite preview"
   },
   "dependencies": {
+    "highlight.js": "^11.13.0",
+    "lucide-react": "^1.94.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.3",
