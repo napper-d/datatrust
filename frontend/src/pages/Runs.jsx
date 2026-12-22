@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { exportReport } from '../api/client.js';
 import Icon from '../components/Icon.jsx';
 import {
   Card,
@@ -68,8 +69,22 @@ function Pipeline({ run }) {
 
 export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, onNavigate }) {
   const stats = useMemo(() => engineStats(engines, rows), [engines, rows]);
+  const [exporting, setExporting] = useState(null);
 
   if (!run) return null;
+
+  const handleExport = async (format) => {
+    if (!run || exporting) return;
+    setExporting(format);
+    try {
+      const { filename } = await exportReport(run.runId, format);
+      notify(`报告已导出：${filename}`, 'success');
+    } catch (err) {
+      notify(`导出失败：${err.message}`, 'error');
+    } finally {
+      setExporting(null);
+    }
+  };
 
   return (
     <Drawer
@@ -83,10 +98,20 @@ export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, on
           <button
             type="button"
             className="btn"
-            onClick={() => notify('证据包导出尚未实现，等待 M3 编排接入', 'info')}
+            disabled={Boolean(exporting)}
+            onClick={() => handleExport('json')}
           >
             <Icon name="download" size={16} />
-            导出证据包
+            {exporting === 'json' ? '导出中…' : '导出 JSON'}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={Boolean(exporting)}
+            onClick={() => handleExport('md')}
+          >
+            <Icon name="download" size={16} />
+            {exporting === 'md' ? '导出中…' : '导出 Markdown'}
           </button>
           <button
             type="button"

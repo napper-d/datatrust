@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { exportReport } from '../api/client.js';
 import Icon from '../components/Icon.jsx';
 import {
   Badge,
@@ -41,6 +42,20 @@ export default function Evidence({
   const [layer, setLayer] = useState('ALL');
   const [result, setResult] = useState('ALL');
   const [selectedId, setSelectedId] = useState(null);
+  const [exporting, setExporting] = useState(null);
+
+  const handleExport = async (format) => {
+    if (!run || exporting) return;
+    setExporting(format);
+    try {
+      const { filename } = await exportReport(run.runId, format);
+      notify(`报告已导出：${filename}`, 'success');
+    } catch (err) {
+      notify(`导出失败：${err.message}`, 'error');
+    } finally {
+      setExporting(null);
+    }
+  };
 
   const filtered = assertions.filter((item) => {
     const matchLayer = layer === 'ALL' || item.layer === layer;
@@ -69,10 +84,22 @@ export default function Evidence({
             <button
               type="button"
               className="btn"
-              onClick={() => notify('证据包导出尚未实现，等待 M3 编排接入', 'info')}
+              disabled={!run || Boolean(exporting)}
+              title={!run ? '先在「运行」页选择一次运行' : '导出当前选中运行的 JSON 报告'}
+              onClick={() => handleExport('json')}
             >
               <Icon name="download" size={16} />
-              导出证据包
+              {exporting === 'json' ? '导出中…' : '导出 JSON'}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={!run || Boolean(exporting)}
+              title={!run ? '先在「运行」页选择一次运行' : '导出当前选中运行的 Markdown 报告'}
+              onClick={() => handleExport('md')}
+            >
+              <Icon name="download" size={16} />
+              {exporting === 'md' ? '导出中…' : '导出 Markdown'}
             </button>
             <button
               type="button"

@@ -5,11 +5,14 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
+import com.example.datatrust.report.Report;
+import com.example.datatrust.report.ReportRepository;
 import com.example.datatrust.suite.QueryCase;
 import com.example.datatrust.suite.QueryCaseRepository;
 import com.example.datatrust.suite.SuiteYamlParser;
@@ -21,6 +24,7 @@ import com.example.datatrust.suite.TestSuiteRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -29,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -80,6 +85,9 @@ class SuiteAndRunApiTest {
 
     @Autowired
     TestRunRepository runs;
+
+    @Autowired
+    ReportRepository reports;
 
     @Test
     void importsPackThenCreatesAndReadsARun() throws Exception {
@@ -402,6 +410,85 @@ class SuiteAndRunApiTest {
                         .content("{\"title\":\"x\",\"runId\":999999}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    @Test
+    void reportExportRendersJsonAndMarkdownAndKeepsOneRowPerFormat() throws Exception {
+        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
+        long suiteId = suites.findTopByOrderByCreatedAtDesc().orElseThrow().getId();
+        long runId = saveRunWithoutOrchestrator(suiteId);
+        mvc.perform(post("/api/gates/evaluate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"runId\":" + runId + "}"))
+                .andExpect(status().isOk());
+
+        MvcResult jsonExport = mvc.perform(get("/api/reports/" + runId))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CONTENT_TYPE, "application/json;charset=UTF-8"))
+                .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"datatrust-run-" + runId + ".json\""))
+                .andReturn();
+        JsonNode report = json.readTree(jsonExport.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(report.path("schemaVersion").asText()).isEqualTo("1.0");
+        assertThat(report.path("generatedAt").asText()).isNotBlank();
+        assertThat(report.path("run").path("id").asLong()).isEqualTo(runId);
+        assertThat(report.path("gate").path("decision").asText()).isEqualTo("BLOCK");
+        assertThat(report.path("summary").path("conformanceTotal").asInt()).isZero();
+        assertThat(report.path("summary").path("reliabilityTotal").asInt())
+                .isEqualTo(report.path("reliability").size());
+        assertThat(report.path("conformance").isArray()).isTrue();
+        assertThat(report.path("reliability").isArray()).isTrue();
+        assertThat(report.path("issues").isArray()).isTrue();
+        assertThat(report.path("notes").isArray()).isTrue();
+
+        MvcResult mdExport = mvc.perform(get("/api/reports/" + runId).param("format", "md"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CONTENT_TYPE, "text/markdown;charset=UTF-8"))
+                .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"datatrust-run-" + runId + ".md\""))
+                .andReturn();
+        assertThat(mdExport.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .startsWith("# DataTrust 验收报告 · 运行 #" + runId)
+                .contains("| Gate 结论 | **BLOCK**")
+                .contains("## 1. 结论摘要")
+                .contains("## 2. 一致性结果（0 个实现）")
+                .contains("## 3. 可靠性断言（")
+                .contains("## 4. 本次运行关联的问题单")
+                .contains("## 5. 报告范围说明");
+
+        // 重复导出：每次重新渲染并覆盖同一个 (run_id, format) 行，不新增行。
+        MvcResult secondJson = mvc.perform(get("/api/reports/" + runId).param("format", "json"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String latestJson = secondJson.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        mvc.perform(get("/api/reports/" + runId).param("format", "md")).andExpect(status().isOk());
+
+        List<Report> saved = reports.findAll().stream()
+                .filter(row -> row.getRunId().equals(runId))
+                .toList();
+        assertThat(saved).hasSize(2);
+        assertThat(saved).extracting(Report::getFormat).containsExactlyInAnyOrder("json", "md");
+        assertThat(saved.stream().filter(row -> row.getFormat().equals("json")).findFirst().orElseThrow().getContent())
+                .isEqualTo(latestJson);
+    }
+
+    @Test
+    void reportExportRejectsUnknownRunAndUnsupportedFormat() throws Exception {
+        mvc.perform(get("/api/reports/999999"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+
+        mvc.perform(post("/api/suites/import")).andExpect(status().isOk());
+        long suiteId = suites.findTopByOrderByCreatedAtDesc().orElseThrow().getId();
+        long runId = saveRunWithoutOrchestrator(suiteId);
+
+        mvc.perform(get("/api/reports/" + runId).param("format", "pdf"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
+                .andExpect(jsonPath("$.details.allowed[0]").value("json"))
+                .andExpect(jsonPath("$.details.allowed[1]").value("md"));
+
+        assertThat(reports.findAll().stream().filter(row -> row.getRunId().equals(runId)).toList()).isEmpty();
     }
 
     /** 轮询 GET /api/runs/{id}，直到异步运行进入终态（最多 120 秒；Hive 不可达时 JDBC 重试较慢）。 */

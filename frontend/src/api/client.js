@@ -165,6 +165,39 @@ export function getLineageMermaid(suiteId) {
   });
 }
 
+// ---- 报告导出（A2：单次运行 JSON / Markdown） ----
+export async function exportReport(runId, format = 'json') {
+  const response = await fetch(`/api/reports/${runId}?format=${encodeURIComponent(format)}`, {
+    headers: { Accept: format === 'md' ? 'text/markdown' : 'application/json' }
+  });
+  if (!response.ok) {
+    const data = parseBody(await response.text());
+    const error = new Error(
+      (data && data.message) || `${response.status} ${response.statusText}`
+    );
+    error.status = response.status;
+    error.code = data?.code;
+    error.details = data?.details;
+    throw error;
+  }
+  const content = await response.text();
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const match = /filename="?([^";]+)"?/i.exec(disposition);
+  const filename = match?.[1] ?? `datatrust-run-${runId}.${format}`;
+  const blob = new Blob([content], {
+    type: format === 'md' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8'
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { filename, content };
+}
+
 // ---- Gate ----
 export function getGate(runId) {
   return request(`/api/gates/${runId}`);
