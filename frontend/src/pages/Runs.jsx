@@ -1,25 +1,8 @@
 import { useMemo, useState } from 'react';
 import { exportReport } from '../api/client.js';
 import Icon from '../components/Icon.jsx';
-import {
-  Card,
-  Drawer,
-  Empty,
-  Field,
-  PageHead,
-  Progress,
-  Segmented,
-  StatusBadge
-} from '../components/ui.jsx';
+import { Drawer, Empty, Field, Progress, StatusBadge } from '../components/ui.jsx';
 import { triggerLabel } from '../data/uiConfig.js';
-
-const FILTERS = [
-  { value: 'ALL', label: '全部' },
-  { value: 'COMPLETED', label: '已完成' },
-  { value: 'FAILED', label: '执行失败' },
-  { value: 'RUNNING', label: '运行中' },
-  { value: 'PENDING', label: '待执行' }
-];
 
 function engineStats(engines, runRows) {
   return engines.map((engine) => {
@@ -31,25 +14,31 @@ function engineStats(engines, runRows) {
 
 function Pipeline({ run }) {
   const steps = [
-    { label: '创建运行', detail: `test_run ${run.id.slice(-4)}`, time: '—' },
-    { label: 'JMS 入队', detail: 'quality.run.queue', time: '—' },
-    { label: '查询执行', detail: `${run.cases} 条用例`, time: '—' },
-    { label: '归一化比较', detail: `${run.passed} 实现通过 / ${run.failed} 失败`, time: '—' },
-    { label: '问题台账', detail: '自动建单 / 关闭', time: '—' },
-    { label: '证据与 Gate', detail: `${run.gate} · 100% 目标`, time: '—' }
+    { label: '创建运行', detail: `测试 #${run.id.slice(-4)}`, time: '—' },
+    { label: '提交任务', detail: run.status === 'PENDING' ? '等待后台处理' : '已提交', time: '—' },
+    { label: '查询执行', detail: `${run.completed} / ${run.cases} 条用例完成`, time: '—' },
+    { label: '结果核对', detail: `${run.passed} 查询通过 / ${run.failed} 失败`, time: '—' },
+    { label: '问题跟踪', detail: '自动建单 / 关闭', time: '—' },
+    { label: '验收结果', detail: `${run.gate}`, time: '—' }
   ];
 
   return (
     <ol className="pipeline">
       {steps.map((step, index) => {
         const state =
-          run.status === 'RUNNING' && index > 2
-            ? 'pending'
-            : index === steps.length - 1
-              ? run.gate === 'PASS'
-                ? 'done'
-                : 'warn'
-              : 'done';
+          ['CANCELLED', 'FAILED'].includes(run.status) && index >= 2
+            ? index === 2
+              ? 'warn'
+              : 'pending'
+            : (run.status === 'PENDING' && index > 0) ||
+                (run.status === 'RUNNING' && index > 2) ||
+                (index === steps.length - 1 && run.gate === 'PENDING')
+              ? 'pending'
+              : index === steps.length - 1
+                ? run.gate === 'PASS'
+                  ? 'done'
+                  : 'warn'
+                : 'done';
         return (
           <li key={step.label} className={`pipeline-step step-${state}`}>
             <span className="pipeline-dot">
@@ -59,7 +48,13 @@ function Pipeline({ run }) {
               <strong>{step.label}</strong>
               <span>{step.detail}</span>
             </div>
-            <span className="pipeline-time mono">{state === 'pending' ? '等待' : step.time}</span>
+            <span className="pipeline-time mono">
+              {state === 'pending'
+                ? ['CANCELLED', 'FAILED'].includes(run.status)
+                  ? '未完成'
+                  : '等待'
+                : step.time}
+            </span>
           </li>
         );
       })}
@@ -122,21 +117,22 @@ export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, on
             }}
           >
             <Icon name="columns" size={16} />
-            查看差异
+            结果对比
           </button>
         </>
       }
     >
       <div className="drawer-status">
         <StatusBadge status={run.status} />
-        <span className="muted">Gate</span>
+        <span className="muted">验收</span>
         <StatusBadge status={run.gate} dot={false} />
         <span className="drawer-status-spacer" />
         <span className="mono muted">{run.contractVersion}</span>
       </div>
 
       <div className="meta-grid">
-        <Field label="契约版本">{run.contractVersion}</Field>
+        <Field label="配置版本">{run.contractVersion}</Field>
+        <Field label="代码提交">{run.sutCommit}</Field>
         <Field label="被测构建">{run.sutBuild}</Field>
         <Field label="触发方式">{triggerLabel(run.trigger)}</Field>
         <Field label="开始时间">{run.startedAt}</Field>
@@ -145,7 +141,7 @@ export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, on
           {run.passedCases} 通过 / {run.failedCases} 失败
           {run.errorCases ? ` / ${run.errorCases} 错误` : ''}
         </Field>
-        <Field label="实现项">
+        <Field label="查询">
           {run.passed} 通过 / {run.failed} 失败
           {run.error ? ` / ${run.error} 错误` : ''}
         </Field>
@@ -191,9 +187,9 @@ export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, on
             <thead>
               <tr>
                 <th>用例</th>
-                <th>PostgreSQL</th>
-                <th>Hive</th>
-                <th>Neo4j</th>
+                {engines.map((e) => (
+                  <th key={e.id}>{e.name}</th>
+                ))}
                 <th>行数</th>
                 <th>耗时</th>
               </tr>
@@ -207,15 +203,17 @@ export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, on
                       <span>{caseCatalog.find((entry) => entry.id === item.id)?.title}</span>
                     </div>
                   </td>
-                  {['postgres', 'hive', 'neo4j'].map((engine) => (
-                    <td key={engine}>
-                      {item[engine] ? (
-                        <StatusBadge status={item[engine]} dot={false} />
-                      ) : (
-                        <span className="muted">—</span>
-                      )}
-                    </td>
-                  ))}
+                  {engines
+                    .map((e) => e.id)
+                    .map((engine) => (
+                      <td key={engine}>
+                        {item[engine] ? (
+                          <StatusBadge status={item[engine]} dot={false} />
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
+                      </td>
+                    ))}
                   <td className="mono">{item.rows}</td>
                   <td className="mono muted">{item.ms} ms</td>
                 </tr>
@@ -225,165 +223,5 @@ export function RunDrawer({ run, rows, caseCatalog, engines, onClose, notify, on
         </div>
       )}
     </Drawer>
-  );
-}
-
-export default function Runs({
-  runs,
-  caseCatalog,
-  engines,
-  runRows,
-  selectedRun,
-  drawerOpen,
-  onSelectRun,
-  onCloseRun,
-  onRefresh,
-  notify,
-  onNavigate
-}) {
-  const [filter, setFilter] = useState('ALL');
-  const [query, setQuery] = useState('');
-
-  const filtered = runs.filter((run) => {
-    const matchStatus = filter === 'ALL' || run.status === filter;
-    const text = `${run.id} ${run.suite} ${run.contractVersion} ${run.sutBuild}`.toLowerCase();
-    return matchStatus && text.includes(query.toLowerCase());
-  });
-
-  const selected = drawerOpen ? selectedRun : null;
-  const selectedRows = selected ? runRows : [];
-
-  return (
-    <div className="page">
-      <PageHead
-        eyebrow="测试"
-        title="验收运行"
-        sub="每次运行绑定契约版本与被测构建；异步执行后产出差异、证据与 Gate 结论。"
-        actions={
-          <button type="button" className="btn" onClick={onRefresh}>
-            <Icon name="refresh" size={16} />
-            刷新
-          </button>
-        }
-      />
-
-      <div className="toolbar">
-        <Segmented options={FILTERS} value={filter} onChange={setFilter} />
-        <div className="search">
-          <Icon name="search" size={16} />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索运行 ID、套件、契约或构建"
-            aria-label="搜索运行"
-          />
-        </div>
-        <span className="toolbar-count">{filtered.length} 次运行</span>
-      </div>
-
-      <Card bodyClass="flush">
-        {runs.length === 0 ? (
-          <Empty
-            icon="play"
-            title="还没有验收运行"
-            sub="点击右上角“新建运行”创建第一次验收。"
-          />
-        ) : filtered.length === 0 ? (
-          <Empty icon="search" title="没有匹配的运行" sub="调整筛选条件或搜索关键字。" />
-        ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>运行</th>
-                  <th>触发 / 契约</th>
-                  <th>被测构建</th>
-                  <th>引擎</th>
-                  <th>用例</th>
-                  <th>耗时</th>
-                  <th>Gate</th>
-                  <th>开始时间</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((run) => (
-                  <tr
-                    key={run.id}
-                    className="clickable"
-                    onClick={() => onSelectRun(run.runId)}
-                  >
-                    <td>
-                      <div className="cell-main">
-                        <StatusBadge status={run.status} />
-                        <span className="mono">{run.id}</span>
-                      </div>
-                      <span className="cell-sub mono">
-                        {run.suite.split(' / ')[1] ?? run.suiteName}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="cell-main">{triggerLabel(run.trigger)}</div>
-                      <span className="cell-sub mono">{run.contractVersion}</span>
-                    </td>
-                    <td>
-                      <div className="cell-main mono">{run.sutBuild}</div>
-                      <span className="cell-sub mono">{run.sutCommit}</span>
-                    </td>
-                    <td>
-                      <div className="engine-dots">
-                        {engines.map((engine) => (
-                          <span
-                            key={engine.id}
-                            className={`engine-dot ${run.engines.includes(engine.id) ? '' : 'off'}`}
-                            style={{
-                              background: run.engines.includes(engine.id)
-                                ? engine.color
-                                : undefined
-                            }}
-                            title={`${engine.name}${
-                              run.engines.includes(engine.id) ? '' : '（未使用）'
-                            }`}
-                          />
-                        ))}
-                      </div>
-                    </td>
-                    <td>
-                      <div className="case-cell">
-                        <span>
-                          {run.completed}/{run.cases}
-                        </span>
-                        <Progress
-                          value={run.cases ? (run.completed / run.cases) * 100 : 0}
-                          tone={run.failedCases || run.failed ? 'amber' : 'green'}
-                        />
-                      </div>
-                    </td>
-                    <td className="mono nowrap">{run.duration}</td>
-                    <td>
-                      <StatusBadge status={run.gate} dot={false} />
-                    </td>
-                    <td className="muted mono nowrap">{run.startedAt}</td>
-                    <td className="chevron-cell">
-                      <Icon name="chevronRight" size={16} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
-
-      <RunDrawer
-        run={selected}
-        rows={selectedRows}
-        caseCatalog={caseCatalog}
-        engines={engines}
-        onClose={onCloseRun}
-        notify={notify}
-        onNavigate={onNavigate}
-      />
-    </div>
   );
 }

@@ -7,11 +7,11 @@ import { Badge, Drawer } from './ui.jsx';
 const LAYOUT = `packs/
 └── <pack-id>/
     ├── suite.yaml           用例、参数、tables、输出列、key、golden 路径
-    ├── golden/<CASE>.json   golden 结果（列定义 + 行；make_golden.py 生成）
+    ├── golden/<CASE>.json   参考答案（独立核对）
     ├── queries/<engine>/*   SQL / Cypher 查询正文
     ├── engines/<name>.yaml  引擎连接（密码写 \${ENV:default} 占位）
     ├── rules.yaml           数据质量断言（可选 engine）
-    ├── gate.yaml            Gate 策略
+    ├── gate.yaml            验收策略
     ├── bootstrap.yaml       页面/脚本一键装载步骤
     └── bootstrap/           建表 / 派生表 / Hive DDL 等数据文件`;
 
@@ -24,7 +24,7 @@ const TONE = {
 };
 
 /**
- * 数据集与契约面板。
+ * 数据管理面板。
  *
  * <p>契约本身是磁盘上的文件（git 管版本、能评审），所以这里不做在线表单，
  * 只回答三件事：文件该放哪、现在差什么、怎么一键把数据装好。差什么由 GET /api/packs 逐个文件核对；
@@ -66,8 +66,7 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
   return (
     <Drawer
       open={open}
-      title="数据集与契约"
-      sub="契约是磁盘上的文件，平台只负责校验、导入、装载和执行"
+      title="数据管理"
       onClose={onClose}
       width={720}
       footer={
@@ -78,23 +77,25 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
       }
     >
       <div className="pack-panel">
-        <section className="pack-section">
-          <h4>文件放在哪</h4>
+        <details className="pack-section">
+          <summary>如何添加数据包</summary>
           <p className="pack-hint">
-            在仓库根的 <code>packs/</code> 下新建一个目录，目录名就是 <code>packId</code>。
-            可以从 <code>packs/_template/</code> 复制一份最小模板，或参考 <code>docs/extending.md</code>。
+            在仓库根的 <code>packs/</code> 下新建一个目录，目录名就是 <code>packId</code>。 可以从{' '}
+            <code>packs/_template/</code> 复制一份最小模板，或参考 <code>docs/extending.md</code>。
             放好后点「重新扫描」，下面的检查会逐项核对，齐了再点「导入」或「装载数据」。
           </p>
           <pre className="pack-layout">{LAYOUT}</pre>
           <p className="pack-hint">
             命令行等价操作：<code>python scripts/check_pack.py &lt;pack-id&gt;</code> 校验文件；
-            <code>powershell -File scripts/bootstrap_pack.ps1 -Pack &lt;pack-id&gt; -DataDir &lt;目录&gt;</code> 装载数据。
-            同一 <code>dataset + name + version</code> 重复导入只更新结构，不会产生新套件。
+            <code>
+              powershell -File scripts/bootstrap_pack.ps1 -Pack &lt;pack-id&gt; -DataDir &lt;目录&gt;
+            </code>{' '}
+            装载数据。 同一 <code>dataset + name + version</code> 重复导入只更新结构，不会产生新套件。
           </p>
-        </section>
+        </details>
 
         <section className="pack-section">
-          <h4>当前目录下的契约包</h4>
+          <h4>可用数据包</h4>
           {packs.length === 0 ? (
             <p className="pack-hint">
               没有发现任何 pack。确认 <code>packs/&lt;id&gt;/suite.yaml</code> 存在后点「重新扫描」。
@@ -102,7 +103,7 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
           ) : (
             packs.map((pack) => (
               <article className="pack-card" key={pack.id}>
-                <header className="pack-card-head">
+                <div className="pack-card-head">
                   <div>
                     <strong>{pack.id}</strong>
                     <span className="pack-version mono">v{pack.version}</span>
@@ -110,19 +111,25 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
                   <Badge tone={pack.imported ? 'green' : 'gray'}>
                     {pack.imported ? `已导入 · #${pack.suiteId}` : '未导入'}
                   </Badge>
-                </header>
+                </div>
                 <div className="pack-path mono">{pack.path}</div>
 
-                <ul className="pack-checks">
-                  {pack.checks.map((check) => (
-                    <li key={check.label}>
-                      <Badge tone={TONE[check.status] ?? 'gray'} dot>
-                        {check.label}
-                      </Badge>
-                      <span className="pack-check-detail">{check.detail}</span>
-                    </li>
-                  ))}
-                </ul>
+                <details open={pack.checks.some((c) => c.status !== 'OK')}>
+                  <summary>
+                    文件检查 · {pack.checks.filter((c) => c.status === 'OK').length} / {pack.checks.length}{' '}
+                    通过
+                  </summary>
+                  <ul className="pack-checks">
+                    {pack.checks.map((check) => (
+                      <li key={check.label === 'golden' ? '参考答案' : check.label}>
+                        <Badge tone={TONE[check.status] ?? 'gray'} dot>
+                          {check.label}
+                        </Badge>
+                        <span className="pack-check-detail">{check.detail}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
 
                 {pack.missingTotal > 0 && (
                   <details className="pack-missing">
@@ -144,15 +151,25 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
 
                 <div className="pack-actions">
                   {pack.id === 'movie-dw' && (
-                    <button type="button" className="btn" aria-expanded={draftOpen}
-                      onClick={() => { setBootOpen(null); setDraftOpen(!draftOpen); }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-expanded={draftOpen}
+                      onClick={() => {
+                        setBootOpen(null);
+                        setDraftOpen(!draftOpen);
+                      }}
+                    >
                       {draftOpen ? '收起草稿' : 'AI 生成查询草稿'}
                     </button>
                   )}
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => { setDraftOpen(false); setBootOpen(bootOpen === pack.id ? null : pack.id); }}
+                    onClick={() => {
+                      setDraftOpen(false);
+                      setBootOpen(bootOpen === pack.id ? null : pack.id);
+                    }}
                   >
                     <Icon name="database" size={15} />
                     {bootOpen === pack.id ? '收起装载' : hasBootstrap(pack) ? '装载数据' : '数据装载'}
@@ -168,9 +185,7 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
                 </div>
 
                 {pack.id === 'movie-dw' && draftOpen && <QueryDraft />}
-                {bootOpen === pack.id && (
-                  <PackBootstrap pack={pack} onDone={onRefresh} notify={notify} />
-                )}
+                {bootOpen === pack.id && <PackBootstrap pack={pack} onDone={onRefresh} notify={notify} />}
               </article>
             ))
           )}

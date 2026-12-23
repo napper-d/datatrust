@@ -3,6 +3,9 @@ package com.example.datatrust.suite;
 import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
 import com.example.datatrust.compare.ValueEquality;
+import com.example.datatrust.web.ApiException;
+import com.example.datatrust.web.ErrorCode;
+import com.example.datatrust.web.dto.CaseRows;
 import com.example.datatrust.web.dto.CaseDiff;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -86,6 +89,44 @@ public class CaseDiffComposer {
             }
         }
         return List.copyOf(diffs);
+    }
+
+    /** 只读浏览，不运行查询。source 只能是参考文件或这次运行已记录的引擎。 */
+    public CaseRows rows(TestRun run, String caseId, String source, int offset, int limit) {
+        if (offset < 0 || limit < 1 || limit > 500) {
+            throw new ApiException(ErrorCode.INVALID_REQUEST, "offset 不能为负，limit 应在 1 到 500 之间");
+        }
+        QueryCase query = cases.findBySuiteIdAndQueryId(run.getSuiteId(), caseId)
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "该运行所属套件没有此用例"));
+        if ("golden".equals(source)) {
+            TestSuite suite = suites.findById(run.getSuiteId())
+                    .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "未找到套件"));
+            try {
+                GoldenCase ref = planner.golden(suite, query);
+                return page(caseId, source, ref.goldenVersion(), ref.columns(), ref.rows(), offset, limit, false);
+            } catch (CasePlanningException ex) {
+                throw new ApiException(ErrorCode.NOT_FOUND, "当前数据包的参考答案不可用");
+            }
+        }
+        TestResult result = engines.findByName(source)
+                .flatMap(engine -> results.findByRunIdAndQueryCaseIdAndEngineProfileId(
+                        run.getId(), query.getId(), engine.getId()))
+                .filter(row -> row.getActual() != null && COMPARABLE.contains(row.getStatus()))
+                .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "该数据库没有保存可展示的结果"));
+        // CaseRunner 写入时已对齐到用例的输出列。实际行不能用参考答案填充。
+        List<String> columns = toList(readJson(query.getDefinition()).path("output"));
+        List<List<Object>> actual = readRows(result.getActual());
+        if (columns.isEmpty() || actual.stream().anyMatch(row -> row.size() != columns.size())) {
+            throw new ApiException(ErrorCode.STATE_CONFLICT, "当前输出列与保存的结果不匹配");
+        }
+        return page(caseId, source, result.getGoldenVersion(), columns, actual, offset, limit, result.isTruncated());
+    }
+
+    private static CaseRows page(String caseId, String source, String version, List<String> columns,
+                                 List<List<Object>> data, int offset, int limit, boolean truncated) {
+        int start = Math.min(offset, data.size());
+        int end = start + Math.min(limit, data.size() - start);
+        return new CaseRows(caseId, source, version, columns, data.subList(start, end), data.size(), start, truncated);
     }
 
     private Optional<CaseDiff> compose(

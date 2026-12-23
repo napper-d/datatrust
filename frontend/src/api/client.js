@@ -135,6 +135,13 @@ export function getRunResults(runId) {
   return request(`/api/runs/${runId}/results`);
 }
 
+export const CASE_ROWS_LIMIT = 500;
+
+export function getCaseRows(runId, caseId, source, offset, signal) {
+  const query = new URLSearchParams({ source, offset, limit: CASE_ROWS_LIMIT });
+  return request(`/api/runs/${runId}/cases/${encodeURIComponent(caseId)}/rows?${query}`, { signal });
+}
+
 export function getRunDiff(runId) {
   return request(`/api/runs/${runId}/diff`);
 }

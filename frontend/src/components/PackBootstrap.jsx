@@ -170,7 +170,7 @@ export default function PackBootstrap({ pack, onDone, notify }) {
     return (
       <div className="pack-bootstrap">
         <p className="pack-hint">
-          {plan?.message || '该契约包没有 bootstrap.yaml，无法在页面一键装载。'}
+          {plan?.message || '该数据包没有 bootstrap.yaml，无法在页面一键装载。'}
         </p>
       </div>
     );

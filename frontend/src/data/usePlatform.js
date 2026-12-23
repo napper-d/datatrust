@@ -25,7 +25,8 @@ export function usePlatform() {
   const [error, setError] = useState(null);
   const [packs, setPacks] = useState([]);
   const [suites, setSuites] = useState([]);
-  const [cases, setCases] = useState([]);
+  const [catalog, setCatalog] = useState(null);
+  const [suiteNonce, reloadSuite] = useState(0);
   const [runs, setRuns] = useState([]);
   const [issues, setIssues] = useState([]);
   const [coverage, setCoverage] = useState(null);
@@ -57,10 +58,7 @@ export function usePlatform() {
       }
     }
     setSuites(list);
-    const suite = list[0] ?? null;
-    suiteIdRef.current = suite?.id ?? null;
-    setCases(suite ? await api.listSuiteCases(suite.id) : []);
-    return suite;
+    reloadSuite((n) => n + 1);
   }, [loadPacks]);
 
   const loadCoverage = useCallback(async (suiteId) => {
@@ -69,7 +67,7 @@ export function usePlatform() {
       return null;
     }
     const data = await api.getLineageCoverage(suiteId).catch(() => null);
-    setCoverage(data);
+    if (suiteIdRef.current === suiteId) setCoverage(data);
     return data;
   }, []);
 
@@ -95,27 +93,19 @@ export function usePlatform() {
     return mapped;
   }, []);
 
-  const refresh = useCallback(
-    async (autoSelect = false) => {
-      try {
-        const [runList] = await Promise.all([
-          loadRuns(),
-          loadIssues(),
-          loadCoverage(suiteIdRef.current)
-        ]);
-        setSelectedRunId((current) => {
-          if (autoSelect && current == null) return runList[0]?.runId ?? null;
-          if (current != null && runList.some((run) => run.runId === current)) return current;
-          if (current == null) return null;
-          return runList[0]?.runId ?? null;
-        });
-        setError(null);
-      } catch (err) {
-        setError(err.message ?? String(err));
-      }
-    },
-    [loadRuns, loadIssues, loadCoverage]
-  );
+  const refresh = useCallback(async () => {
+    try {
+      const [runList] = await Promise.all([loadRuns(), loadIssues(), loadCoverage(suiteIdRef.current)]);
+      setSelectedRunId((current) => {
+        if (current != null && runList.some((run) => run.runId === current)) return current;
+        return runList[0]?.runId ?? null;
+      });
+      setDetailNonce((n) => n + 1);
+      setError(null);
+    } catch (err) {
+      setError(err.message ?? String(err));
+    }
+  }, [loadRuns, loadIssues, loadCoverage]);
 
   const bootstrap = useCallback(async () => {
     setLoading(true);
@@ -123,7 +113,7 @@ export function usePlatform() {
     try {
       await loadPacks();
       await loadSuite();
-      await refresh(true);
+      await refresh();
     } catch (err) {
       setError(err.message ?? String(err));
     } finally {
@@ -134,6 +124,30 @@ export function usePlatform() {
   useEffect(() => {
     bootstrap();
   }, [bootstrap]);
+
+  const selectedRun = runs.find((run) => run.runId === selectedRunId) ?? runs[0] ?? null;
+  const suite = suites.find((item) => item.id === selectedRun?.suiteId) ?? suites[0] ?? null;
+  const suiteId = suite?.id;
+
+  useEffect(() => {
+    let cancelled = false;
+    suiteIdRef.current = suiteId;
+    setCoverage(null);
+    if (suiteId != null) {
+      loadCoverage(suiteId);
+      api
+        .listSuiteCases(suiteId)
+        .then((rows) => {
+          if (!cancelled) setCatalog({ suiteId, rows: toCaseCatalog(rows) });
+        })
+        .catch((err) => {
+          if (!cancelled) setError(err.message);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [suiteId, suiteNonce, loadCoverage]);
 
   // 选中运行后加载它的结果、差异、断言与 Gate。
   useEffect(() => {
@@ -150,10 +164,10 @@ export function usePlatform() {
         );
         const [results, diffs, assertions, gate] = await Promise.all([
           api.getRunResults(selectedRunId),
-          api.getRunDiff(selectedRunId).catch(() => []),
-          api.getRunAssertions(selectedRunId).catch(() => []),
+          api.getRunDiff(selectedRunId),
+          api.getRunAssertions(selectedRunId),
           // 没有 Gate 结论时不发请求，避免控制台出现无意义的 404。
-          hasGate ? api.getGate(selectedRunId).catch(() => null) : Promise.resolve(null)
+          hasGate ? api.getGate(selectedRunId) : Promise.resolve(null)
         ]);
         if (cancelled) return;
         setDetails({ runId: selectedRunId, results, diffs, assertions, gate });
@@ -166,15 +180,20 @@ export function usePlatform() {
     return () => {
       cancelled = true;
     };
-  }, [selectedRunId, detailNonce]);
+  }, [selectedRunId, detailNonce, selectedRun?.gate]);
 
-  // 有运行处于 PENDING / RUNNING 时轮询，结束后自动停止。
+  // 查询结束与断言、验收结论落库之间有时间差，等待本轮收尾再停止。
   useEffect(() => {
-    const active = runs.some((run) => run.status === 'RUNNING' || run.status === 'PENDING');
+    const active = runs.some(
+      (run) =>
+        ['RUNNING', 'PENDING'].includes(run.status) ||
+        (run.status === 'COMPLETED' &&
+          run.gate === 'PENDING' &&
+          Date.now() - Date.parse(run.finishedAt) < 120000)
+    );
     if (!active) return undefined;
     const timer = window.setInterval(() => {
       refresh();
-      setDetailNonce((value) => value + 1);
     }, POLL_MS);
     return () => window.clearInterval(timer);
   }, [runs, refresh]);
@@ -233,12 +252,15 @@ export function usePlatform() {
     [loadIssues]
   );
 
-  const evaluateGate = useCallback(async (runId) => {
-    const gate = await api.evaluateGate(runId);
-    await Promise.all([loadIssues(), loadRuns(), loadCoverage(suiteIdRef.current)]);
-    setDetails((current) => (current && current.runId === runId ? { ...current, gate } : current));
-    return gate;
-  }, [loadIssues, loadRuns, loadCoverage]);
+  const evaluateGate = useCallback(
+    async (runId) => {
+      const gate = await api.evaluateGate(runId);
+      await Promise.all([loadIssues(), loadRuns(), loadCoverage(suiteIdRef.current)]);
+      setDetails((current) => (current && current.runId === runId ? { ...current, gate } : current));
+      return gate;
+    },
+    [loadIssues, loadRuns, loadCoverage]
+  );
 
   const importPack = useCallback(
     async (packId) => {
@@ -251,19 +273,17 @@ export function usePlatform() {
     [loadPacks, loadSuite, loadCoverage, refresh]
   );
 
-  const selectedRun = useMemo(
-    () => runs.find((run) => run.runId === selectedRunId) ?? runs[0] ?? null,
-    [runs, selectedRunId]
+  const caseCatalog = catalog?.suiteId === suiteId ? (catalog?.rows ?? []) : [];
+  const dataset = useMemo(
+    () => toDataset(suite, caseCatalog, selectedRun),
+    [suite, caseCatalog, selectedRun]
   );
-  const caseCatalog = useMemo(() => toCaseCatalog(cases), [cases]);
-  const suite = suites[0] ?? null;
-  const dataset = useMemo(() => toDataset(suite, caseCatalog, runs[0]), [suite, caseCatalog, runs]);
   const trend = useMemo(() => toTrend(runs), [runs]);
 
   const selectedResults = details?.runId === selectedRunId ? details.results : [];
   const selectedDiffs = useMemo(
-    () => toDiffs(details?.runId === selectedRunId ? details.diffs : [], selectedRun, caseCatalog),
-    [details, selectedRunId, selectedRun, caseCatalog]
+    () => toDiffs(details?.runId === selectedRunId ? details.diffs : []),
+    [details, selectedRunId]
   );
   const selectedAssertions = useMemo(
     () =>
@@ -283,21 +303,25 @@ export function usePlatform() {
 
   const engines = useMemo(() => {
     const status = new Map(toEngineStatus(selectedResults).map((item) => [item.id, item]));
-    return ENGINES.map((engine) => {
-      const live = status.get(engine.id);
-      const meta = engineMeta(engine.id);
+    const ids = [...new Set([...caseCatalog.flatMap((c) => c.engines), ...status.keys()])];
+    return (ids.length ? ids : ENGINES.map((e) => e.id)).map((id) => {
+      const live = status.get(id);
+      const meta = engineMeta(id);
       return {
         ...meta,
-        mode: live?.mode ?? 'LIVE',
+        mode: live?.mode ?? 'PENDING',
         status: live?.status ?? 'DOWN',
         latency: live?.latency ?? '—'
       };
     });
-  }, [selectedResults]);
+  }, [selectedResults, caseCatalog]);
 
   return {
     loading,
     detailLoading,
+    ready:
+      (!suite || suite.id === catalog?.suiteId) && (!selectedRun || details?.runId === selectedRun.runId),
+    ruleRows: details?.runId === selectedRunId ? details.assertions : [],
     error,
     packs,
     loadPacks,

@@ -10,6 +10,7 @@ import com.example.datatrust.web.ApiException;
 import com.example.datatrust.web.ErrorCode;
 import com.example.datatrust.web.dto.AssertionResultView;
 import com.example.datatrust.web.dto.CaseDiff;
+import com.example.datatrust.web.dto.CaseRows;
 import com.example.datatrust.web.dto.CreateRunRequest;
 import com.example.datatrust.web.dto.ProgressView;
 import com.example.datatrust.web.dto.RunDetail;
@@ -165,6 +166,11 @@ public class RunService {
                         row.isTruncated(),
                         row.getErrorMessage()))
                 .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public CaseRows rows(long runId, String caseId, String source, int offset, int limit) {
+        return composer.rows(requireRun(runId), caseId, source, offset, limit);
     }
 
     @Transactional(readOnly = true)

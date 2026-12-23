@@ -236,6 +236,7 @@ gate:
 | GET | `/api/runs` | 最近运行 |
 | GET | `/api/runs/{id}` | 运行状态（摘要 + 进度 + 结果计数） |
 | GET | `/api/runs/{id}/results` | 结果 |
+| GET | `/api/runs/{id}/cases/{caseId}/rows` | 已保存的查询行或当前参考文件（见 `9.6） |
 | GET | `/api/runs/{id}/diff` | 差异 |
 | GET | `/api/runs/{id}/assertions` | 数据可靠性断言结果 |
 | POST | `/api/runs/{id}/cancel` | 取消运行 |
@@ -546,16 +547,19 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
 
 ### 9.6 前端读侧 DTO（M1）
 
-前端只读，不写业务规则。6 个页面已改为直接调用本节的 REST API，映射集中在 `frontend/src/data/adapters.js`，数据加载集中在 `frontend/src/data/usePlatform.js`；页面不再引用 `mock.js`。
+页面通过 REST API 读取测试结果，验收结论和差异由后端计算。数据映射见 `frontend/src/data/adapters.js`，加载逻辑见 `frontend/src/data/usePlatform.js`。
 
 | 页面 | 数据来源 |
 |---|---|
-| 概览 | `GET /api/runs`、`GET /api/issues`、`GET /api/gates/{runId}` |
-| 运行 | `GET /api/runs`、`GET /api/runs/{id}/results` |
-| 差异 | `GET /api/runs/{id}/diff` |
-| 证据 | `GET /api/runs/{id}/results`、`/assertions`、`GET /api/gates/{runId}` |
-| 发现 | `GET /api/issues`、`POST /api/issues`、`GET /api/issues/{id}/events`、`PATCH /api/issues/{id}` |
-| 覆盖 | `GET /api/suites/{id}/cases`、`/runs`、`/results`、`/issues`、`/gates/{runId}` |
+| 测试报告（首页） | `GET /api/runs`、`GET /api/issues`、`GET /api/gates/{runId}` |
+| 运行记录 | `GET /api/runs`、`GET /api/runs/{id}/results` |
+| 结果对比 | `GET /api/runs/{id}/diff`、`GET /api/runs/{id}/cases/{caseId}/rows` |
+| 质量检查 | `GET /api/runs/{id}/results`、`/assertions`、`GET /api/gates/{runId}` |
+| 问题跟踪 | `GET /api/issues`、`POST /api/issues`、`GET /api/issues/{id}/events`、`PATCH /api/issues/{id}` |
+| 覆盖分析 | `GET /api/suites/{id}/cases`、`/runs`、`/results`、`/issues`、`/gates/{runId}`、`GET /api/lineage/mermaid/{id}` |
+| 数据管理 | `GET /api/packs`、`GET /api/packs/check`、`POST /api/suites/import`、`POST /api/packs/bootstrap` |
+
+查询明细接口必填 `source`。传数据库名称时读取该次运行已保存的查询行，仅支持有实际数据的 PASS 或 FAIL 记录。传 `golden` 时读取当前数据包的参考文件，历史测试时的文件内容可能已经变更。两种方式都不会执行查询。分页从 `offset=0` 开始，`limit` 默认为 500，允许 1 至 500。响应包含 `caseId, source, goldenVersion, columns, rows, total, offset, truncated`。其中 `total` 为可浏览的记录数，`truncated` 表示查询存储时是否截断。参数越界返回 400，找不到数据返回 404，实际行宽与列定义不符返回 409。
 
 `RunSummary` 在基础字段外补充 `suiteName`、`gate`、`passed`、`failed`、`error`、`passedCases`、`failedCases`、`errorCases`、`engines`，运行列表不需要再逐条查详情。其中 `passed/failed/error` 按查询实现项（`test_result` 行）汇总，`passedCases/failedCases/errorCases` 按契约用例汇总（用例的全部实现项均为 `PASS` 才算通过；任一 `FAIL` 记失败，否则任一 `ERROR` 记错误），前端不得把实现项计数除以用例总数。`GET /api/runs/{id}/diff` 返回 `{caseId, title, diff}`，按用例聚合，`diff` 形状见 §9.1.1；没有差异时返回空数组，前端显示空态。
 

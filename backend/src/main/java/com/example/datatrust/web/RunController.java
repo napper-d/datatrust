@@ -4,6 +4,7 @@ import com.example.datatrust.suite.RunService;
 import com.example.datatrust.suite.TestRun;
 import com.example.datatrust.web.dto.AssertionResultView;
 import com.example.datatrust.web.dto.CaseDiff;
+import com.example.datatrust.web.dto.CaseRows;
 import com.example.datatrust.web.dto.CreateRunRequest;
 import com.example.datatrust.web.dto.ErrorResponse;
 import com.example.datatrust.web.dto.RunDetail;
@@ -54,13 +55,23 @@ public class RunController {
 
     private static final String RUN_RESULTS_EXAMPLE =
             "[{\"id\":101,\"caseId\":\"B01\",\"engine\":\"hive\",\"status\":\"PASS\",\"layer\":\"CONFORMANCE\","
-                    + "\"rowCount\":120,\"elapsedMs\":831,\"goldenVersion\":\"20261202\","
+                    + "\"rowCount\":120,\"elapsedMs\":831,\"goldenVersion\":\"20261202-sample\","
                     + "\"evidenceSource\":\"RECORDED\",\"truncated\":false,\"errorMessage\":null}]";
 
     private static final String CASE_DIFF_EXAMPLE =
-            "[{\"caseId\":\"B01\",\"title\":\"每年实体数量\",\"diff\":{\"summary\":{\"matched\":119,"
-                    + "\"missing\":0,\"extra\":0,\"mismatch\":1,\"total\":120},\"rows\":[{\"key\":[2000],"
-                    + "\"golden\":[120],\"postgres\":[121],\"hive\":[120],\"status\":\"MISMATCH\"}]}}]";
+            "[{\"caseId\":\"B01\",\"title\":\"年度电影数\",\"diff\":{\"caseId\":\"B01\","
+                    + "\"goldenVersion\":\"20261202-sample\",\"columns\":[\"year\",\"entity_count\"],"
+                    + "\"key\":[\"year\"],\"summary\":{\"matched\":118,\"missing\":4,\"extra\":2,"
+                    + "\"mismatch\":7,\"total\":131},\"rows\":[{\"key\":\"2002\",\"year\":2002,"
+                    + "\"status\":\"MISMATCH\",\"golden\":{\"year\":2002,\"entity_count\":1327},"
+                    + "\"postgres\":{\"year\":2002,\"entity_count\":1327},"
+                    + "\"hive\":{\"year\":2002,\"entity_count\":1326}}],"
+                    + "\"unavailable\":{\"neo4j\":\"neo4j 执行器尚未交付\"}}}]";
+
+    private static final String CASE_ROWS_EXAMPLE =
+            "{\"caseId\":\"B01\",\"source\":\"postgres\",\"goldenVersion\":\"20261202-sample\","
+                    + "\"columns\":[\"year\",\"entity_count\"],\"rows\":[[1900,1],[1901,1]],"
+                    + "\"total\":120,\"offset\":0,\"truncated\":false}";
 
     private static final String ASSERTIONS_EXAMPLE =
             "[{\"id\":701,\"ruleId\":\"PK_product_asin\",\"ruleType\":\"UNIQUENESS\",\"target\":\"product\","
@@ -232,6 +243,55 @@ public class RunController {
     public List<RunResultView> results(
             @Parameter(description = "运行 ID", example = "12") @PathVariable long id) {
         return runs.results(id);
+    }
+
+    @Operation(
+            summary = "查看已保存的用例数据（分页）",
+            description = "只读分页查看某个用例在某次运行中的数据，不重新执行查询。source 传引擎名（postgres / hive / neo4j）时"
+                    + "读取该次运行已保存的 test_result.actual（仅 PASS 或 FAIL 且已保存行数据的记录）；source=golden 读取当前"
+                    + "数据包的参考答案文件（可能已随数据包更新，不等同于当时运行的快照）。offset 从 0 开始，limit 默认 500、"
+                    + "允许 1–500；越界返回 400，运行/用例/数据源不存在返回 404，实际行宽与输出列不符返回 409。")
+    @ApiResponses({
+        @ApiResponse(
+                responseCode = "200",
+                description = "一页已保存的行数据（CaseRows）",
+                content = @Content(
+                        schema = @Schema(implementation = CaseRows.class),
+                        examples = @ExampleObject(name = "B01 PostgreSQL 结果", value = CASE_ROWS_EXAMPLE))),
+        @ApiResponse(
+                responseCode = "400",
+                description = "offset 为负、limit 不在 1–500、缺少 source 或参数类型错误（INVALID_REQUEST）",
+                content = @Content(
+                        schema = @Schema(implementation = ErrorResponse.class),
+                        examples = @ExampleObject(name = "非法请求", value = ERR_INVALID_REQUEST))),
+        @ApiResponse(
+                responseCode = "404",
+                description = "运行不存在、用例不存在、数据源未知，或该引擎没有可展示的结果（NOT_FOUND）",
+                content = @Content(
+                        schema = @Schema(implementation = ErrorResponse.class),
+                        examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
+        @ApiResponse(
+                responseCode = "409",
+                description = "已保存的行宽与输出列定义不一致（STATE_CONFLICT）",
+                content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+        @ApiResponse(
+                responseCode = "500",
+                description = "未预期错误（INTERNAL）",
+                content = @Content(
+                        schema = @Schema(implementation = ErrorResponse.class),
+                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
+    })
+    @GetMapping("/{id}/cases/{caseId}/rows")
+    public CaseRows rows(
+            @Parameter(description = "运行 ID", example = "15") @PathVariable long id,
+            @Parameter(description = "用例 ID", example = "B01") @PathVariable String caseId,
+            @Parameter(description = "数据源：引擎名（postgres / hive / neo4j）或 golden（当前参考文件）",
+                    example = "postgres") @RequestParam String source,
+            @Parameter(description = "起始行偏移，从 0 开始", example = "0")
+            @RequestParam(defaultValue = "0") int offset,
+            @Parameter(description = "每页行数，1–500", example = "500")
+            @RequestParam(defaultValue = "500") int limit) {
+        return runs.rows(id, caseId, source, offset, limit);
     }
 
     @Operation(
