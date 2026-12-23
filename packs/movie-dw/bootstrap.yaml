@@ -48,5 +48,6 @@ bootstrap:
         parquetDir: ${parquetDir}
         sqlite: ${sampleSqlite}
         exportScript: ${ETL_REPO}/warehouse/distributed/load/export_parquet.py
+        fallbackExportScript: bootstrap/export_sample_parquet.py
         exportPython: ${ETL_REPO}/.venv/Scripts/python.exe
         tables: [genre_dim, product, review, entity, entity_product, product_genre, entity_genre, person, person_alias, entity_person]

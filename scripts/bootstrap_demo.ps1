@@ -12,7 +12,7 @@
 #   - Python 3 on PATH (stdlib only)
 #   - ETL repository checkout with data/sample.sqlite and graph sample CSV
 #     (pyarrow is only needed when the sample parquet has to be exported;
-#      the ETL .venv is used automatically when present)
+#      ETL exporter uses its .venv if present, bundled fallback uses -Python)
 #
 # Usage (from the DataTrust repository root):
 #   powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 `
