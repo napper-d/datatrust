@@ -74,6 +74,27 @@ class HiveQueryExecutorTest {
     }
 
     @Test
+    void draftRejectsAnalysisErrorsReturnedAsRows() throws Exception {
+        Connection connection = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        ResultSet result = mock(ResultSet.class);
+        ResultSetMetaData meta = mock(ResultSetMetaData.class);
+        when(connection.createStatement()).thenReturn(statement);
+        when(statement.executeQuery(anyString())).thenReturn(result);
+        when(result.getMetaData()).thenReturn(meta);
+        when(meta.getColumnCount()).thenReturn(1);
+        when(meta.getColumnLabel(1)).thenReturn("plan");
+        when(result.next()).thenReturn(true, false);
+        when(result.getObject(1)).thenReturn("Error occurred during query planning");
+        String sql = "SELECT count(*) AS n FROM movie_dw.entity e LIMIT 1";
+        assertThatThrownBy(() -> executor(settings -> connection).explain(request(sql,128,15000)))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(statement).executeQuery("EXPLAIN "+sql);
+        verify(statement, never()).executeQuery(sql);
+        verifyNoInteractions(fixtures);
+    }
+
+    @Test
     void executesSqlOnHiveAndMapsJdbcValuesToLiveEvidence() throws Exception {
         Connection connection = mock(Connection.class);
         Statement statement = mock(Statement.class);

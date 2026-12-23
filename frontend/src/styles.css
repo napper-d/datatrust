@@ -3287,6 +3287,19 @@ code {
   flex-wrap: wrap;
 }
 
+.draft-engines,
+.draft-engines label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.draft-engines {
+  gap: 16px;
+}
+
 .pack-bootstrap {
   margin-top: 14px;
   padding-top: 14px;

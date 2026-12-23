@@ -63,6 +63,16 @@ npm run dev
 
 ---
 
+### 可选 · AI 生成查询草稿
+
+运行后端前在本机环境中设置 `DATATRUST_AGENT_KEY`，可用 `DATATRUST_AGENT_MODEL` 覆盖默认的 `deepseek-flash`。请勿把密钥写进仓库或前端。未配置时仍可装载、导入、运行并导出报告。
+
+在「数据集与契约」打开 movie-dw 的「AI 生成查询草稿」，选择已装载的引擎，输入“统计电影总数，按作品 ID 去重，输出 movie_count”，点击「生成并下载 ZIP」。需求和授权结构会发送给 DeepSeek，请勿输入敏感信息。
+
+解压到临时目录，审核查询、比较键和 LIMIT。复制查询文件，将用例追加到 `suite.cases`。请从独立可信来源准备 Golden，执行 `python scripts/check_pack.py movie-dw` 后再手动导入。详见[草稿契约](docs/contracts.md#查询草稿)。
+
+---
+
 ## 目录结构
 
 ```text

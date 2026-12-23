@@ -43,6 +43,14 @@ public class Neo4jQueryExecutor implements QueryExecutor {
 
     @Override
     public QueryResult execute(QueryRequest request) {
+        return run(request, false);
+    }
+
+    public void explain(QueryRequest request) {
+        run(request, true);
+    }
+
+    private QueryResult run(QueryRequest request, boolean explainOnly) {
         String engine = request.engine() == null ? "" : request.engine().trim().toLowerCase();
         if (!"CYPHER".equalsIgnoreCase(request.language().trim())) {
             throw new QueryExecutionException(request.caseId(), engine, "Expected Neo4j Cypher", null);
@@ -62,6 +70,10 @@ public class Neo4jQueryExecutor implements QueryExecutor {
                 var plan = tx.run("EXPLAIN\n" + request.body(), params).consume();
                 if (plan.queryType() != QueryType.READ_ONLY) {
                     throw new IllegalArgumentException("Only read-only Cypher is allowed");
+                }
+                if (explainOnly) {
+                    tx.rollback();
+                    return new QueryResult(List.of(), List.of(), (System.nanoTime() - start) / 1_000_000, false);
                 }
                 var result = tx.run(request.body(), params);
                 var columns = result.keys();

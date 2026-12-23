@@ -140,6 +140,19 @@ public class HiveQueryExecutor implements QueryExecutor {
         return runOnHive(request, engineName, settings, safeSql);
     }
 
+    /** Spark may return an analysis error as plan text rather than throwing SQLException. */
+    public void explain(QueryRequest request) {
+        EngineProfile profile = engines.findByName(request.engine()).filter(EngineProfile::isEnabled).orElseThrow();
+        Settings settings = Settings.load(profile, json, defaults, request, placeholders);
+        if (!"live".equals(settings.demoMode())) throw new IllegalArgumentException("LIVE Hive required");
+        String sql = HiveSql.readOnlySingleStatement(request.body());
+        var plan = runOnHive(request, request.engine(), settings, "EXPLAIN " + sql);
+        if (plan.truncated() || plan.rows().isEmpty()
+                || !plan.rows().getFirst().getFirst().toString().stripLeading().startsWith("== Physical Plan ==")) {
+            throw new IllegalArgumentException("No Spark physical plan");
+        }
+    }
+
     private QueryResult runOnHive(QueryRequest request, String engineName, Settings settings, String sql) {
         long startedAt = System.nanoTime();
         AtomicBoolean timedOut = new AtomicBoolean(false);
