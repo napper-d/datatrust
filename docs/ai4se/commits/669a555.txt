@@ -1,0 +1,802 @@
+commit 669a55592336e75d36f153903eb561d768292048
+Merge: 0efbd49 7ad5772
+Author:     杜冰焱 <duby060808@126.com>
+AuthorDate: Wed Dec 23 22:27:46 2026 +0800
+Commit:     GitHub <noreply@github.com>
+CommitDate: Wed Dec 23 22:27:46 2026 +0800
+
+    Merge pull request #7 from napper-d/docs/m3-openapi-ai4se
+    
+    docs(m3): 补充 OpenAPI 注解、AI4SE 五阶段记录并同步模块文档
+---
+ .../example/datatrust/executor/fixture/README.md   |   8 +-
+ .../com/example/datatrust/executor/hive/README.md  |  10 +-
+ .../com/example/datatrust/observation/README.md    |  12 +-
+ .../datatrust/web/ObservationController.java       |  98 +++++++-
+ .../com/example/datatrust/web/RunController.java   | 274 +++++++++++++++++++--
+ docs/ai4se/m3.md                                   | 133 ++++++++++
+ docs/engine-hive.md                                |   8 +-
+ docs/orchestration.md                              |   7 +-
+ packs/movie-dw/queries/hive/README.md              |   4 +
+ 9 files changed, 522 insertions(+), 32 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/executor/fixture/README.md b/backend/src/main/java/com/example/datatrust/executor/fixture/README.md
+index ce55d49..7122890 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/fixture/README.md
++++ b/backend/src/main/java/com/example/datatrust/executor/fixture/README.md
+@@ -2,10 +2,12 @@
+ 
+ > Owner：**M3**
+ 
+-> 状态（2026-12-17）：已实现 `FixtureQueryExecutor` + `FixtureMissingException`：
++> 状态（2026-12-23）：已实现 `FixtureQueryExecutor` + `FixtureMissingException`：
+ > 只读 `packs/movie-dw/fixtures/recorded/{caseId}-hive.json`，校验 `source=recorded`、录制元数据与
+ > `queryHash=sha256(CRLF→LF 的 SQL)`，回放证据来源为 `RECORDED`。缺文件由 `CaseRunner` 记 `SKIPPED`；
+-> 损坏/来源不符/queryHash 过期记 `ERROR`。仓库含 10 个真实 Spark 3.5.10 录制的 hive fixture。
++> 损坏/来源不符/queryHash 过期记 `ERROR`。仓库含 10 个真实 Spark 3.5.10 录制的 hive fixture
++> （10/10 golden match；`RecordedHiveFixturesTest` 回放通过）。live 路径 2026-12-22 已在 Docker
++> `datatrust-spark` + sample 上 10 条全部 `LIVE`/`PASS`（证据见 `docs/engine-hive.md` §4/§9）。
+ 
+ ## 职责
+ 
+@@ -28,7 +30,7 @@ packs/movie-dw/fixtures/
+   "caseId": "B01",
+   "engine": "hive",
+   "recordedAt": "2026-12-15T10:00:00Z",
+-  "engineVersion": "Spark 3.5.1",
++  "engineVersion": "Spark 3.5.10",
+   "queryHash": "sha256:...",
+   "recordedBy": "M3",
+   "columns": ["year", "entity_count"],
+diff --git a/backend/src/main/java/com/example/datatrust/executor/hive/README.md b/backend/src/main/java/com/example/datatrust/executor/hive/README.md
+index 8fb906b..96679a3 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/hive/README.md
++++ b/backend/src/main/java/com/example/datatrust/executor/hive/README.md
+@@ -2,10 +2,14 @@
+ 
+ > Owner：**M3**
+ 
+-> 状态（2026-12-17）：已实现 `HiveQueryExecutor`（live JDBC + demoMode=fixture 委托）、
++> 状态（2026-12-23）：已实现 `HiveQueryExecutor`（live JDBC + demoMode=fixture 委托）、
+ > `HiveSql`（只读校验 + `{name}` 安全渲染）、`HiveSchemaIntrospector`。
+-> 10 条 SQL 已交付、真实 Spark 3.5.10 录制 10 个 recorded fixture 并 10/10 golden match；
+-> **Java → HiveServer2 live 未在本机实测**，见 [`docs/engine-hive.md`](../../../../../../../../../docs/engine-hive.md)。
++> 10 条 SQL 已交付、真实 Spark 3.5.10 录制 10 个 recorded fixture 并 10/10 golden match。
++> 2026-12-22 用 Docker compose 的 `datatrust-spark`（Spark 3.5.1 Thrift Server）+ sample 装载后，
++> 真实运行 #13 的 **10 条 Hive 查询全部 `LIVE` / `PASS`**；2026-12-18 也用本机 PySpark
++> `HiveThriftServer2` 验证过 B01（`LIVE`、120 行）；`HiveSchemaIntrospector` 连真实 Hive 列出 10 张表。
++> Hive JDBC 从 4.0.1 换为 3.1.3 standalone（4.0.1 的 StAX service 条目失效，Hibernate 起不来）。
++> 详细实测边界、未验证清单见 [`docs/engine-hive.md`](../../../../../../../../../docs/engine-hive.md) §4/§9。
+ 
+ ## 职责
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/observation/README.md b/backend/src/main/java/com/example/datatrust/observation/README.md
+index 9c4aed3..f0970fc 100644
+--- a/backend/src/main/java/com/example/datatrust/observation/README.md
++++ b/backend/src/main/java/com/example/datatrust/observation/README.md
+@@ -2,12 +2,13 @@
+ 
+ > Owner：**M3**
+ 
+-> 状态（2026-12-17）：已实现 `ObservationService` + `ObservationController`。
++> 状态（2026-12-23）：已实现 `ObservationService` + `ObservationController`。
+ > `POST /api/observations/import` 接收 bench `summary.csv` 原文（`Content-Type: text/csv` 或 `text/plain`，
+ > 可带 `source` / `runId` 查询参数）；`GET /api/compare?runId=&engine=&caseId=` 返回规范化 metrics。
+ > 不改表结构：列存在 `observation.metrics` JSON（engine、caseId、medianMs、minMs、maxMs、rows、status）。
+-> 单测 `ObservationServiceTest`（4 个）；Docker 可用后全量测试通过（Spring 上下文含 ObservationController；合并 `main` 后为 207 tests）。
+-> 未用真实 HTTP 在 PostgreSQL 上端到端跑 import/compare（服务层单测通过）。
++> 单测 `ObservationServiceTest`（4 个）；Docker 可用后全量测试通过（合并 `main` 后为 253 tests）。
++> 2026-12-23 用 MockMvc + Testcontainers PostgreSQL 做 HTTP 端到端：`POST /api/observations/import`（`text/csv`）导入 2 条 →
++> `GET /api/compare?engine=HIVE&caseId=b01` 过滤返回 1 条；非法 CSV 返回 `400 INVALID_REQUEST`，通过。
+ 
+ ## 职责
+ 
+@@ -23,6 +24,11 @@
+ - 不做 Hive 现场性能对比承诺。
+ - 不做生产级调度。
+ 
++## 已知限制
++
++- `GET /api/compare` 只返回已导入的 `observation`，不含与实时 `test_result.elapsed_ms` 的联合排序。
++- `POST /api/observations/import` 的 `runId` 是可选外键：传不存在的 `runId` 会触发数据库外键约束，表现为 `500 INTERNAL`（不是 404/400）。
++
+ ## 数据来源
+ 
+ | 来源 | 用途 |
+diff --git a/backend/src/main/java/com/example/datatrust/web/ObservationController.java b/backend/src/main/java/com/example/datatrust/web/ObservationController.java
+index 541708e..8c606ac 100644
+--- a/backend/src/main/java/com/example/datatrust/web/ObservationController.java
++++ b/backend/src/main/java/com/example/datatrust/web/ObservationController.java
+@@ -1,9 +1,17 @@
+ package com.example.datatrust.web;
+ 
+ import com.example.datatrust.observation.ObservationService;
++import com.example.datatrust.web.dto.ErrorResponse;
+ import com.example.datatrust.web.dto.ObservationImportResult;
+ import com.example.datatrust.web.dto.ObservationView;
+ import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.Parameter;
++import io.swagger.v3.oas.annotations.media.ArraySchema;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
++import io.swagger.v3.oas.annotations.responses.ApiResponses;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import java.util.List;
+ import org.springframework.web.bind.annotation.GetMapping;
+@@ -20,31 +28,115 @@ import org.springframework.web.bind.annotation.RestController;
+  * （Content-Type: text/csv 或 text/plain）；{@code GET /api/compare} 可按 runId / engine / caseId
+  * 过滤，返回导入的性能观测。不在这里重跑基准，也不把观测当一致性证据。
+  */
+-@Tag(name = "observations")
++@Tag(name = "observations", description = "导入 bench summary.csv 的性能观测并按条件查询")
+ @RestController
+ @RequestMapping("/api")
+ public class ObservationController {
+ 
++    private static final String CSV_EXAMPLE =
++            "engine,query_id,median_ms,min_ms,max_ms,rows,status\n"
++                    + "postgres,B01,12.5,10.1,15.2,120,PASS\n"
++                    + "hive,B01,831,700,950,120,PASS";
++
++    private static final String IMPORT_RESULT_EXAMPLE =
++            "{\"imported\":2,\"source\":\"summary.csv\",\"runId\":12}";
++
++    private static final String OBSERVATION_LIST_EXAMPLE =
++            "[{\"id\":11,\"runId\":12,\"source\":\"summary.csv\",\"metrics\":{\"engine\":\"hive\","
++                    + "\"caseId\":\"B01\",\"medianMs\":831,\"minMs\":700,\"maxMs\":950,\"rows\":120,"
++                    + "\"status\":\"PASS\"},\"createdAt\":\"2026-12-23T08:05:00Z\"}]";
++
++    private static final String ERR_INVALID_REQUEST =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"summary.csv 至少需要 engine 与 query_id 两列\","
++                    + "\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INTERNAL =
++            "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
+     private final ObservationService observations;
+ 
+     public ObservationController(ObservationService observations) {
+         this.observations = observations;
+     }
+ 
+-    @Operation(summary = "导入 bench summary.csv（text/csv 原文）")
++    @Operation(
++            summary = "导入 bench summary.csv（text/csv 原文）",
++            description = "请求体直接是 bench summary.csv 原始文本，Content-Type 用 text/csv 或 text/plain；"
++                    + "表头至少包含 engine 与 query_id（也接受 queryId/caseId/case_id），可选 "
++                    + "median_ms/min_ms/max_ms/rows/status，大小写不敏感。每写入一条 observation 返回计数；"
++                    + "source 缺省为 summary.csv；runId 可选，用于关联已有运行。空内容、缺表头、缺必需列、"
++                    + "行内列数或数字格式不合法返回 400 INVALID_REQUEST。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "导入成功，返回写入行数、source 与关联 runId",
++                content = @Content(
++                        schema = @Schema(implementation = ObservationImportResult.class),
++                        examples = @ExampleObject(name = "导入两条观测", value = IMPORT_RESULT_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "summary.csv 内容为空、缺表头、缺少 engine/query_id、列数不一致或数值非法（INVALID_REQUEST）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "CSV 缺必需列", value = ERR_INVALID_REQUEST))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL），例如 runId 不存在触发外键约束",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
++    @io.swagger.v3.oas.annotations.parameters.RequestBody(
++            required = true,
++            description = "bench summary.csv 原文（不是 JSON）",
++            content = {
++                @Content(
++                        mediaType = "text/csv",
++                        schema = @Schema(type = "string"),
++                        examples = @ExampleObject(name = "summary.csv", value = CSV_EXAMPLE)),
++                @Content(
++                        mediaType = "text/plain",
++                        schema = @Schema(type = "string"),
++                        examples = @ExampleObject(name = "summary.csv", value = CSV_EXAMPLE))
++            })
+     @PostMapping("/observations/import")
+     public ObservationImportResult importSummary(
++            @Parameter(description = "bench summary.csv 原文，表头至少含 engine、query_id", example = CSV_EXAMPLE)
+             @RequestBody String csv,
++            @Parameter(description = "来源标签，缺省 summary.csv", example = "summary.csv")
+             @RequestParam(required = false) String source,
++            @Parameter(description = "可选：关联的运行 ID（必须已存在）", example = "12")
+             @RequestParam(required = false) Long runId) {
+         return observations.importSummaryCsv(csv, source, runId);
+     }
+ 
+-    @Operation(summary = "性能观测对比视图（按 runId / engine / caseId 过滤）")
++    @Operation(
++            summary = "性能观测对比视图（按 runId / engine / caseId 过滤）",
++            description = "返回已导入的 observation 及其规范化 metrics（engine、caseId、medianMs、minMs、maxMs、"
++                    + "rows、status）。三个过滤参数均可选：runId 精确匹配、engine/caseId 大小写不敏感；"
++                    + "不传 runId 时按创建时间倒序返回全部。这里只返回导入的性能观测，不含实时 test_result.elapsed_ms，"
++                    + "也不把观测当一致性证据。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "性能观测列表（可能为空数组）",
++                content = @Content(
++                        array = @ArraySchema(schema = @Schema(implementation = ObservationView.class)),
++                        examples = @ExampleObject(name = "Hive B01 观测", value = OBSERVATION_LIST_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/compare")
+     public List<ObservationView> compare(
++            @Parameter(description = "可选：只返回关联该运行的观测", example = "12")
+             @RequestParam(required = false) Long runId,
++            @Parameter(description = "可选：按引擎过滤（大小写不敏感），例如 postgres / hive / neo4j", example = "hive")
+             @RequestParam(required = false) String engine,
++            @Parameter(description = "可选：按用例过滤（大小写不敏感），例如 B01", example = "B01")
+             @RequestParam(required = false) String caseId) {
+         return observations.compare(runId, engine, caseId);
+     }
+diff --git a/backend/src/main/java/com/example/datatrust/web/RunController.java b/backend/src/main/java/com/example/datatrust/web/RunController.java
+index f4faa0f..b1ebcd2 100644
+--- a/backend/src/main/java/com/example/datatrust/web/RunController.java
++++ b/backend/src/main/java/com/example/datatrust/web/RunController.java
+@@ -5,10 +5,18 @@ import com.example.datatrust.suite.TestRun;
+ import com.example.datatrust.web.dto.AssertionResultView;
+ import com.example.datatrust.web.dto.CaseDiff;
+ import com.example.datatrust.web.dto.CreateRunRequest;
++import com.example.datatrust.web.dto.ErrorResponse;
+ import com.example.datatrust.web.dto.RunDetail;
+ import com.example.datatrust.web.dto.RunResultView;
+ import com.example.datatrust.web.dto.RunSummary;
+ import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.Parameter;
++import io.swagger.v3.oas.annotations.media.ArraySchema;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
++import io.swagger.v3.oas.annotations.responses.ApiResponses;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import java.net.URI;
+ import java.util.List;
+@@ -24,20 +32,115 @@ import org.springframework.web.bind.annotation.RestController;
+ /**
+  * 运行触发与查询。触发立即返回 202，执行由 {@code RunOrchestrator} 异步完成。
+  */
+-@Tag(name = "runs")
++@Tag(name = "runs", description = "触发、查询与取消异步测试运行")
+ @RestController
+ @RequestMapping("/api/runs")
+ public class RunController {
+ 
++    private static final String RUN_SUMMARY_EXAMPLE =
++            "{\"id\":12,\"suiteId\":1,\"suiteName\":\"movie-dw\",\"status\":\"SUCCESS\",\"trigger\":\"MANUAL\","
++                    + "\"contractVersion\":\"20261202\",\"sutBuild\":\"local\",\"sutCommit\":\"2a11fd6\","
++                    + "\"totalCases\":17,\"completedCases\":17,\"gate\":\"PASS\",\"passed\":33,\"failed\":0,"
++                    + "\"error\":0,\"passedCases\":17,\"failedCases\":0,\"errorCases\":0,"
++                    + "\"engines\":[\"postgres\",\"hive\",\"neo4j\"],\"createdAt\":\"2026-12-23T08:00:00Z\","
++                    + "\"startedAt\":\"2026-12-23T08:00:01Z\",\"finishedAt\":\"2026-12-23T08:00:20Z\"}";
++
++    private static final String RUN_SUMMARY_LIST_EXAMPLE = "[" + RUN_SUMMARY_EXAMPLE + "]";
++
++    private static final String RUN_DETAIL_EXAMPLE = "{\"run\":" + RUN_SUMMARY_EXAMPLE
++            + ",\"progress\":{\"state\":\"SUCCESS\",\"completed\":17,\"total\":17,"
++            + "\"updatedAt\":\"2026-12-23T08:00:20Z\"},"
++            + "\"counts\":{\"PASS\":33,\"FAIL\":0,\"ERROR\":0,\"SKIPPED\":0,\"PENDING\":0,\"RUNNING\":0}}";
++
++    private static final String RUN_RESULTS_EXAMPLE =
++            "[{\"id\":101,\"caseId\":\"B01\",\"engine\":\"hive\",\"status\":\"PASS\",\"layer\":\"CONFORMANCE\","
++                    + "\"rowCount\":120,\"elapsedMs\":831,\"goldenVersion\":\"20261202\","
++                    + "\"evidenceSource\":\"RECORDED\",\"truncated\":false,\"errorMessage\":null}]";
++
++    private static final String CASE_DIFF_EXAMPLE =
++            "[{\"caseId\":\"B01\",\"title\":\"每年实体数量\",\"diff\":{\"summary\":{\"matched\":119,"
++                    + "\"missing\":0,\"extra\":0,\"mismatch\":1,\"total\":120},\"rows\":[{\"key\":[2000],"
++                    + "\"golden\":[120],\"postgres\":[121],\"hive\":[120],\"status\":\"MISMATCH\"}]}}]";
++
++    private static final String ASSERTIONS_EXAMPLE =
++            "[{\"id\":701,\"ruleId\":\"PK_product_asin\",\"ruleType\":\"UNIQUENESS\",\"target\":\"product\","
++                    + "\"severity\":\"CRITICAL\",\"status\":\"PASS\",\"actualValue\":{},"
++                    + "\"evidence\":{\"scope\":\"sample\"},\"createdAt\":\"2026-12-23T08:00:15Z\"}]";
++
++    private static final String ERR_INVALID_REQUEST =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"trigger 只能是 MANUAL / CI / CONTRACT_CHANGE，收到：BAD\","
++                    + "\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_RUN_NOT_FOUND =
++            "{\"code\":\"NOT_FOUND\",\"message\":\"运行不存在：999999\",\"details\":{\"runId\":999999},"
++                    + "\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_SUITE_NOT_FOUND =
++            "{\"code\":\"NOT_FOUND\",\"message\":\"套件不存在：999999\",\"details\":{\"suiteId\":999999},"
++                    + "\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_CONTRACT_VIOLATION =
++            "{\"code\":\"CONTRACT_VIOLATION\",\"message\":\"套件没有任何用例，请先重新导入 suite.yaml\","
++                    + "\"details\":{\"suiteId\":1},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INTERNAL =
++            "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
+     private final RunService runs;
+ 
+     public RunController(RunService runs) {
+         this.runs = runs;
+     }
+ 
+-    @Operation(summary = "触发一次运行（202）")
++    @Operation(
++            summary = "触发一次运行（202 + Location）",
++            description = "创建一条 PENDING 运行并投递到 JMS 队列后立即返回 202，不等待用例执行完成；"
++                    + "Location 响应头指向 GET /api/runs/{id}。请求体可省略或传 {}：suiteId 缺省取最近导入的套件，"
++                    + "trigger 缺省为 MANUAL（允许 MANUAL / CI / CONTRACT_CHANGE），contractVersion 缺省取套件版本。"
++                    + "实际执行结果与进度请再查询运行详情。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "202",
++                description = "已受理；返回当前运行摘要（PENDING），Location: /api/runs/{id}",
++                content = @Content(
++                        schema = @Schema(implementation = RunSummary.class),
++                        examples = @ExampleObject(name = "已受理", value = RUN_SUMMARY_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "请求体不是合法 JSON，或 trigger 不在允许值内（INVALID_REQUEST）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "非法 trigger", value = ERR_INVALID_REQUEST))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "指定的 suiteId 不存在，或尚未导入任何套件（NOT_FOUND）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "套件不存在", value = ERR_SUITE_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "422",
++                description = "套件没有任何查询用例（CONTRACT_VIOLATION）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "空套件", value = ERR_CONTRACT_VIOLATION))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @PostMapping
+-    public ResponseEntity<RunSummary> create(@RequestBody(required = false) CreateRunRequest request) {
++    public ResponseEntity<RunSummary> create(
++            @io.swagger.v3.oas.annotations.parameters.RequestBody(
++                    required = false,
++                    description = "所有字段可选；省略或 {} 时使用最近导入的套件、trigger=MANUAL、套件版本",
++                    content = @Content(
++                            schema = @Schema(implementation = CreateRunRequest.class),
++                            examples = @ExampleObject(
++                                    name = "手动触发",
++                                    value = "{\"suiteId\":1,\"trigger\":\"MANUAL\",\"contractVersion\":\"20261202\"}")))
++            @RequestBody(required = false) CreateRunRequest request) {
+         TestRun run = runs.create(request);
+         runs.submit(run.getId());
+         return ResponseEntity.accepted()
+@@ -45,39 +148,180 @@ public class RunController {
+                 .body(runs.summary(run.getId()));
+     }
+ 
+-    @Operation(summary = "最近的运行")
++    @Operation(
++            summary = "最近的运行",
++            description = "按创建时间倒序返回运行摘要。limit 默认 20；小于 1 按 1、大于 100 按 100 处理，"
++                    + "但底层只取最近 20 条，因此实际最多返回 20 条。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "运行摘要列表（可能为空数组）",
++                content = @Content(
++                        array = @ArraySchema(schema = @Schema(implementation = RunSummary.class)),
++                        examples = @ExampleObject(name = "最近运行", value = RUN_SUMMARY_LIST_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping
+-    public List<RunSummary> list(@RequestParam(defaultValue = "20") int limit) {
++    public List<RunSummary> list(
++            @Parameter(description = "返回条数上限，默认 20；小于 1 按 1、大于 100 按 100 处理（当前实际最多返回 20 条）",
++                    example = "20")
++            @RequestParam(defaultValue = "20") int limit) {
+         return runs.recent(limit);
+     }
+ 
+-    @Operation(summary = "运行详情：摘要 + 进度 + 结果计数")
++    @Operation(
++            summary = "运行详情：摘要 + 进度 + 结果计数",
++            description = "返回 run（摘要）、progress（状态与已完成/总用例数）和 counts（各结果状态条数）。"
++                    + "运行不存在返回 404 NOT_FOUND。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "运行详情",
++                content = @Content(
++                        schema = @Schema(implementation = RunDetail.class),
++                        examples = @ExampleObject(name = "运行详情", value = RUN_DETAIL_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "运行不存在（NOT_FOUND）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/{id}")
+-    public RunDetail detail(@PathVariable long id) {
++    public RunDetail detail(
++            @Parameter(description = "运行 ID", example = "12") @PathVariable long id) {
+         return runs.detail(id);
+     }
+ 
+-    @Operation(summary = "运行的全部结果")
++    @Operation(
++            summary = "运行的全部结果",
++            description = "返回该运行每个（用例 × 引擎实现）一条结果：status、layer、evidenceSource、"
++                    + "rowCount、elapsedMs、truncated、errorMessage 等。运行不存在返回 404 NOT_FOUND。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "结果列表（可能为空数组）",
++                content = @Content(
++                        array = @ArraySchema(schema = @Schema(implementation = RunResultView.class)),
++                        examples = @ExampleObject(name = "Hive 结果", value = RUN_RESULTS_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "运行不存在（NOT_FOUND）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/{id}/results")
+-    public List<RunResultView> results(@PathVariable long id) {
++    public List<RunResultView> results(
++            @Parameter(description = "运行 ID", example = "12") @PathVariable long id) {
+         return runs.results(id);
+     }
+ 
+-    @Operation(summary = "运行的跨引擎差异视图（按用例聚合）")
++    @Operation(
++            summary = "运行的跨引擎差异视图（按用例聚合）",
++            description = "按用例返回 diff（{summary, rows[]}），把 Golden 与各引擎结果并排展示，"
++                    + "只列不一致或缺失的行（最多 10 行）。运行不存在返回 404 NOT_FOUND。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "跨引擎差异列表（可能为空数组）",
++                content = @Content(
++                        array = @ArraySchema(schema = @Schema(implementation = CaseDiff.class)),
++                        examples = @ExampleObject(name = "B01 差异", value = CASE_DIFF_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "运行不存在（NOT_FOUND）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/{id}/diff")
+-    public List<CaseDiff> diff(@PathVariable long id) {
++    public List<CaseDiff> diff(
++            @Parameter(description = "运行 ID", example = "12") @PathVariable long id) {
+         return runs.diffs(id);
+     }
+ 
+-    @Operation(summary = "运行的数据可靠性断言结果")
++    @Operation(
++            summary = "运行的数据可靠性断言结果",
++            description = "返回该运行写入的数据质量断言执行结果（ruleId、ruleType、target、severity、status、"
++                    + "actualValue、evidence；抽样库证据带 scope=sample）。运行不存在返回 404 NOT_FOUND。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "断言结果列表（可能为空数组）",
++                content = @Content(
++                        array = @ArraySchema(schema = @Schema(implementation = AssertionResultView.class)),
++                        examples = @ExampleObject(name = "断言结果", value = ASSERTIONS_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "运行不存在（NOT_FOUND）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/{id}/assertions")
+-    public List<AssertionResultView> assertions(@PathVariable long id) {
++    public List<AssertionResultView> assertions(
++            @Parameter(description = "运行 ID", example = "12") @PathVariable long id) {
+         return runs.assertions(id);
+     }
+ 
+-    @Operation(summary = "取消运行")
++    @Operation(
++            summary = "取消运行",
++            description = "请求取消运行并立即返回当前 RunSummary。取消是协作式的：PENDING/RUNNING 会转为 "
++                    + "CANCELLED，但已开始的阻塞查询不保证立即停止；已结束（SUCCESS/FAILED/CANCELLED）的运行"
++                    + "再次取消是幂等的 no-op。运行不存在返回 404 NOT_FOUND。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "取消请求后的运行摘要（可能已是终态 CANCELLED 或原本的 SUCCESS/FAILED）",
++                content = @Content(
++                        schema = @Schema(implementation = RunSummary.class),
++                        examples = @ExampleObject(name = "当前运行摘要", value = RUN_SUMMARY_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "运行不存在（NOT_FOUND）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @PostMapping("/{id}/cancel")
+-    public RunSummary cancel(@PathVariable long id) {
++    public RunSummary cancel(
++            @Parameter(description = "要取消的运行 ID", example = "12") @PathVariable long id) {
+         runs.cancel(id);
+         return runs.summary(id);
+     }
+diff --git a/docs/ai4se/m3.md b/docs/ai4se/m3.md
+index 4ce8121..b6694ea 100644
+--- a/docs/ai4se/m3.md
++++ b/docs/ai4se/m3.md
+@@ -3,6 +3,98 @@
+ > Owner：董泽福 ｜ 主责：Hive/Spark、fixture、性能、Docker/CI、JMS 异步编排
+ > 记录规范：[README.md](README.md) ｜ 模板：[template.md](template.md)
+ 
++## 五阶段记录（Assignment B）
++
++> 2026-12-23 按 Assignment B 要求归纳。下方原有按日期的详细记录全部保留；其中 2026-12-17/18 的
++> "Docker 未实测"等文字是当时的历史状态，后续验证以本五阶段记录及下方"2026-12-23 · Assignment B 文档收尾复核"
++> 的日期记录为准。
++
++### 1. Requirements（需求与选题）
++
++- 目标：明确 M3 在 R3→DataTrust 中的职责边界：Hive/Spark 执行器与 10 条查询、recorded fixture 回放、
++  observation，以及平台侧的 JMS 异步运行编排；不改变冻结的 `QueryExecutor` / `RunOrchestrator` SPI。
++- 让 AI 做的步骤：对照 ETL R3 与仓库的 `docs/roles.md`、`docs/tasks/m3.md`、`docs/contracts.md` 梳理分工，
++  找出进度分母（17 用例 vs 33 实现项）、重试语义、fixture 选路、旧 API 测试锁定 Fallback 等接缝，并建议先做 P0 编排再补 P1/P2。
++- 团队产出：M3 认领与 P0/P1/P2 拆分；确定进度按契约用例计、重试只针对基础设施异常、fixture 选路放进
++  `HiveQueryExecutor`（读 `demoMode` 委托 `FixtureQueryExecutor`），`CaseRunner` 只加一处
++  `FixtureMissingException → SKIPPED`。
++- 如何检查：逐条对照 `docs/roles.md` 的目录 owner、`docs/contracts.md` §9.2 与 ADR-0001；基线测试可运行。
++- 证据路径 + commit：`docs/roles.md`、`docs/tasks/m3.md`、`docs/ai4se/m3.md`；commit `2a11fd6`、合并 `87ed5d0`。
++
++### 2. Design and planning（设计与规划）
++
++- 目标：确定异步运行编排的状态机/消息语义与 Hive live/fixture 双轨、证据来源和限制。
++- 让 AI 做的步骤：阅读 SPI、ADR 和现有 Fallback 实现，起草 `docs/orchestration.md` 的时序图、状态机与五个必答问题
++  （幂等、部分失败、重试/DLQ、取消、进度）；设计 `HiveSql` 参数渲染/只读校验、fixture queryHash 校验与
++  LIVE/RECORDED/SYNTHETIC 证据口径。
++- 团队产出：接受 ADR-0001 的 JMS 异步方案（非 JTA），明确单实例模型与"取消已开始的阻塞查询不保证立即停止"等边界；
++  接受 P1/P2 拆分与"真实录制、缺文件记 SKIPPED、损坏/过期记 ERROR"的规则。
++- 如何检查：对照 `docs/contracts.md` §9.2 与 ADR-0001 逐项评审；`RunStateMachine` 非法流转测试、
++  `OrchestratorAutoConfigurationTest` 的兜底失效验证；M1 在 PR #3 审阅。
++- 证据路径 + commit：`docs/orchestration.md`、`docs/engine-hive.md`、`backend/.../suite/RunStateMachine.java`；
++  commit `2a11fd6`、`d7c6bc4`（合并 main 的冲突处理），PR #3 合并 `87ed5d0`。
++
++### 3. Implementation（实现）
++
++- 目标：交付 P0 异步编排、P1 Hive/Spark 与 fixture、P2 observation，以及 docker/hive 装载脚本和同步文档。
++- 让 AI 做的步骤：实现 `JmsRunOrchestrator` / `RunStateMachine` 与 3 个测试类；实现 `HiveQueryExecutor`、
++  `HiveSql`、`HiveSchemaIntrospector`、`FixtureQueryExecutor` 和 10 条 Hive SQL；在真实 Spark 3.5.10 上录制
++  10 个 recorded fixture；实现 `ObservationService` / `ObservationController`；补测试、文档与 DTO/注解。
++  集成中定位并修复：多个 `@SpringBootTest` 共享内嵌 `vm://` broker 的 listener 抢占（新增测试默认关闭
++  listener，`SuiteAndRunApiTest` 显式打开）；Hive JDBC 4.0.1 的 StAX provider 失效（换 3.1.3 standalone）；
++  合并 M2/M4 时 `CaseRunner` / `SuiteAndRunApiTest` / `docs/roles.md` 的冲突。
++- 团队产出：PR #3 合并入 main（`87ed5d0`），M3 交付 55 个文件；M1 后续集成提交 `f50a708`（断言执行器）、
++  `a24f34b`（compose/bootstrap 环境修复）、`dc840f2`（通用 JDBC）、`1efad3c`（通用 loader）继续复用/整合 M3 模块。
++- 如何检查：逐文件 M1 审阅、纯编译与定向单测、全量测试、`python scripts/validate_pack.py`、GitHub Actions 4 项检查。
++- 证据路径 + commit：`backend/.../suite/JmsRunOrchestrator.java`、`backend/.../executor/hive/*`、
++  `backend/.../executor/fixture/*`、`backend/.../observation/*`、`packs/movie-dw/queries/hive/*`、
++  `packs/movie-dw/fixtures/recorded/*-hive.json`、`docker/hive/*`；commit `2a11fd6`、`d7c6bc4`、`87ed5d0`。
++
++### 4. Testing and review（测试与评审）
++
++- 目标：证明功能正确、结果可复核，并把未验证/已知限制说清楚。
++- 让 AI 做的步骤：生成/运行单元与集成测试（Hive/JDBC 替身、fixture 回放、JMS 真实内嵌 broker、
++  `SuiteAndRunApiTest` 异步等待、DataTrust 上下文/Docker 测试）；用真实 Spark 3.5.10 录制并与 golden 对照
++  （10/10 golden match）；启动本机 PySpark `HiveThriftServer2` 验证 B01 LIVE（120 行）与 SchemaIntrospector（10 表）；
++  M1 审阅 PR #3 并合并；复核 main 上 2026-12-22 的 Docker `datatrust-spark` + sample 装载与真实运行 #13
++  （10 条 Hive 查询全部 LIVE/PASS、loader 10 表/178 分区、entity=5000、review=63740）。
++- 团队产出：M3 单独交付 124 tests、与 M2/M4 合并后 207 tests 全绿；M1 合并审查记录接受 4 处 M1 目录改动
++  （`CaseRunner`、`SuiteAndRunApiTest`、`pom.xml`、测试 `application.properties`）；记录一个不阻塞发现：
++  不存在的 observation `runId` 触发外键错误返回 500。
++- 如何检查：`mvn -B -f backend/pom.xml -Dtest='Run*Test,OrchestratorAutoConfigurationTest,Hive*Test,Fixture*Test,ObservationServiceTest' test`
++  与全量 `mvn test`；`python scripts/validate_pack.py`；`docs/engine-hive.md` §4/§9、`docs/ai4se/m3.md`
++  的 P0–P2 与"2026-12-21 M1 审阅与合并"记录；本次 docs 分支的最终验证见 Delivery。
++- 证据路径 + commit：`docs/ai4se/m3.md`、`docs/engine-hive.md`、`docs/orchestration.md`、`packs/movie-dw/fixtures/recorded/*`；
++  commit `2a11fd6`、`d7c6bc4`、`87ed5d0`、`a24f34b`（后续环境实测）。
++
++### 5. Delivery（交付）
++
++- 目标：按 2026-12-23 组员分工完成答辩前文档收尾：OpenAPI 注解、AI4SE 五阶段日志、M3 模块文档同步；
++  只加文档注解/改文档，不改路径、方法、状态码、DTO 字段、业务逻辑，不加依赖。
++- 让 AI 做的步骤：依据最新 `origin/main` 的实际代码给 `RunController` 的 7 个端点和 `ObservationController`
++  的 2 个端点补 `@Operation` / `@Parameter` / `@ApiResponses` / 示例（202 + Location、limit 默认 20、
++  取消幂等、CSV 原文导入、真实错误码）；在本文顶部新增五阶段记录；按最新 main 更新
++  `docs/orchestration.md`、`docs/engine-hive.md`、`executor/hive/README.md`、`executor/fixture/README.md`、
++  `observation/README.md`、`queries/hive/README.md`、`docker/hive/README.md` 的实际状态与限制；
++  运行验证并保留原记录。
++- 团队产出：分支 `docs/m3-openapi-ai4se`（基于最新 `origin/main`）；OpenAPI 文档、五阶段日志与 M3 文档同步；
++  新提交 hash 待本次提交后在分支里回填（合并提交由 M1 补）。此前交付以 PR #3 合并 `87ed5d0`，
++  2026-12-22 Docker Spark 实测记录在 `docs/engine-hive.md` §4/§9 与 `docs/ai4se/m3.md` §12。
++- 如何检查：`mvn -B -f backend/pom.xml test`（全量）与 M3 定向测试；实际请求 `/api-docs` 校验
++  Springdoc 输出（M3 9 个端点均有 summary/description/responses，最新 main 为 30 个 path key / 35 个 operation，
++  含 PR #4/#5 的 2 个 query-draft 操作；分工文档写的 33 是较早基线）；`python scripts/validate_pack.py`；
++  `git diff --name-only` 与 `git diff --check` 确认只改了自己的文件。
++  本次全量实际结果：**Tests run: 253, Failures: 0, Errors: 0, Skipped: 0 — BUILD SUCCESS**；
++  `/api-docs` 实测 30 path keys / 35 operations，M3 的 9 个端点校验通过。
++- 证据路径 + commit：`backend/.../web/RunController.java`、`backend/.../web/ObservationController.java`、
++  `docs/ai4se/m3.md`、`docs/orchestration.md`、`docs/engine-hive.md`、`backend/.../executor/hive/README.md`、
++  `backend/.../executor/fixture/README.md`、`backend/.../observation/README.md`、`packs/movie-dw/queries/hive/README.md`、
++  `docker/hive/README.md`；本次新提交待回填；历史交付 `2a11fd6`、`d7c6bc4`、`87ed5d0`。
++
++> 历史状态说明：2026-12-17/18 的旧记录里仍有当时"仅本机 PySpark 验证 B01""Docker 未实测"等描述，
++> 它们保留为当时的真实记录；2026-12-22 的最新状态是 Docker `datatrust-spark` + sample 装载实测、
++> 10 条 Hive live 全部通过，见 `docs/engine-hive.md` §4/§9。
++
+ ## 认领后先做
+ 
+ 1. 读 [`../roles.md`](../roles.md) 第 6 节 M3 部分。
+@@ -227,6 +319,47 @@
+ - 合并：GitHub PR #3 合并提交 `87ed5d0`（`Merge pull request #3 from napper-d/feat/m3-orchestration`）。
+ - 遗留：真实端到端演示口径（Hive 走 live 还是 fixture；Neo4j 现场数据源换成抽样图）见 `docs/ai4se/stages.md` §5 待办。
+ 
++## 2026-12-23 · Assignment B 文档收尾复核
++
++- 目标：按 2026-12-23 组员分工完成答辩前三块：OpenAPI 注解、AI4SE 五阶段日志、M3 模块文档同步；
++  不改功能、接口、DTO 字段/类型、状态码、依赖，不碰共享文件。
++- 基线：本地 `origin/main` 已是 `0efbd49`（比分工文档写的 `27a74e8` 多 6 个提交，已含 PR #4/#5 的
++  query-draft 端点与 bootstrap 修复）；从它新建分支 `docs/m3-openapi-ai4se`。`git fetch` 在 DSH 环境因
++  凭据不可用失败，用 GitHub API 只读核对远端 main 仍是 `0efbd49`。
++- AI 产出：
++  - `backend/.../web/RunController.java`：7 个端点的 `@Operation`（summary + description）、`@Parameter`
++    （id/limit 默认 20 与截断说明）、成功响应 schema/示例（202 + Location、RunSummary、RunDetail、
++    RunResultView、CaseDiff、AssertionResultView）和真实错误（400/404/422/500，ErrorResponse 示例）；
++    创建运行补可省略的 request body 说明与示例；取消说明协作式/幂等与已知限制。
++  - `backend/.../web/ObservationController.java`：2 个端点（CSV 原文导入、compare 过滤）的说明、参数示例、
++    成功 schema/示例、真实错误（400 INVALID_REQUEST、500）与请求示例。
++  - 本文顶部"五阶段记录"与本条日期记录；保留全部旧记录。
++  - 同步 `docs/orchestration.md`、`docs/engine-hive.md`、`backend/.../executor/hive/README.md`、
++    `backend/.../executor/fixture/README.md`、`backend/.../observation/README.md`、
++    `packs/movie-dw/queries/hive/README.md`；`docker/hive/README.md` 在 main 已是最新（12-22 实测状态），
++    复核后未再改。去掉 `executor/hive/README.md` 的"live 未实测"、`docs/engine-hive.md` 的旧矛盾句；
++    observation 更新为 HTTP 端到端已验证并记录 500 外键已知限制；orchestration 更新为最新 253 tests。
++- 验证（实际运行，2026-12-23）：
++  - 全量 `mvn -o -B -Dmaven.repo.local=.m2-repo -DargLine=-javaagent:<byte-buddy-agent-1.17.8.jar> -f backend/pom.xml clean test`
++    → **Tests run: 253, Failures: 0, Errors: 0, Skipped: 0 — BUILD SUCCESS**（Docker Desktop 29.10.2 + Testcontainers）。
++  - 临时 SpringBootTest（未提交）实际请求 `/api-docs`：`OPENAPI_PATHS=30`、`OPENAPI_OPERATIONS=35`，
++    M3 的 9 个端点有 summary/description/responses；相对分工文档的 33 个 operation 多出的 2 个是 PR #4/#5 的
++    query-draft 端点，本注解改动没有新增/删除端点。
++  - 临时 MockMvc + PostgreSQL 端到端（未提交）：`POST /api/observations/import`（text/csv）导入 2 条 →
++    `GET /api/compare?engine=HIVE&caseId=b01` 返回 1 条 `hive` 观测；非法 CSV 返回 400 INVALID_REQUEST；通过。
++  - `python scripts/validate_pack.py`：17 cases / 33 implementations（postgres 11 / hive 10 / neo4j 12）/
++    19 golden / 10 recorded fixtures / 0 dev fixtures；PASS。
++  - `git diff --name-only` 只含 M3 负责的 controller 与本文档清单；`git diff --check` 无输出。
++- 证据路径：上述 controllers、`docs/ai4se/m3.md`、`docs/orchestration.md`、`docs/engine-hive.md`、
++  `backend/.../executor/hive/README.md`、`backend/.../executor/fixture/README.md`、
++  `backend/.../observation/README.md`、`packs/movie-dw/queries/hive/README.md`；
++  2026-12-22 Docker Spark 10 live 的复核依据为 main 的 `docs/engine-hive.md` §4/§9 与集成环境修复提交 `a24f34b`
++  （本次没有重新拉 Spark 镜像/起容器）。
++- 新提交：待回填（本分支的 OpenAPI / AI4SE / 文档提交）。
++- 未做/边界：未改行为、路径、方法、状态码、DTO 字段或依赖；没有替 M1 修改共享文件；PR #5 已随最新 main
++  合入（与分工文档写作时不同），因此文档中现有通用 loader/`sparkcatalog` 等描述按 main 实际保留；
++  本次未重跑 2026-12-22 的 Docker Spark 全链路，只做代码与文档一致性复核。
++
+ ## 记录模板
+ 
+ ```text
+diff --git a/docs/engine-hive.md b/docs/engine-hive.md
+index 5f00976..0adea1d 100644
+--- a/docs/engine-hive.md
++++ b/docs/engine-hive.md
+@@ -1,6 +1,6 @@
+ # Hive / Spark 引擎说明
+ 
+-> Owner：M3 ｜ 更新：2026-12-22 ｜ 状态：**执行器 / 10 条 SQL / recorded fixtures 已交付；Docker `datatrust-spark` + sample 装载已实测**
++> Owner：M3 ｜ 更新：2026-12-23 ｜ 状态：**执行器 / 10 条 SQL / recorded fixtures 已交付；Docker `datatrust-spark` + sample 装载已实测**
+ > fixture 回放证据来自真实 Spark 3.5.10 执行（见 §5）；HiveServer2 live 路径已用本机 PySpark 验证 B01，
+ > 2026-12-22 起 Docker compose 的 `datatrust-spark` 装载 sample 后，真实运行 #13 的 10 条 Hive 查询全部 `LIVE` / `PASS`。
+ > 关联：[tasks/m3.md](tasks/m3.md)、[orchestration.md](orchestration.md)、[ADR-0004](decisions/ADR-0004-hive-fixture.md)
+@@ -24,14 +24,16 @@
+   > 却保留了指向旧类名 `com.ctc.wstx.stax.WstxEventFactory` 的 `META-INF/services/javax.xml.stream.*`；
+   > Hibernate 建 EntityManagerFactory 时 ServiceLoader 报 provider not found，整个 Spring 上下文起不来。
+   > 3.1.3 standalone 的 service 条目与未 relocate 的 `com/ctc/wstx/stax/WstxEventFactory.class` 一致，
+-  > 切换后上下文加载与全量测试通过（合并 `main` 后为 207 tests）。live 连接兼容性仍未实测（见 §9）。
++> 切换后上下文加载与全量测试通过（合并 `main` 后为 207 tests）；2026-12-22 已与 Docker `datatrust-spark`
++> （Spark 3.5.1 Thrift Server）实测 10 条 live 查询全部通过（见 §4/§9）。
+ - 2026-12-11 M1 的环境冒烟（HiveServer2 可连、CREATE/INSERT/SELECT/DROP 返回 3/6）见 git 历史与
+   `docs/ai4se/m1.md`。
+ - 2026-12-18 M3 live 验证：本机 PySpark 3.5.10 启动 `HiveThriftServer2`（`localhost:10000`，catalog 指向
+   ETL `sample_dw` 副本），真实 Spring 上下文的 `HiveQueryExecutor` 用 Hive JDBC 3.1.3 执行 B01 返回
+   `evidence=LIVE, rows=120, columns=[year, entity_count]`；`HiveSchemaIntrospector` 列出 `movie_dw` 的 10 张表。
+   该次验证走本机 Spark master `local[4]`，**没有启动 Docker `datatrust-spark`**（`apache/spark:3.5.1`
+-  从当前镜像源拉取返回 403）。
++  从当前镜像源拉取返回 403）。2026-12-22 已补齐镜像并启动 compose 的 `datatrust-spark`，
++  sample 装载后运行 #13 的 10 条 Hive 查询全部 `LIVE / PASS`（见 §4/§9）。
+ 
+ ## 2. 查询范围（10 条）
+ 
+diff --git a/docs/orchestration.md b/docs/orchestration.md
+index 08e697b..cfdf7a2 100644
+--- a/docs/orchestration.md
++++ b/docs/orchestration.md
+@@ -2,8 +2,9 @@
+ 
+ > Owner：M3 ｜ 实现：`suite/JmsRunOrchestrator.java`、`suite/RunStateMachine.java`
+ > 契约：[contracts.md](contracts.md) §9.2 ｜ 决策：[ADR-0001](decisions/ADR-0001-jms-over-jta.md)
+-> 状态：已实现并合入 `main`（PR #3，`87ed5d0`）；在 Docker Desktop + Testcontainers PostgreSQL 16 + 嵌入式 ActiveMQ 上
+-> 跑通全量测试（合并 `main` 后 207 tests, 0 skipped），见本文 §7/§8。
++> 状态：已实现并合入 `main`（PR #3，`87ed5d0`）；2026-12-22 三引擎全 `LIVE` 运行 #13 通过（33/33 PASS、24/24 断言 PASS、Gate PASS）。
++> 2026-12-23 在最新 `main` 上于 Docker Desktop + Testcontainers PostgreSQL 16 + 嵌入式 ActiveMQ 跑通全量
++> **253 tests, 0 failures, 0 errors, 0 skipped**，见本文 §7/§8。
+ 
+ ## 1. 一张图看完整链路
+ 
+@@ -219,5 +220,7 @@ listener 会抢走下一个测试类投到 `quality.run.queue` 的 runId，再
+   2026-12-21 合并 `origin/main`（M2 + M4）后全量 **207 tests, 0 failures, 0 errors, 0 skipped — BUILD SUCCESS**；
+   `DataTrustApplicationTests`（1）与 `SuiteAndRunApiTest`（17，真实 `@JmsListener` 异步编排）全部通过。
+   本机的 Docker Hub 直连被拒，镜像源是本地 Docker Desktop 配置，不属于仓库内容。
++- 2026-12-23 在最新 `main`（含 PR #4/#5、M3 OpenAPI 注解）上再次全量：**253 tests, 0 failures, 0 errors,
++  0 skipped — BUILD SUCCESS**；M3 定向测试（Run/OrchestratorAutoConfiguration/Hive/Fixture/ObservationService）全部通过。
+ - 验收收尾 `onRunFinished` 抛异常时：运行已经 SUCCESS，只记录日志，不重试收尾
+   （避免 JMS 重跑已成功运行）。
+diff --git a/packs/movie-dw/queries/hive/README.md b/packs/movie-dw/queries/hive/README.md
+index b69a3a8..5243905 100644
+--- a/packs/movie-dw/queries/hive/README.md
++++ b/packs/movie-dw/queries/hive/README.md
+@@ -1,6 +1,10 @@
+ # queries/hive — Hive / Spark 查询实现
+ 
+ > Owner：**M3** ｜ 数量：**10 条**
++>
++> 验证（2026-12-23 复核）：2026-12-22 Docker `datatrust-spark`（Spark 3.5.1）+ sample 装载后，运行 #13 的
++> 10 条 Hive 查询全部 `LIVE` / `PASS`；2026-12-17/18 在真实 Spark 3.5.10 上录制（10/10 golden match，
++> fixture 为 `RECORDED`）。实测边界、方言坑与未验证项见 [`docs/engine-hive.md`](../../../../docs/engine-hive.md)。
+ 
+ ## 文件
+ 

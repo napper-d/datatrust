@@ -1,0 +1,553 @@
+commit f0e961304869c657a85a212ab3b9d85790f054ea
+Merge: 669a555 221d3d0
+Author:     杜冰焱 <duby060808@126.com>
+AuthorDate: Wed Dec 23 22:28:46 2026 +0800
+Commit:     GitHub <noreply@github.com>
+CommitDate: Wed Dec 23 22:28:46 2026 +0800
+
+    Merge pull request #6 from napper-d/docs/m4-openapi-ai4se
+    
+    docs(m4): 补齐血缘 OpenAPI、Neo4j 文档和 AI4SE 五阶段记录
+---
+ .../com/example/datatrust/executor/neo4j/README.md |  6 +-
+ .../example/datatrust/lineage/CoverageCell.java    | 11 +++-
+ .../example/datatrust/lineage/CoverageMatrix.java  |  4 ++
+ .../example/datatrust/lineage/ImpactResult.java    |  5 ++
+ .../example/datatrust/lineage/LineageEdgeView.java | 11 +++-
+ .../example/datatrust/lineage/LineageNodeView.java |  5 ++
+ .../java/com/example/datatrust/lineage/README.md   |  5 +-
+ .../example/datatrust/web/LineageController.java   | 76 ++++++++++++++++++++--
+ docs/ai4se/m4.md                                   | 44 +++++++++++++
+ docs/engine-neo4j.md                               | 43 ++++++------
+ docs/lineage.md                                    | 38 +++++++----
+ packs/movie-dw/queries/neo4j/README.md             | 33 +++++-----
+ 12 files changed, 217 insertions(+), 64 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/executor/neo4j/README.md b/backend/src/main/java/com/example/datatrust/executor/neo4j/README.md
+index 052ca66..7a79cf1 100644
+--- a/backend/src/main/java/com/example/datatrust/executor/neo4j/README.md
++++ b/backend/src/main/java/com/example/datatrust/executor/neo4j/README.md
+@@ -1,7 +1,9 @@
+ # Neo4j 执行器 · M4
+ 
+-- Neo4jQueryExecutor 实现 QueryExecutor，处理参数绑定、只读计划检查、事务超时、行数限制与错误包装。
++- `Neo4jConnections` 按引擎名解析 `engine_profile` 中的连接配置，懒加载并缓存 Driver。
++- `Neo4jQueryExecutor` 实现 `QueryExecutor`。`explain()` 仅检查只读计划，`execute()` 在检查通过后执行并回滚，按请求限制超时和行数。
+ - GraphNormalizer 将图对象和嵌套值序列化为稳定的表格单元格，保留数据库列序与行序。
+-- Neo4jSchemaIntrospector 将节点和关系属性映射为 TableSchema。
++- `Neo4jSchemaIntrospector` 将节点标签和关系类型映射为 `TableSchema`，保留属性类型与可空性。
++- 在仓库根目录运行 `mvn -B -f backend/pom.xml "-Dtest=Neo4j*Test,GraphNormalizerTest" test`。使用抽样 CSV 的 `Neo4jSampleIT` 需按下方引擎说明单独启用。
+ 
+ 配置、图模型、限制和测试命令见[引擎说明](../../../../../../../../../docs/engine-neo4j.md)。标准答案和结果由 CasePlanner 与 CaseRunner 对接，执行器不写验收表。
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/CoverageCell.java b/backend/src/main/java/com/example/datatrust/lineage/CoverageCell.java
+index 3858e8d..b167473 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/CoverageCell.java
++++ b/backend/src/main/java/com/example/datatrust/lineage/CoverageCell.java
+@@ -1,5 +1,7 @@
+ package com.example.datatrust.lineage;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /**
+  * 覆盖矩阵中的一个格子：某条契约在某引擎上是否有实现、最近结果如何。
+  *
+@@ -7,5 +9,12 @@ package com.example.datatrust.lineage;
+  * @param status   最近一次结果状态；未实现时为 {@code MISSING}
+  * @param resultId 最近一次结果 ID，可为 null
+  */
+-public record CoverageCell(boolean covered, String status, Long resultId) {
++public record CoverageCell(
++        @Schema(description = "套件是否为该契约声明了此引擎的实现，与执行是否通过无关", example = "true")
++        boolean covered,
++        @Schema(description = "最近结果状态。未声明为 MISSING，已声明但无结果为 PENDING", example = "PASS")
++        String status,
++        @Schema(description = "最近一次测试结果的 ID，尚无结果时省略", example = "42")
++        Long resultId
++) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/CoverageMatrix.java b/backend/src/main/java/com/example/datatrust/lineage/CoverageMatrix.java
+index 4a575b3..c51b82f 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/CoverageMatrix.java
++++ b/backend/src/main/java/com/example/datatrust/lineage/CoverageMatrix.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.lineage;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.Collections;
+ import java.util.LinkedHashMap;
+ import java.util.List;
+@@ -13,8 +14,11 @@ import java.util.Map;
+  * @param cells     contractId → engineId → 格子
+  */
+ public record CoverageMatrix(
++        @Schema(description = "矩阵的行，按契约 ID 排列")
+         List<String> contracts,
++        @Schema(description = "矩阵的列，按套件中的引擎声明顺序去重")
+         List<String> engines,
++        @Schema(description = "先按契约 ID 再按引擎名取格子，例如 cells.B05.neo4j")
+         Map<String, Map<String, CoverageCell>> cells
+ ) {
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/ImpactResult.java b/backend/src/main/java/com/example/datatrust/lineage/ImpactResult.java
+index dfe20f3..c37f925 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/ImpactResult.java
++++ b/backend/src/main/java/com/example/datatrust/lineage/ImpactResult.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.lineage;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.List;
+ 
+ /**
+@@ -11,9 +12,13 @@ import java.util.List;
+  * @param truncated 是否因深度限制被截断
+  */
+ public record ImpactResult(
++        @Schema(description = "查询起点键，单独返回", example = "contract:B05")
+         String root,
++        @Schema(description = "按广度优先顺序排列的下游节点，不重复列出起点")
+         List<LineageNodeView> nodes,
++        @Schema(description = "遍历范围内的有向边，包含从起点出发的边")
+         List<LineageEdgeView> edges,
++        @Schema(description = "深度上限阻止了对新节点的访问时为 true", example = "false")
+         boolean truncated
+ ) {
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/LineageEdgeView.java b/backend/src/main/java/com/example/datatrust/lineage/LineageEdgeView.java
+index 284e5ac..283c1c5 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/LineageEdgeView.java
++++ b/backend/src/main/java/com/example/datatrust/lineage/LineageEdgeView.java
+@@ -1,5 +1,7 @@
+ package com.example.datatrust.lineage;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /**
+  * 血缘边的读侧视图。
+  *
+@@ -7,5 +9,12 @@ package com.example.datatrust.lineage;
+  * @param to   终点 key
+  * @param kind 边类型，见 {@link LineageEdgeKind}
+  */
+-public record LineageEdgeView(String from, String to, String kind) {
++public record LineageEdgeView(
++        @Schema(description = "有向边的起点键", example = "contract:B05")
++        String from,
++        @Schema(description = "有向边的终点键", example = "impl:B05:neo4j")
++        String to,
++        @Schema(description = "边类型，区分覆盖、执行、产出、登记问题与阻断", example = "COVERS")
++        String kind
++) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/LineageNodeView.java b/backend/src/main/java/com/example/datatrust/lineage/LineageNodeView.java
+index 9bb22f0..1ee0022 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/LineageNodeView.java
++++ b/backend/src/main/java/com/example/datatrust/lineage/LineageNodeView.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.lineage;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.Collections;
+ import java.util.LinkedHashMap;
+ import java.util.Map;
+@@ -13,9 +14,13 @@ import java.util.Map;
+  * @param metadata 附加信息，例如实现路径、状态
+  */
+ public record LineageNodeView(
++        @Schema(description = "节点键，可作为影响查询的 nodeId", example = "impl:B05:neo4j")
+         String key,
++        @Schema(description = "节点类型，取值为 table、contract、impl、run、diff、finding 或 gate", example = "impl")
+         String kind,
++        @Schema(description = "用于图中展示的名称", example = "B05:neo4j")
+         String label,
++        @Schema(description = "随节点类型变化的证据，例如实现文件路径、运行 ID 或门禁结论")
+         Map<String, Object> metadata
+ ) {
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/README.md b/backend/src/main/java/com/example/datatrust/lineage/README.md
+index dc498d7..c29cf7d 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/README.md
++++ b/backend/src/main/java/com/example/datatrust/lineage/README.md
+@@ -1,8 +1,9 @@
+ # 血缘与影响分析 · M4
+ 
+-- LineageServiceImpl 读取导入快照、最近结果、问题和 Gate，输出覆盖矩阵与证据图。
++- `LineageServiceImpl` 从平台 PostgreSQL 读取导入快照、最近结果、问题和 Gate，按请求组装测试证据图。查看覆盖与影响无需连接 Neo4j。
+ - 表节点来自各用例 `suite.yaml` 的 `tables`（P0 起不再有 `MovieTables` 硬编码）；引擎列来自套件的 `implementations`。
+ - LineageGraph 负责下游 BFS、深度截断、去重与 Mermaid 输出。
+-- GET `/api/lineage/{nodeId}/impact?maxDepth=6` 使用最近创建的套件。
++- `GET /api/lineage/coverage/{suiteId}` 和 `GET /api/lineage/mermaid/{suiteId}` 使用指定套件，分别返回覆盖矩阵和 Mermaid 纯文本。
++- `GET /api/lineage/{nodeId}/impact?maxDepth=6` 对表、契约、实现使用最新套件。对 `run:7:42`、`diff:42` 或 `finding:9` 这样的键按结果 ID 追溯历史，避免复测通过后丢失原门禁证据。
+ 
+ 节点、边和限制见[血缘说明](../../../../../../../../docs/lineage.md)。模块测试使用临时 PostgreSQL，执行 `mvn -f backend/pom.xml "-Dtest=Lineage*Test" test`。
+diff --git a/backend/src/main/java/com/example/datatrust/web/LineageController.java b/backend/src/main/java/com/example/datatrust/web/LineageController.java
+index 41f73e2..9eb0e83 100644
+--- a/backend/src/main/java/com/example/datatrust/web/LineageController.java
++++ b/backend/src/main/java/com/example/datatrust/web/LineageController.java
+@@ -3,14 +3,25 @@ package com.example.datatrust.web;
+ import com.example.datatrust.lineage.CoverageMatrix;
+ import com.example.datatrust.lineage.ImpactResult;
+ import com.example.datatrust.lineage.LineageService;
++import com.example.datatrust.web.dto.ErrorResponse;
+ import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.Parameter;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import org.springframework.web.bind.annotation.GetMapping;
+ import org.springframework.web.bind.annotation.PathVariable;
+ import org.springframework.web.bind.annotation.RequestParam;
+ import org.springframework.web.bind.annotation.RestController;
+ 
+-@Tag(name = "lineage")
++@Tag(name = "lineage", description = "测试证据血缘、覆盖矩阵与下游影响。只读平台 PostgreSQL，不要求 Neo4j 在线。")
++@ApiResponse(responseCode = "500", description = "读取或处理平台证据时发生内部错误",
++        content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class),
++                examples = @ExampleObject(value = """
++                        {"code":"INTERNAL","message":"服务内部错误","details":{},"traceId":"38ae902c"}
++                        """)))
+ @RestController
+ public class LineageController {
+     private final LineageService lineage;
+@@ -19,21 +30,72 @@ public class LineageController {
+         this.lineage = lineage;
+     }
+ 
+-    @Operation(summary = "套件的契约覆盖矩阵（契约 × 引擎，含最近结果）")
++    @Operation(summary = "查询套件的契约覆盖矩阵",
++            description = "按契约和引擎查看实现声明与最近一次结果。MISSING 表示未声明，PENDING 表示已声明但尚无结果。"
++                    + "未知套件返回空矩阵。")
++    @ApiResponse(responseCode = "200", description = "按契约 ID、引擎名两级索引的覆盖矩阵",
++            content = @Content(mediaType = "application/json", schema = @Schema(implementation = CoverageMatrix.class),
++                    examples = @ExampleObject(name = "覆盖矩阵节选", value = """
++                            {
++                              "contracts":["B03","B05"], "engines":["hive","neo4j"],
++                              "cells":{
++                                "B03":{"hive":{"covered":true,"status":"PASS","resultId":40},
++                                       "neo4j":{"covered":false,"status":"MISSING"}},
++                                "B05":{"hive":{"covered":true,"status":"PENDING"},
++                                       "neo4j":{"covered":true,"status":"PASS","resultId":42}}
++                              }
++                            }
++                            """)))
+     @GetMapping("/api/lineage/coverage/{suiteId}")
+-    public CoverageMatrix coverage(@PathVariable long suiteId) {
++    public CoverageMatrix coverage(
++            @Parameter(description = "套件导入后返回的数字 ID", example = "1")
++            @PathVariable long suiteId) {
+         return lineage.coverage(suiteId);
+     }
+ 
+-    @Operation(summary = "套件血缘的 Mermaid flowchart 定义（text/plain）")
++    @Operation(summary = "导出套件的 Mermaid 证据图",
++            description = "返回可复制到 Mermaid 渲染器的流程图源码，包含套件声明及已有的执行证据。"
++                    + "未知套件仅返回 flowchart LR 图头。")
++    @ApiResponse(responseCode = "200", description = "UTF-8 编码的 Mermaid 纯文本",
++            content = @Content(mediaType = "text/plain;charset=UTF-8", schema = @Schema(implementation = String.class),
++                    examples = @ExampleObject(name = "表与契约的关联节选", value = """
++                            flowchart LR
++                              n0["contract: B01"]
++                              n1["table: entity"]
++                              n1 -->|COVERS| n0
++                            """)))
+     @GetMapping(value = "/api/lineage/mermaid/{suiteId}", produces = "text/plain;charset=UTF-8")
+-    public String mermaid(@PathVariable long suiteId) {
++    public String mermaid(
++            @Parameter(description = "套件导入后返回的数字 ID", example = "1")
++            @PathVariable long suiteId) {
+         return lineage.toMermaid(suiteId);
+     }
+ 
+-    @Operation(summary = "查询节点的下游影响，例如 contract:B05 或 finding:9")
++    @Operation(summary = "查询节点的下游影响",
++            description = "沿下游边广度优先遍历。表、契约和实现取最新套件，执行、差异和自动登记的问题按结果 ID 追溯历史证据。"
++                    + "未知节点保留 root，节点和边列表为空。")
++    @ApiResponse(responseCode = "200", description = "下游节点、关联边和深度截断标记",
++            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ImpactResult.class),
++                    examples = @ExampleObject(name = "问题 9 阻断了运行 7 的门禁", value = """
++                            {
++                              "root":"finding:9",
++                              "nodes":[{"key":"gate:12","kind":"gate","label":"#7 BLOCK",
++                                        "metadata":{"runId":7,"decision":"BLOCK"}}],
++                              "edges":[{"from":"finding:9","to":"gate:12","kind":"BLOCKS"}],
++                              "truncated":false
++                            }
++                            """)))
++    @ApiResponse(responseCode = "400", description = "maxDepth 无法解析为非负的 32 位整数",
++            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class),
++                    examples = @ExampleObject(value = """
++                            {"code":"INVALID_REQUEST","message":"maxDepth 必须是非负整数","details":{},"traceId":"6f1c2a9b"}
++                            """)))
+     @GetMapping("/api/lineage/{nodeId}/impact")
+-    public ImpactResult impact(@PathVariable String nodeId, @RequestParam(defaultValue = "6") String maxDepth) {
++    public ImpactResult impact(
++            @Parameter(description = "起点键，例如 contract:B05、table:product 或 finding:9", example = "contract:B05")
++            @PathVariable String nodeId,
++            @Parameter(description = "最大下游深度，默认 6。0 表示不展开，负数或非法整数返回 400。", example = "6")
++            @RequestParam(defaultValue = "6") String maxDepth) {
+         int depth;
+         try {
+             depth = Integer.parseInt(maxDepth);
+diff --git a/docs/ai4se/m4.md b/docs/ai4se/m4.md
+index 8e1aa96..9334607 100644
+--- a/docs/ai4se/m4.md
++++ b/docs/ai4se/m4.md
+@@ -3,6 +3,50 @@
+ > Owner：M4 ｜ 主责：Neo4j、血缘、影响分析
+ > 记录规范：[README.md](README.md) ｜ 模板：[template.md](template.md)
+ 
++## 五阶段记录（Assignment B）
++
++以下按阶段索引 M4 的工作。原始日期记录保留在下方，早期的待办与测试数字反映当时状态。
++
++### 1. Requirements（需求与选题）
++
++- **目标**　回答一条契约覆盖了哪些引擎、修改一张表会影响哪些用例、哪次失败阻断了发布，并让 Neo4j 参与同一套验收。
++- **让 AI 做的步骤**　选题和范围由发起人作人工决策。发起人让 AI 按数据库分工整理项目结构、任务卡和接口骨架，见[初始记录](phase-1-scaffold.md)。
++- **团队产出**　M4 负责 Neo4j 的 12 条 Cypher、结果归一化、覆盖矩阵和下游影响分析。覆盖页由 M1 实现，M4 核对页面所用证据的含义。
++- **如何检查**　把[任务卡](../tasks/m4.md)中的四个问题逐一对照 `LineageService` 的三个入口和 [movie-dw 的实现清单](../../packs/movie-dw/suite.yaml)，确认范围含环路处理与 Mermaid 导出。
++- **证据**　`07659b7` 建立[接口骨架](../../backend/src/main/java/com/example/datatrust/lineage/LineageService.java)，`61bb255` 对齐任务卡与既有接口。
++
++### 2. Design and planning（设计与规划）
++
++- **目标**　复用验收记录构图，区分同一批次内不同用例的失败，保持已有接口与 Golden 不变。
++- **让 AI 做的步骤**　根据 M4 任务卡核对上游图模型、参考查询和冻结接口，梳理图数据的归一化方式、证据节点的标识及下游遍历规则。
++- **团队产出**　按请求从平台 PostgreSQL 组装证据图，采用 `run:<runId>:<resultId>` 隔离同批结果。保留下游遍历语义，反查来源时从问题详情读取 ID，避免反向边把无关契约引入影响范围。
++- **如何检查**　模拟 B01、B05 在同一批次失败，检查 B05 的下游不混入 B01。用带环和多路径的图检查去重、汇合边与深度截断。
++- **证据**　`27b21fb` 的 [LineageGraph](../../backend/src/main/java/com/example/datatrust/lineage/LineageGraph.java) 和[设计说明](../lineage.md)，`e5c2b47` 的提交前复查记录。
++
++### 3. Implementation（实现）
++
++- **目标**　以只读 Cypher 执行套件声明的 12 个实现，并让覆盖、影响分析和 Mermaid 导出共用证据来源。
++- **让 AI 做的步骤**　实现参数绑定、只读计划检查、图对象归一化和查询文件，接入血缘服务与 HTTP 接口。排查带空值的可选筛选参数导致 Golden 读取失败的问题。
++- **团队产出**　保留空参数，按业务键和属性表达图结果。B09、B10 直接遍历人物与作品的关系，S02 先按作品汇总评论再计算演员组合。后续 P0 从 `suite.yaml` 读取逻辑输入表。
++- **如何检查**　逐个核对 `output`、参数、查询文件和返回列顺序，检查写操作被拒绝、恰好达到行数上限时没有误报截断。确认测试证据图可以独立于目标 Neo4j 查询。
++- **证据**　`feb8e5b` 的 [GoldenCase](../../backend/src/main/java/com/example/datatrust/suite/GoldenCase.java)，`0b4d09c` 的 [Neo4j 执行器](../../backend/src/main/java/com/example/datatrust/executor/neo4j/)，`22cc724` 的 [12 条查询](../../packs/movie-dw/queries/neo4j/)，`27b21fb` 的[血缘实现](../../backend/src/main/java/com/example/datatrust/lineage/LineageServiceImpl.java)。P0 表声明改造见 `ac05d89`。
++
++### 4. Testing and review（测试与评审）
++
++- **目标**　验证抽样结果与已有 Golden 一致，并确认复测通过后仍可追溯原失败及其 Gate。
++- **让 AI 做的步骤**　用真实套件规划查询，在隔离容器逐格比较，补充历史问题的 HTTP 回归测试。此次再核对代码、Swagger 与真实响应，重跑全量测试并渲染 Mermaid。
++- **团队产出**　复查发现只取最新结果会丢失原失败上下文。修改为按明确的结果 ID 追溯历史证据，保留契约视角的最新结果。抽样验证只覆盖相应数据和参数，不推断全量质量。
++- **如何检查**　按[引擎说明](../engine-neo4j.md#验证)准备 `DATATRUST_NEO4J_CSV` 后运行 `mvn -o -B -ntp -f backend/pom.xml "-Dtest=*Test,*Tests,Neo4jSampleIT" verify`。本次本地复核 265 项通过，含 12 条抽样查询，失败、错误、跳过均为 0。用 `mmdc` 渲染 `backend/target/lineage-test.mmd`，SVG 含 74 个节点。
++- **证据**　`1271a8d` 的 [Neo4jSampleIT](../../backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java)，`27b21fb` 的 [LineageServiceTest](../../backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java) 与 [LineageGraphTest](../../backend/src/test/java/com/example/datatrust/lineage/LineageGraphTest.java)。本地报告生成在 `backend/target/surefire-reports/`。
++
++### 5. Delivery（交付）
++
++- **目标**　交付可复核的 M4 接口说明、模块文档与开发记录，保持运行行为和共享文件不变。
++- **让 AI 做的步骤**　按组长分工从最新主分支独立整理三个血缘接口和五个响应模型，逐条对照 Cypher 修正文档，回查 Git 证据并整理本日志。
++- **团队产出**　原 M4 功能已合入主分支。本轮补充参数、成功和错误示例，区分测试证据与 ETL 列级血缘，把自动变更检测和一键复测列为后续工作。
++- **如何检查**　逐项展开 Swagger 的 `lineage` 分组。比对 `/api-docs`，前后同为 30 条路径、35 个 HTTP 操作，模型字段及类型未变。验证未知 ID 返回 200 空结果、非法 `maxDepth` 返回 400。用独立平台库导入 `movie-dw` 并发起验收，17 条契约、33 个 LIVE 实现、24 条抽样规则通过，差异为 0，Gate 为 PASS。覆盖矩阵另有 18 格未声明。
++- **证据**　原功能合并 `bb83af6`。本轮 `fb156de` 更新 [LineageController](../../backend/src/main/java/com/example/datatrust/web/LineageController.java) 与响应模型，`98f13f1` 同步[血缘说明](../lineage.md)、[引擎说明](../engine-neo4j.md)和[查询清单](../../packs/movie-dw/queries/neo4j/README.md)。分支 `docs/m4-openapi-ai4se` 提交时待合并。
++
+ ## 2026-12-23 · PR #4 一键查询草稿
+ 
+ - Prompt 摘要为根据组长评审，以合入 P0 的 main 为基线，仅保留契约页按需生成 SQL/Cypher 草稿，单次模型调用、严格校验、人工审核，保持原验收流程。
+diff --git a/docs/engine-neo4j.md b/docs/engine-neo4j.md
+index 7ffde10..29a8453 100644
+--- a/docs/engine-neo4j.md
++++ b/docs/engine-neo4j.md
+@@ -1,47 +1,42 @@
+ # Neo4j 引擎
+ 
+-M4 · 2026-12-17 · [查询目录](../packs/movie-dw/queries/neo4j/README.md) · [血缘分析](lineage.md)
++M4 · [查询目录](../packs/movie-dw/queries/neo4j/README.md) · [血缘分析](lineage.md)
+ 
+ ## 运行配置
+ 
+-连接参数全部来自 `packs/movie-dw/engines/neo4j.yaml`（`EngineRegistry` 启动时写入 `engine_profile`），不再使用 Spring Boot 的全局 `spring.neo4j.*` 自动配置（`Neo4jAutoConfiguration` 已排除）：
+-
+-```yaml
+-engine:
+-  name: neo4j
+-  type: NEO4J
+-  language: CYPHER
+-  uri: ${DATATRUST_NEO4J_URI:bolt://localhost:7687}
+-  username: ${DATATRUST_NEO4J_USER:neo4j}
+-  password: ${DATATRUST_NEO4J_PASSWORD:datatrust123}
+-  readOnly: true
+-  timeoutMs: 120000
+-  maxRows: 10000
+-```
++套件的 [neo4j.yaml](../packs/movie-dw/engines/neo4j.yaml) 声明引擎名 `neo4j`、类型 `NEO4J`、语言 `CYPHER` 和数据集 `movie_dw`。`EngineRegistry` 在启动时将配置写入 `engine_profile`。`Neo4jConnections` 首次使用时按引擎名创建并缓存 Driver，关闭应用时统一释放。
+ 
+-`${ENV:default}` 占位符在建立连接时由 `EnvPlaceholders` 解析：环境变量优先，未设置时用冒号后的默认值（与 compose 的 `NEO4J_AUTH=neo4j/datatrust123` 一致）。`Neo4jConnections` 按引擎名懒创建 Driver，密码不落库（只存占位符原文）。容器 Compose 的密码变量是 `NEO4J_PASSWORD`，两端应保持一致。空容器不含电影数据。
++| 配置 | 来源与作用 |
++|---|---|
++| 连接 | `DATATRUST_NEO4J_URI`、`DATATRUST_NEO4J_USER`、`DATATRUST_NEO4J_PASSWORD` 由 `EnvPlaceholders` 在建立连接时解析。使用 Compose 时使后端密码与容器的 `NEO4J_PASSWORD` 一致。 |
++| 执行限制 | `CasePlanner` 先读套件默认值，再使用引擎配置覆盖。当前引擎声明 `readOnly: true`、`timeoutMs: 120000`、`maxRows: 10000`。 |
+ 
+ > 2026-12-22 更新：现场不再手工 `docker run` 独立 Neo4j。`docker compose -f docker/docker-compose.yml up -d neo4j` 启动的 `datatrust-neo4j`（卷 `datatrust_neo4jdata`）由 `packs/movie-dw/bootstrap.yaml` 的 `neo4j` 步骤（通用 `scripts/loaders/neo4j_load.ps1`，`docker/neo4j/load_sample.ps1` 为兼容薄封装）导入抽样图 CSV（与 `Neo4jSampleIT` 同一组 9 个文件；94,790 节点 / 141,163 关系），`scripts/bootstrap_demo.ps1` 已包含该步骤。真实运行 #13 的 12 条 Neo4j 查询全部 `LIVE` / `PASS`。
+ 
+-`Neo4jQueryExecutor` 由 CaseRunner 按 `engineType()`（`NEO4J`）自动发现。参数直接沿用套件中的 snake_case，按用例为省略的可选条件补 null。Driver 使用 READ 会话和显式事务，先 EXPLAIN 检查 READ_ONLY，再执行并回滚。只使用项目受信任的契约查询，连接线上库时应配置只读账号。超时使用事务级 timeoutMs，行数使用 maxRows，超出时返回前 N 行并设置 truncated。请求值为零时使用平台默认值。连接和认证错误分别标记 NEO4J_CONNECTION、NEO4J_AUTH。
++## 从契约到验收结果
++
++1. `CasePlanner` 从套件快照、引擎配置和查询文件组装请求。`CaseRunner` 按 `engineType()` 选择 `Neo4jQueryExecutor`。`QueryParameters.cypher` 扫描正文中的 `$name`，为套件省略的参数补 `null`，跳过字符串和注释。
++2. 执行器打开 READ 会话和显式事务，先用 `EXPLAIN` 检查计划类型为 `READ_ONLY`。`explain()` 只做预检，随后回滚。正式验收调用 `execute()`，检查通过后读取结果并回滚。连接线上库时应配置只读账号。
++3. 事务按 `timeoutMs` 超时。超过 `maxRows` 时只保留前 N 行，`truncated=true`。恰好 N 行时不标截断。请求未提供正数限制时执行器采用平台默认值。连接与认证异常分别标为 `NEO4J_CONNECTION` 和 `NEO4J_AUTH`。
++4. `CaseRunner` 将结果按契约列对齐，交给比较器与已有 Golden 比较。引擎间对照用于诊断，执行器不生成或改写 Golden。查测试证据血缘时使用平台 PostgreSQL，执行这些 Cypher 时才需要目标 Neo4j 在线。
+ 
+-`GraphNormalizer` 保留标量、空值和列表顺序。映射按键排序。节点记录标签和属性，关系记录类型和属性，路径按顺序记录节点、关系和遍历方向。内部 ID 不写入输出。S01 由 Cypher 排序后序列化为紧凑 JSON。结构自省读取节点标签、关系类型、属性类型与可空性，未推断主键。
++`GraphNormalizer` 保留标量、空值和列表顺序。映射按键排序。节点记录标签和属性，关系记录类型和属性，路径按顺序记录节点、关系和遍历方向。内部 ID 不写入输出。S01 的类型、导演和演员列表先由 Cypher 排序，再由 `GraphNormalizer` 序列化为紧凑 JSON。结构自省读取节点标签、关系类型、属性类型与可空性，未推断主键。
+ 
+ ## 数据模型与查询
+ 
+-测试依照上游 [图导出模型](https://github.com/napper-d/amazon-movie-warehouse/blob/114759e/warehouse/graph/load/export.py) 导入 Entity、Product、Person、Genre、Reviewer 和相应关系。只需基础边 BELONGS_TO、HAS_GENRE、DIRECTED、ACTED_IN、REVIEWED。B09、B10 现场遍历人物合作关系，S02 先算单部电影的评论量再汇总演员对，不依赖预计算边或 APOC。
++测试依照上游 [图导出模型](https://github.com/napper-d/amazon-movie-warehouse/blob/114759e/warehouse/graph/load/export.py) 导入 Entity、Product、Person、Genre、Reviewer 和相应关系。只需基础边 BELONGS_TO、HAS_GENRE、DIRECTED、ACTED_IN、REVIEWED。B09、B10 现场遍历人物合作关系，S02 先算单部作品的评论量再汇总演员对，不依赖预计算边或 APOC。
+ 
+ Neo4j 5.26 可直接执行。测试导入不建额外索引或约束。已有上游库的 Entity.entity_id、Person.person_id 和 Genre.genre_id 唯一约束可用于定位节点。执行器不修改上游结构。
+ 
+ ## 验证
+ 
+-常规 CI 通过 Testcontainers 启动独立 Neo4j，以最小数据运行 12 条查询，检查字段、只读、参数、截断、图结构和序列化。需要 JDK 21、Maven 和 Docker。
++在仓库根目录使用 JDK 21、Maven 和 Docker 运行以下定向测试。Testcontainers 启动独立的 PostgreSQL 和 Neo4j。血缘测试检查覆盖与历史证据，Neo4j 测试用最小数据运行 12 条查询，检查列名、只读、参数、截断和图结构序列化。
+ 
+ ```powershell
+-mvn -f backend/pom.xml "-Dtest=Neo4j*Test,GraphNormalizerTest" test
++mvn -B -f backend/pom.xml "-Dtest=Lineage*Test,Neo4j*Test,GraphNormalizerTest" test
+ ```
+ 
+-带数据的测试单独运行。先从 ETL 的抽样库导出 CSV。下面的 PowerShell 示例在 DataTrust 根目录执行，使用 Python 3，ETL 文件只读。替换第一行的路径即可。
++[Neo4jSampleIT](../backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java) 单独读取抽样数据。未设置 `DATATRUST_NEO4J_CSV` 时该测试会跳过。已有导出目录可直接将该变量设为目录的绝对路径，再执行下方最后一条命令。需要重新导出时，先从 ETL 的抽样库生成 CSV。下面的 PowerShell 示例在 DataTrust 根目录执行，使用 Python 3，ETL 文件只读。替换第一行的路径即可。
+ 
+ ```powershell
+ $env:ETL_REPO = (Resolve-Path '../amazon-movie-warehouse').Path
+@@ -59,10 +54,10 @@ with sqlite3.connect((repo / "data/sample.sqlite").as_uri() + "?mode=ro", uri=Tr
+ '@ | py -3 -B -
+ if ($LASTEXITCODE) { throw 'CSV export failed' }
+ $env:DATATRUST_NEO4J_CSV = (Resolve-Path tmp/graphcsv).Path
+-mvn -f backend/pom.xml "-Dtest=Neo4jSampleIT" test
++mvn -B -f backend/pom.xml "-Dtest=Neo4jSampleIT" test
+ ```
+ 
+-Neo4jSampleIT 将九个需要的 CSV 复制到独立容器，通过 neo4j-admin 导入临时图。测试由 Spring 启动执行器，调用 SuiteImportService 将真实套件写入临时 PostgreSQL，再用 CasePlanner 从快照、引擎配置和查询文件组装请求。检查列名、行数、顺序、截断标记，并用平台 ValueEquality 逐格比较。退出后 Testcontainers 回收临时库。本地 CSV 位于 Git 忽略的 tmp/ 下，禁止提交原始数据。
++测试需要 `Entity`、`Product`、`Genre`、`Person`、`Reviewer`、`BELONGS_TO`、`HAS_GENRE`、`REVIEWED` 和 `credits` 九份 `.csv`。`Neo4jSampleIT` 将文件复制到独立容器，通过 neo4j-admin 导入临时图。测试由 Spring 启动执行器，调用 SuiteImportService 将真实套件写入临时 PostgreSQL，再用 CasePlanner 从快照、引擎配置和查询文件组装请求。检查列名、行数、顺序、截断标记，并用平台 ValueEquality 逐格比较。退出后 Testcontainers 回收临时库。本地 CSV 位于 Git 忽略的 tmp/ 下，禁止提交原始数据。
+ 
+ ### 2026-12-17 本地验证
+ 
+diff --git a/docs/lineage.md b/docs/lineage.md
+index 4e86a8a..5fd5f0b 100644
+--- a/docs/lineage.md
++++ b/docs/lineage.md
+@@ -1,20 +1,29 @@
+ # 血缘与影响分析
+ 
+-M4 · 2026-12-17 · [接口约定](contracts.md#93-lineageservicem4)
++本模块提供**测试证据血缘与覆盖矩阵**。从一张逻辑输入表出发，可以查到哪些契约声明了它、各引擎有没有实现、最近执行结果如何，以及哪些失败实际阻断了发布。范围止于测试证据，不追踪 ETL 字段转换或列级血缘。
++
++M4 · [接口约定](contracts.md#93-lineageservicem4) · [接口实现](../backend/src/main/java/com/example/datatrust/web/LineageController.java)
+ 
+ ## 如何查询
+ 
+-先导入套件。查询血缘不要求 Neo4j 在线，使用的是平台 PostgreSQL 中已产生的验收证据。
++血缘服务只读平台 PostgreSQL 中的套件与验收证据，不要求 Neo4j 在线。以下示例使用本地默认端口，已导入时可直接将 `$suiteId` 设为已有套件 ID。
+ 
+ ```powershell
+-Invoke-RestMethod -Method Post 'http://localhost:8080/api/suites/import?packId=movie-dw'
+-Invoke-RestMethod 'http://localhost:8080/api/lineage/contract:B05/impact'
+-Invoke-RestMethod 'http://localhost:8080/api/lineage/table:product/impact?maxDepth=1'
++$api = 'http://localhost:8080/api'
++$suiteId = (Invoke-RestMethod -Method Post "$api/suites/import?packId=movie-dw").suiteId
++$coverage = Invoke-RestMethod "$api/lineage/coverage/$suiteId"
++$coverage.cells.B05.neo4j
++(Invoke-RestMethod "$api/lineage/table:product/impact?maxDepth=1").nodes
++(Invoke-RestMethod "$api/lineage/contract:B05/impact").edges
++Invoke-RestMethod "$api/lineage/mermaid/$suiteId"
+ ```
+ 
+-- `coverage(suiteId)` 返回 17 行 × 3 列（引擎列由套件 `implementations` 动态提取，不写死引擎名）。33 格有实现声明，尚无结果时显示 PENDING。18 格无声明，显示 MISSING。声明与文件是否就绪分开判断，文件见 `GET /api/packs`。
+-- `impact(nodeKey, maxDepth)` 只沿下游遍历。表、契约、实现取创建时间最近的套件，同一时间取较大 ID。指定执行、差异或发现时按实际结果 ID 定位历史证据。空库、未知节点返回空集合。根节点由 root 单独表示。
+-- `toMermaid(suiteId)` 输出 flowchart LR 文本；HTTP 端点为 `GET /api/lineage/mermaid/{suiteId}`（`text/plain`），覆盖页“导出 Mermaid”按钮直接复制该文本。
++在 `movie-dw` 中，`table:product` 的直接下游是 B02、B03、B04、B13。若只想看 B05 声明了哪些引擎，可用 `contract:B05/impact?maxDepth=1`，得到三个实现节点。
++
++- `coverage(suiteId)` 的行是契约，列从套件 `implementations` 按首次声明顺序提取。`movie-dw` 有 17 条契约 × 3 个引擎，共 51 格。33 格已声明（PostgreSQL 11、Hive 10、Neo4j 12），18 格为 `MISSING`。未知套件返回空矩阵。
++- 每格的 `covered` 表示是否声明，`status` 表示最近结果。`covered=true` 且尚无结果时为 `PENDING`，有结果时才返回 `resultId`。例如 B03 仅声明 Hive，Neo4j 格为 `MISSING`，不计作执行失败。实现文件是否就绪另见 `GET /api/packs`。
++- `impact(nodeKey, maxDepth)` 只沿下游遍历。表、契约、实现取创建时间最近的套件，同一时间取较大 ID。指定执行、差异或自动登记的问题时按实际结果 ID 定位历史证据。空库、未知节点返回空集合。根节点由 root 单独表示。
++- `toMermaid(suiteId)` 输出 `text/plain`，覆盖页“导出 Mermaid”直接复制该文本。未知套件只返回 `flowchart LR` 图头。使用格式正确但不存在的 ID 查询时，三个接口均返回 HTTP 200。
+ 
+ ## 证据如何关联
+ 
+@@ -27,10 +36,10 @@ Invoke-RestMethod 'http://localhost:8080/api/lineage/table:product/impact?maxDep
+ | `impl:B05:neo4j` | 文件、最近状态来自声明和结果，EXECUTES 指向一次执行。 |
+ | `run:7:42` | 表示运行 7 的结果 42。用结果 ID 隔离同批其他用例，PRODUCES 指向差异和运行级 Gate。 |
+ | `diff:42` | FAIL 或 ERROR 会生成节点，status 区分比较失败和执行异常。RAISES 指向 result_id 匹配的发现。 |
+-| `finding:9` | metadata 保留来源、运行和结果 ID，便于反查。人工登记必须能通过 run_id 确定套件，并按契约或具体实现挂接。 |
++| `finding:9` | 自动问题的 metadata 保留来源、运行和结果 ID，便于反查。人工登记必须能通过 run_id 确定套件，并按契约或具体实现挂接。 |
+ | `gate:12` | 结论读取 gate_result。仅当判定为 BLOCK 且 BLOCKER 理由明确引用该 resultId 时才连 BLOCKS，未关联问题则从差异直连。 |
+ 
+-[LineageGraph](../backend/src/main/java/com/example/datatrust/lineage/LineageGraph.java) 用队列执行 BFS，入队时标记节点，保留汇合边和环边。默认深度 6，0 表示不展开。仅当深度边界外还有未访问节点时设置 truncated。遍历时间与访问的节点和边数之和成正比。
++[LineageGraph](../backend/src/main/java/com/example/datatrust/lineage/LineageGraph.java) 用队列执行 BFS，入队时标记节点，保留汇合边和环边。HTTP 参数 `maxDepth` 默认 6，0 表示不展开。负数、不能解析为 32 位整数的值返回 HTTP 400（`INVALID_REQUEST`）。仅当深度边界外还有未访问节点时设置 `truncated=true`。遍历时间与访问的节点和边数之和成正比。
+ 
+ ## 从发现反查来源
+ 
+@@ -47,7 +56,14 @@ Invoke-RestMethod "$api/lineage/finding:9/impact"
+ Invoke-RestMethod "$api/gates/$run"
+ ```
+ 
+-复测通过会更新 lastSeenRun 并关闭自动问题，detail.runId 与 detail.resultId 仍指向最后一次失败。再次失败时同一问题会指向新的失败结果。finding 的下游只含它实际阻断的 Gate。手工登记没有 resultId，不推断差异或阻断关系。
++复测通过会更新 lastSeenRun 并关闭自动问题，detail.runId 与 detail.resultId 仍指向最后一次失败。再次失败时同一问题会指向新的失败结果。finding 的下游只含它实际阻断的 Gate。
++
++## 如何解读影响范围
++
++- 表与契约的边来自 `suite.yaml` 的 `tables` 声明。遗漏的逻辑表不会被自动发现，字段变化也无法据此精确定位。
++- 各实现取各自最近的结果，可能来自不同批次。`PRODUCES` 连到 Gate 只表示属于这次运行，判断具体阻断原因要看 `BLOCKS` 和门禁理由。
++- 质量断言失败不会自动登记到问题台账，图中没有“断言 → Gate”边。需分别查看 `GET /api/runs/{id}/assertions` 与 `GET /api/gates/{runId}`。人工登记的问题没有 `resultId`，只能按已知契约或实现展示，不能据此推断差异或阻断关系。
++- **Future Work** 包括自动检测变更、提示受影响的契约和一键复测。当前需要手动查询影响范围并从运行页发起验收。
+ 
+ ## 验证与前端衔接
+ 
+diff --git a/packs/movie-dw/queries/neo4j/README.md b/packs/movie-dw/queries/neo4j/README.md
+index d85afc9..4f25cab 100644
+--- a/packs/movie-dw/queries/neo4j/README.md
++++ b/packs/movie-dw/queries/neo4j/README.md
+@@ -4,31 +4,32 @@
+ 
+ ## 文件
+ 
+-| 文件 | 用例 | 说明 |
++| 文件 | 用例 | 统计口径 |
+ |---|---|---|
+-| `B01.cypher` | 年度电影数 | 按实体去重 |
+-| `B02.cypher` | 年度评论量与均分 | 电影过滤 |
+-| `B05.cypher` | 片名检索与版本数 | 聚合 |
+-| `B06.cypher` | 导演作品数 | `strict` |
+-| `B07.cypher` | 演员参演/主演作品数 | `ordering` |
+-| `B08.cypher` | 类型电影数 | 去重 |
+-| `B09.cypher` | 演员—演员合作 TopN | 最重 |
+-| `B10.cypher` | 导演—演员合作 TopN | 图特有 |
+-| `B11.cypher` | 高分电影 TopN | 精度 |
+-| `S01.cypher` | 实体全景 | 数组转 JSON |
+-| `S02.cypher` | 类型内演员组合 | 图特有 |
+-| `S03.cypher` | 正面评价占比 | 图特有 |
++| [B01](B01.cypher) | 年度作品数 | 按年份区间统计不同 `entity_id`，未限定 `imdb_title_type` |
++| [B02](B02.cypher) | 年度评论量与均分 | 取 `v8_class='movie'` 的商品，按评论年份统计，均分仅计有评分的评论 |
++| [B05](B05.cypher) | 片名检索 | 关键词匹配 `title_key`，返回版本数、商品数和评论量 |
++| [B06](B06.cypher) | 导演作品数 | 按人员 ID 或姓名定位导演，沿 `DIRECTED` 统计不同作品 |
++| [B07](B07.cypher) | 参演与主演作品数 | 沿 `ACTED_IN` 统计，主演要求 `ordering` 为数字且不超过 5 |
++| [B08](B08.cypher) | 各类型作品数 | 按类型统计不同作品，`strict` 启用时仅使用 IMDb 类型关系 |
++| [B09](B09.cypher) | 演员合作排名 | 演员 ID 升序配对，按共同作品去重计数，可限定类型 |
++| [B10](B10.cypher) | 导演与演员合作排名 | 排除同一人，以不同合作作品数排名 |
++| [B11](B11.cypher) | 高分作品排名 | 先过滤评论量与评分，再按未舍入的均分排名，展示三位小数 |
++| [S01](S01.cypher) | 实体全景 | 按 `entity_id` 或 `tconst` 查实体，聚合有序类型、导演、演员列表及评论统计 |
++| [S02](S02.cypher) | 类型内演员组合 | 先按作品计评论，再按演员对汇总合作作品数和总评论量 |
++| [S03](S03.cypher) | 正面评价占比 | 限定作品年份和可选类型，至少 5 条评论，评分 ≥ 4 为正面 |
+ 
+ ## 约定
+ 
+ - 参数沿用 YAML 的 snake_case，例如 `$year_from`、`$limit`。可选参数由执行器补 null。
+-- 只读：只用 `MATCH` / `RETURN` / `WITH`，禁止写操作。
+-- 返回列顺序与 `suite.yaml` 的 `output` 一致。
+-- 列表/映射必须稳定排序，否则哈希不稳定。
++- 执行前用 `EXPLAIN` 验证只读计划。查询可使用 `OPTIONAL MATCH`、子查询和聚合，不得写入数据。
++- 返回列顺序与 [suite.yaml](../../suite.yaml) 的 `output` 一致。各实现分别与已有 Golden 比较。
++- 列表由查询显式排序，映射键由 `GraphNormalizer` 排序。
+ - 文件头注释：用例、owner、golden、限制。
+ 
+ ## 参考
+ 
+ - 上游 SQL 仅作语义参考，Cypher 需独立实现。
++- 按[引擎说明](../../../../docs/engine-neo4j.md#验证)配置抽样 CSV 后，在仓库根目录运行 `mvn -B -f backend/pom.xml "-Dtest=Neo4jSampleIT" test`，检查 12 个用例均执行且无跳过。
+ - golden：[`../../golden/`](../../golden/)
+ - 图结果归一化：[`../../../../docs/engine-neo4j.md`](../../../../docs/engine-neo4j.md)

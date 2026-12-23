@@ -1,0 +1,293 @@
+commit 0efbd49197896e5a18b996e92552a829350535d1
+Merge: d2d4fa5 51b8181
+Author:     杜冰焱 <duby060808@126.com>
+AuthorDate: Wed Dec 23 16:27:37 2026 +0800
+Commit:     GitHub <noreply@github.com>
+CommitDate: Wed Dec 23 16:27:37 2026 +0800
+
+    Merge pull request #5 from napper-d/codex/spark-bootstrap-fix
+    
+    fix(bootstrap) 支持首次装载 movie-dw 并保留 Spark 元数据
+---
+ README.md                                         |  6 +-
+ docker/docker-compose.yml                         |  5 +-
+ docs/ai4se/m4.md                                  |  7 +++
+ packs/movie-dw/bootstrap.yaml                     |  1 +
+ packs/movie-dw/bootstrap/export_sample_parquet.py | 68 +++++++++++++++++++++++
+ scripts/bootstrap_demo.ps1                        |  2 +-
+ scripts/loaders/hive_load.ps1                     | 44 ++++++++++-----
+ scripts/run_bootstrap.py                          | 16 ++++--
+ 8 files changed, 123 insertions(+), 26 deletions(-)
+
+diff --git a/README.md b/README.md
+index cc115b9..a06ff4a 100644
+--- a/README.md
++++ b/README.md
+@@ -21,7 +21,9 @@ powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 `
+   -EtlRepo 'D:\path\to\amazon-movie-warehouse'
+ ```
+ 
+-`bootstrap_demo.ps1` 会启动 `postgres` / `neo4j` / `activemq`，装载 `movie_dw_sample`、Neo4j 抽样图和单机 Spark 的 `movie_dw` 抽样表（`--profile hive`）。它只是 `docker compose up` + `scripts/bootstrap_pack.ps1 -Pack movie-dw` 的封装；装载步骤写在 [`packs/movie-dw/bootstrap.yaml`](packs/movie-dw/bootstrap.yaml)，由 `scripts/run_bootstrap.py` 解析后调用 `scripts/loaders/` 下的通用 loader（`pg_load.py`、`hive_load.ps1`、`neo4j_load.ps1`）。也可以在页面「数据集与契约」→「装载数据」里选择目录并一键执行同样的步骤。只起基础设施时：
++`bootstrap_demo.ps1` 会启动 `postgres` / `neo4j` / `activemq`，装载 `movie_dw_sample`、Neo4j 抽样图和单机 Spark 的 `movie_dw` 抽样表（`--profile hive`）。它只是 `docker compose up` + `scripts/bootstrap_pack.ps1 -Pack movie-dw` 的封装；装载步骤写在 [`packs/movie-dw/bootstrap.yaml`](packs/movie-dw/bootstrap.yaml)，由 `scripts/run_bootstrap.py` 解析后调用 `scripts/loaders/` 下的通用 loader（`pg_load.py`、`hive_load.ps1`、`neo4j_load.ps1`）。也可以在页面「数据集与契约」→「装载数据」里选择目录并一键执行同样的步骤。首次导出 Parquet 需要 PyArrow。若 ETL 缺少导出脚本，使用 movie-dw 自带的导出器和 `-Python` 指定的解释器（默认 `python`），可先在该环境运行 `python -m pip install pyarrow`。强制导出会将已有目录改名为同级的 `.export-*.previous`，核对后可自行清理。旧环境首次添加目录卷后请重新装载一次。
++
++只起基础设施时：
+ 
+ ```bash
+ docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq
+@@ -170,7 +172,7 @@ datatrust/
+ - [x] **JMS 异步编排**（`JmsRunOrchestrator`：幂等、部分失败、重试/DLQ、取消、进度）+ Hive 执行器（live/fixture 双轨）+ 10 条 Hive 查询 + 10 个 recorded fixture + observation 导入/查询（M3，PR #3 已合入）
+ - [x] 24 条断言的通用执行器（`assertion/`：`RulePackLoader` → `AssertionExecutor` → `AssertionService`，运行收尾按「断言 → 同步问题台账 → 判 Gate」执行，`scope: sample`）
+ - [x] 覆盖与影响页接入真实 `/api/lineage/*`（覆盖矩阵、节点影响链、Mermaid 导出）
+-- [x] 可复现的 Docker 抽样数据环境：`scripts/bootstrap_demo.ps1`（PG `movie_dw_sample` + Neo4j 抽样图 + Spark sample 表，全部由 compose 管理；`sparkdata` 命名卷持久化）
++- [x] 可复现的 Docker 抽样数据环境：`scripts/bootstrap_demo.ps1`（PG `movie_dw_sample` + Neo4j 抽样图 + Spark sample 表，全部由 compose 管理；`sparkdata` 保存 Parquet，`sparkcatalog` 保存 Derby 元数据）
+ - [x] **P0 可扩展性**：引擎类型/语言字符串化（无枚举白名单）+ 通用 `JdbcQueryExecutor`/`JdbcConnections`；`tables` 写入 `suite.yaml` 替代 `MovieTables`；`scripts/check_pack.py`、`packs/_template/`、`scripts/make_golden.py`；通用 loader + `bootstrap.yaml` + `run_bootstrap.py`；页面一键装载（现代文件夹选择框、异步日志轮询）
+ - [x] 报告导出（A2，`GET /api/reports/{runId}?format=json|md` + 运行抽屉 / 证据页导出按钮；粒度仅一次运行，每次渲染覆盖 `report` 表同一 `(run_id, format)` 行）
+ - [ ] `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）
+diff --git a/docker/docker-compose.yml b/docker/docker-compose.yml
+index 7d78751..6aec972 100644
+--- a/docker/docker-compose.yml
++++ b/docker/docker-compose.yml
+@@ -73,8 +73,8 @@ services:
+       - "${SPARK_THRIFT_PORT:-10000}:10000"
+       - "${SPARK_UI_PORT:-4040}:4040"
+     volumes:
+-      # /tmp/spark-warehouse 里是 Spark 内置 catalog 的 metastore_db 与外部表 Parquet，
+-      # 挂到命名卷后 docker compose 重建容器不会把已装载的抽样库清空。
++      # Spark 的 Derby 目录位于工作目录，必须和外部表数据一起持久化。
++      - sparkcatalog:/opt/spark/work-dir
+       - sparkdata:/tmp/spark-warehouse
+     healthcheck:
+       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/10000'"]
+@@ -115,3 +115,4 @@ volumes:
+   neo4jdata:
+   activemqdata:
+   sparkdata:
++  sparkcatalog:
+diff --git a/docs/ai4se/m4.md b/docs/ai4se/m4.md
+index 0f1124e..8e1aa96 100644
+--- a/docs/ai4se/m4.md
++++ b/docs/ai4se/m4.md
+@@ -61,3 +61,10 @@
+ - 证据（文件 + commit）：
+ - 遗留：
+ ```
++
++## 2026-12-23 · 环境修复独立验证
++
++- Prompt 摘要为按评审拆分 Spark 与 bootstrap 改动，基于已合入 P0 的 main 在缺少上游导出器的环境重建三库。
++- 接受独立持久化 Derby 目录，重建容器时保留表定义。修改导出入口，允许首次创建目录，优先使用上游导出器，缺失时才使用 pack 内的 PyArrow 实现。拒绝恢复旧脚本整套流程，以保持页面与脚本使用同一个 bootstrap.yaml。
++- 在独立 Compose 项目、全新卷、缺少上游导出脚本的 ETL 副本上运行 `scripts/bootstrap_demo.ps1 -EtlRepo <etl> -Python <python-with-pyarrow>`，三步成功，Spark 10 表、178 分区。`docker compose -f docker/docker-compose.yml --profile hive up -d --force-recreate --wait spark` 后通过 beeline 执行 COUNT，review 63740，entity 5000。`python -B -X utf8 scripts/check_pack.py movie-dw` 通过，17 用例、33 实现。上游导出器路径未实跑。
++- 实现提交 `e366f279ca8973774bde3386b9280741816ba846`，详见 [git show 证据](commits/e366f27.txt)。
+diff --git a/packs/movie-dw/bootstrap.yaml b/packs/movie-dw/bootstrap.yaml
+index 75dc575..fd602ae 100644
+--- a/packs/movie-dw/bootstrap.yaml
++++ b/packs/movie-dw/bootstrap.yaml
+@@ -48,5 +48,6 @@ bootstrap:
+         parquetDir: ${parquetDir}
+         sqlite: ${sampleSqlite}
+         exportScript: ${ETL_REPO}/warehouse/distributed/load/export_parquet.py
++        fallbackExportScript: bootstrap/export_sample_parquet.py
+         exportPython: ${ETL_REPO}/.venv/Scripts/python.exe
+         tables: [genre_dim, product, review, entity, entity_product, product_genre, entity_genre, person, person_alias, entity_person]
+diff --git a/packs/movie-dw/bootstrap/export_sample_parquet.py b/packs/movie-dw/bootstrap/export_sample_parquet.py
+new file mode 100644
+index 0000000..db1ce93
+--- /dev/null
++++ b/packs/movie-dw/bootstrap/export_sample_parquet.py
+@@ -0,0 +1,68 @@
++"""Export movie-dw sample tables when the ETL checkout lacks its Spark exporter."""
++import argparse
++from contextlib import closing
++from datetime import date
++from pathlib import Path
++import re
++import sqlite3
++
++import pyarrow as pa
++import pyarrow.parquet as pq
++
++
++DDL = Path(__file__).with_name("hive_ddl.sql")
++TABLE = re.compile(
++    r"CREATE EXTERNAL TABLE IF NOT EXISTS (\w+) \((.*?)\)\s*USING PARQUET"
++    r"(?:\s*PARTITIONED BY \((.*?)\))?", re.S
++)
++TYPES = {"STRING": pa.string(), "INT": pa.int32(), "BIGINT": pa.int64(),
++         "DOUBLE": pa.float64(), "DATE": pa.date32()}
++
++
++def columns(definition):
++    return dict(item.split() for item in definition.split(",")) if definition else {}
++
++
++def export(source, output):
++    tables = TABLE.findall(DDL.read_text(encoding="utf-8-sig"))
++    if len(tables) != 10:
++        raise ValueError("Unexpected movie-dw Hive DDL, check the sample exporter")
++    # Never append to an earlier export, or use SQLite's create-if-absent mode.
++    output.mkdir(parents=True, exist_ok=False)
++    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as db:
++        db.execute("BEGIN")
++        for name, definition, part in tables:
++            fields, partitions = columns(definition), columns(part)
++            available = {c[1] for c in db.execute(f"PRAGMA table_info({name})")}
++            selected = list(fields) + ([] if name == "review" else list(partitions))
++            missing = set(selected) - available
++            if missing:
++                raise ValueError(f"{name} missing columns: {sorted(missing)}")
++            rows = db.execute(f"SELECT {','.join(selected)} FROM {name}").fetchall()
++            if not rows:
++                raise ValueError(f"Empty sample table: {name}")
++            data = {}
++            for index, (key, kind) in enumerate({**fields, **partitions}.items()):
++                if name == "review" and key in partitions:
++                    dates = data["review_date"].to_pylist()
++                    if any(d is None for d in dates):
++                        raise ValueError("Cannot partition a sample with missing review dates")
++                    values = [getattr(d, key.removeprefix("review_")) for d in dates]
++                else:
++                    values = [row[index] for row in rows]
++                    if kind == "DATE":
++                        values = [date.fromisoformat(v) if v else None for v in values]
++                    elif kind == "STRING":
++                        values = [str(v) if v is not None else None for v in values]
++                data[key] = pa.array(values, type=TYPES[kind])
++            pq.write_to_dataset(pa.table(data), root_path=str(output / name),
++                                partition_cols=list(partitions), basename_template="part-{i}.parquet")
++            print(f"{name}: {len(rows)}", flush=True)
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--source", required=True, type=Path)
++    parser.add_argument("--output", required=True, type=Path)
++    args = parser.parse_args()
++    export(args.source, args.output)
+diff --git a/scripts/bootstrap_demo.ps1 b/scripts/bootstrap_demo.ps1
+index d3e27ad..59e730d 100644
+--- a/scripts/bootstrap_demo.ps1
++++ b/scripts/bootstrap_demo.ps1
+@@ -12,7 +12,7 @@
+ #   - Python 3 on PATH (stdlib only)
+ #   - ETL repository checkout with data/sample.sqlite and graph sample CSV
+ #     (pyarrow is only needed when the sample parquet has to be exported;
+-#      the ETL .venv is used automatically when present)
++#      ETL exporter uses its .venv if present, bundled fallback uses -Python)
+ #
+ # Usage (from the DataTrust repository root):
+ #   powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 `
+diff --git a/scripts/loaders/hive_load.ps1 b/scripts/loaders/hive_load.ps1
+index 3bf3f08..c023d74 100644
+--- a/scripts/loaders/hive_load.ps1
++++ b/scripts/loaders/hive_load.ps1
+@@ -23,6 +23,7 @@ param(
+     [string]$Sqlite = '',
+     [string]$ExportScript = '',
+     [string]$ExportPython = '',
++    [switch]$LocalExport,
+     [switch]$ForceExport
+ )
+ 
+@@ -41,26 +42,39 @@ function Invoke-Checked {
+ if ($Sqlite -and $ExportScript -and ($ForceExport -or -not (Test-Path -LiteralPath (Join-Path $ParquetDir 'review') -PathType Container))) {
+     if (-not (Test-Path -LiteralPath $Sqlite -PathType Leaf)) { throw "SQLite file not found: $Sqlite" }
+     if (-not (Test-Path -LiteralPath $ExportScript -PathType Leaf)) { throw "Export script not found: $ExportScript" }
+-    if (-not $ExportPython -or -not (Test-Path -LiteralPath $ExportPython -PathType Leaf)) { $ExportPython = 'python' }
+-    # ExportScript is <etlRepo>/warehouse/distributed/load/export_parquet.py
+-    $etlRepo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $ExportScript)))
+-    $etlTempRoot = Join-Path $etlRepo 'warehouse\distributed\data\_datatrust_export_tmp'
+-    $etlTempOut = Join-Path $etlTempRoot 'movie_dw.db'
++    if (-not $ExportPython) { $ExportPython = 'python' }
++    $parquetParent = Split-Path -Parent $ParquetDir
++    New-Item -ItemType Directory -Force -Path $parquetParent -ErrorAction Stop | Out-Null
++    $stage = Join-Path $parquetParent ('.export-' + [guid]::NewGuid())
++    $work = $parquetParent
++    $out = $stage
++    if (-not $LocalExport) {
++        # Upstream exporter requires its output under the ETL checkout.
++        $work = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $ExportScript)))
++        $out = Join-Path $work ('warehouse\distributed\data\_datatrust_' + [guid]::NewGuid() + '\movie_dw.db')
++    }
+     Write-Host "[export] Exporting sample parquet from $Sqlite (python: $ExportPython)"
+-    if (Test-Path -LiteralPath $etlTempRoot) { Remove-Item -LiteralPath $etlTempRoot -Recurse -Force }
+-    Push-Location $etlRepo
++    Push-Location $work -ErrorAction Stop
+     try {
+-        & $ExportPython -X utf8 -B $ExportScript --source $Sqlite --output $etlTempOut
++        & $ExportPython -X utf8 -B $ExportScript --source $Sqlite --output $out
+         if ($LASTEXITCODE -ne 0) { throw 'parquet export failed' }
+     } finally {
+         Pop-Location
+     }
+-    if (-not (Test-Path -LiteralPath (Join-Path $etlTempOut 'review') -PathType Container)) { throw 'parquet export produced no review/ data' }
+-    $parquetParent = Split-Path -Parent $ParquetDir
+-    New-Item -ItemType Directory -Force -Path $parquetParent | Out-Null
+-    if (Test-Path -LiteralPath $ParquetDir) { Remove-Item -LiteralPath $ParquetDir -Recurse -Force }
+-    Move-Item -LiteralPath $etlTempOut -Destination $ParquetDir
+-    Remove-Item -LiteralPath $etlTempRoot -Recurse -Force
++    if (-not (Test-Path -LiteralPath (Join-Path $out 'review') -PathType Container)) { throw 'parquet export produced no review/ data' }
++    if (-not $LocalExport) {
++        Copy-Item -LiteralPath $out -Destination $stage -Recurse -ErrorAction Stop
++        $scratch = Split-Path -Parent $out
++        if ((Resolve-Path -LiteralPath $scratch).Path.StartsWith((Join-Path $work 'warehouse\distributed\data\_datatrust_'))) {
++            Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop
++        }
++    }
++    if (Test-Path -LiteralPath $ParquetDir) {
++        $backup = "$stage.previous"
++        Rename-Item -LiteralPath $ParquetDir -NewName (Split-Path -Leaf $backup) -ErrorAction Stop
++        Write-Host "[export] Previous directory saved at $backup"
++    }
++    Rename-Item -LiteralPath $stage -NewName (Split-Path -Leaf $ParquetDir) -ErrorAction Stop
+     Write-Host "[export] Parquet ready at $ParquetDir"
+ }
+ 
+@@ -135,5 +149,5 @@ if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $localSql -ErrorAction Silen
+ Remove-Item -LiteralPath $localSql -ErrorAction SilentlyContinue
+ 
+ Write-Host "[4/4] Done: $($tableList.Count) tables, $partitionCount partitions, row counts printed by beeline above."
+-Write-Host 'Note: /tmp/spark-warehouse is inside the container; if the container is recreated, rerun this loader.'
++Write-Host 'Keep both sparkdata and sparkcatalog volumes when recreating the Compose service.'
+ exit 0
+diff --git a/scripts/run_bootstrap.py b/scripts/run_bootstrap.py
+index 6e483d1..42ebe1b 100644
+--- a/scripts/run_bootstrap.py
++++ b/scripts/run_bootstrap.py
+@@ -46,6 +46,7 @@ ALLOWED_OPTIONS: dict[str, set[str]] = {
+         "parquetDir",
+         "sqlite",
+         "exportScript",
++        "fallbackExportScript",
+         "exportPython",
+     },
+     "neo4j": {"csvDir", "container", "volume", "image", "password", "nodes", "rels", "idType"},
+@@ -292,7 +293,7 @@ def build_command(
+             "-File",
+             str(LOADERS_DIR / "hive_load.ps1"),
+             "-ParquetDir",
+-            path_option("parquetDir", required=True),
++            path_option("parquetDir", required=True, must_exist=False),
+             "-DdlFile",
+             path_option("ddl", required=True, base=pack_dir),
+             "-Container",
+@@ -310,12 +311,15 @@ def build_command(
+         sqlite = path_option("sqlite")
+         if sqlite:
+             cmd += ["-Sqlite", sqlite]
+-        export_script = path_option("exportScript")
+-        if export_script:
+-            cmd += ["-ExportScript", export_script]
++        export_script = path_option("exportScript", must_exist=False)
+         export_python = path_option("exportPython", must_exist=False)
+-        if export_python:
+-            cmd += ["-ExportPython", export_python]
++        if text("fallbackExportScript") and not Path(export_script).is_file():
++            export_script = path_option("fallbackExportScript", base=pack_dir)
++            export_python = python
++            cmd.append("-LocalExport")
++        if export_script:
++            cmd += ["-ExportScript", export_script, "-ExportPython",
++                    export_python if Path(export_python).is_file() else python]
+         if force:
+             cmd.append("-ForceExport")
+         return cmd, None

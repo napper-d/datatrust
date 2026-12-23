@@ -1,0 +1,66 @@
+commit 221d3d018a5382ad435581d3a2dc23929e98fdec
+Author:     Scilana <yipengli699@gmail.com>
+AuthorDate: Wed Dec 23 19:25:51 2026 +0800
+Commit:     Scilana <yipengli699@gmail.com>
+CommitDate: Wed Dec 23 19:25:51 2026 +0800
+
+    docs(ai4se): index M4 decisions, checks and delivery evidence by phase
+---
+ docs/ai4se/m4.md | 44 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 44 insertions(+)
+
+diff --git a/docs/ai4se/m4.md b/docs/ai4se/m4.md
+index 8e1aa96..9334607 100644
+--- a/docs/ai4se/m4.md
++++ b/docs/ai4se/m4.md
+@@ -3,6 +3,50 @@
+ > Owner：M4 ｜ 主责：Neo4j、血缘、影响分析
+ > 记录规范：[README.md](README.md) ｜ 模板：[template.md](template.md)
+ 
++## 五阶段记录（Assignment B）
++
++以下按阶段索引 M4 的工作。原始日期记录保留在下方，早期的待办与测试数字反映当时状态。
++
++### 1. Requirements（需求与选题）
++
++- **目标**　回答一条契约覆盖了哪些引擎、修改一张表会影响哪些用例、哪次失败阻断了发布，并让 Neo4j 参与同一套验收。
++- **让 AI 做的步骤**　选题和范围由发起人作人工决策。发起人让 AI 按数据库分工整理项目结构、任务卡和接口骨架，见[初始记录](phase-1-scaffold.md)。
++- **团队产出**　M4 负责 Neo4j 的 12 条 Cypher、结果归一化、覆盖矩阵和下游影响分析。覆盖页由 M1 实现，M4 核对页面所用证据的含义。
++- **如何检查**　把[任务卡](../tasks/m4.md)中的四个问题逐一对照 `LineageService` 的三个入口和 [movie-dw 的实现清单](../../packs/movie-dw/suite.yaml)，确认范围含环路处理与 Mermaid 导出。
++- **证据**　`07659b7` 建立[接口骨架](../../backend/src/main/java/com/example/datatrust/lineage/LineageService.java)，`61bb255` 对齐任务卡与既有接口。
++
++### 2. Design and planning（设计与规划）
++
++- **目标**　复用验收记录构图，区分同一批次内不同用例的失败，保持已有接口与 Golden 不变。
++- **让 AI 做的步骤**　根据 M4 任务卡核对上游图模型、参考查询和冻结接口，梳理图数据的归一化方式、证据节点的标识及下游遍历规则。
++- **团队产出**　按请求从平台 PostgreSQL 组装证据图，采用 `run:<runId>:<resultId>` 隔离同批结果。保留下游遍历语义，反查来源时从问题详情读取 ID，避免反向边把无关契约引入影响范围。
++- **如何检查**　模拟 B01、B05 在同一批次失败，检查 B05 的下游不混入 B01。用带环和多路径的图检查去重、汇合边与深度截断。
++- **证据**　`27b21fb` 的 [LineageGraph](../../backend/src/main/java/com/example/datatrust/lineage/LineageGraph.java) 和[设计说明](../lineage.md)，`e5c2b47` 的提交前复查记录。
++
++### 3. Implementation（实现）
++
++- **目标**　以只读 Cypher 执行套件声明的 12 个实现，并让覆盖、影响分析和 Mermaid 导出共用证据来源。
++- **让 AI 做的步骤**　实现参数绑定、只读计划检查、图对象归一化和查询文件，接入血缘服务与 HTTP 接口。排查带空值的可选筛选参数导致 Golden 读取失败的问题。
++- **团队产出**　保留空参数，按业务键和属性表达图结果。B09、B10 直接遍历人物与作品的关系，S02 先按作品汇总评论再计算演员组合。后续 P0 从 `suite.yaml` 读取逻辑输入表。
++- **如何检查**　逐个核对 `output`、参数、查询文件和返回列顺序，检查写操作被拒绝、恰好达到行数上限时没有误报截断。确认测试证据图可以独立于目标 Neo4j 查询。
++- **证据**　`feb8e5b` 的 [GoldenCase](../../backend/src/main/java/com/example/datatrust/suite/GoldenCase.java)，`0b4d09c` 的 [Neo4j 执行器](../../backend/src/main/java/com/example/datatrust/executor/neo4j/)，`22cc724` 的 [12 条查询](../../packs/movie-dw/queries/neo4j/)，`27b21fb` 的[血缘实现](../../backend/src/main/java/com/example/datatrust/lineage/LineageServiceImpl.java)。P0 表声明改造见 `ac05d89`。
++
++### 4. Testing and review（测试与评审）
++
++- **目标**　验证抽样结果与已有 Golden 一致，并确认复测通过后仍可追溯原失败及其 Gate。
++- **让 AI 做的步骤**　用真实套件规划查询，在隔离容器逐格比较，补充历史问题的 HTTP 回归测试。此次再核对代码、Swagger 与真实响应，重跑全量测试并渲染 Mermaid。
++- **团队产出**　复查发现只取最新结果会丢失原失败上下文。修改为按明确的结果 ID 追溯历史证据，保留契约视角的最新结果。抽样验证只覆盖相应数据和参数，不推断全量质量。
++- **如何检查**　按[引擎说明](../engine-neo4j.md#验证)准备 `DATATRUST_NEO4J_CSV` 后运行 `mvn -o -B -ntp -f backend/pom.xml "-Dtest=*Test,*Tests,Neo4jSampleIT" verify`。本次本地复核 265 项通过，含 12 条抽样查询，失败、错误、跳过均为 0。用 `mmdc` 渲染 `backend/target/lineage-test.mmd`，SVG 含 74 个节点。
++- **证据**　`1271a8d` 的 [Neo4jSampleIT](../../backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java)，`27b21fb` 的 [LineageServiceTest](../../backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java) 与 [LineageGraphTest](../../backend/src/test/java/com/example/datatrust/lineage/LineageGraphTest.java)。本地报告生成在 `backend/target/surefire-reports/`。
++
++### 5. Delivery（交付）
++
++- **目标**　交付可复核的 M4 接口说明、模块文档与开发记录，保持运行行为和共享文件不变。
++- **让 AI 做的步骤**　按组长分工从最新主分支独立整理三个血缘接口和五个响应模型，逐条对照 Cypher 修正文档，回查 Git 证据并整理本日志。
++- **团队产出**　原 M4 功能已合入主分支。本轮补充参数、成功和错误示例，区分测试证据与 ETL 列级血缘，把自动变更检测和一键复测列为后续工作。
++- **如何检查**　逐项展开 Swagger 的 `lineage` 分组。比对 `/api-docs`，前后同为 30 条路径、35 个 HTTP 操作，模型字段及类型未变。验证未知 ID 返回 200 空结果、非法 `maxDepth` 返回 400。用独立平台库导入 `movie-dw` 并发起验收，17 条契约、33 个 LIVE 实现、24 条抽样规则通过，差异为 0，Gate 为 PASS。覆盖矩阵另有 18 格未声明。
++- **证据**　原功能合并 `bb83af6`。本轮 `fb156de` 更新 [LineageController](../../backend/src/main/java/com/example/datatrust/web/LineageController.java) 与响应模型，`98f13f1` 同步[血缘说明](../lineage.md)、[引擎说明](../engine-neo4j.md)和[查询清单](../../packs/movie-dw/queries/neo4j/README.md)。分支 `docs/m4-openapi-ai4se` 提交时待合并。
++
+ ## 2026-12-23 · PR #4 一键查询草稿
+ 
+ - Prompt 摘要为根据组长评审，以合入 P0 的 main 为基线，仅保留契约页按需生成 SQL/Cypher 草稿，单次模型调用、严格校验、人工审核，保持原验收流程。

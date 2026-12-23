@@ -1,0 +1,251 @@
+commit fb156de4117ae65fe110a0e56f49c03ab7bcbfe9
+Author:     Scilana <yipengli699@gmail.com>
+AuthorDate: Wed Dec 23 19:23:46 2026 +0800
+Commit:     Scilana <yipengli699@gmail.com>
+CommitDate: Wed Dec 23 19:23:46 2026 +0800
+
+    docs(openapi): document lineage queries, examples and evidence models
+---
+ .../example/datatrust/lineage/CoverageCell.java    | 11 +++-
+ .../example/datatrust/lineage/CoverageMatrix.java  |  4 ++
+ .../example/datatrust/lineage/ImpactResult.java    |  5 ++
+ .../example/datatrust/lineage/LineageEdgeView.java | 11 +++-
+ .../example/datatrust/lineage/LineageNodeView.java |  5 ++
+ .../example/datatrust/web/LineageController.java   | 76 ++++++++++++++++++++--
+ 6 files changed, 103 insertions(+), 9 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/CoverageCell.java b/backend/src/main/java/com/example/datatrust/lineage/CoverageCell.java
+index 3858e8d..b167473 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/CoverageCell.java
++++ b/backend/src/main/java/com/example/datatrust/lineage/CoverageCell.java
+@@ -1,5 +1,7 @@
+ package com.example.datatrust.lineage;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /**
+  * 覆盖矩阵中的一个格子：某条契约在某引擎上是否有实现、最近结果如何。
+  *
+@@ -7,5 +9,12 @@ package com.example.datatrust.lineage;
+  * @param status   最近一次结果状态；未实现时为 {@code MISSING}
+  * @param resultId 最近一次结果 ID，可为 null
+  */
+-public record CoverageCell(boolean covered, String status, Long resultId) {
++public record CoverageCell(
++        @Schema(description = "套件是否为该契约声明了此引擎的实现，与执行是否通过无关", example = "true")
++        boolean covered,
++        @Schema(description = "最近结果状态。未声明为 MISSING，已声明但无结果为 PENDING", example = "PASS")
++        String status,
++        @Schema(description = "最近一次测试结果的 ID，尚无结果时省略", example = "42")
++        Long resultId
++) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/CoverageMatrix.java b/backend/src/main/java/com/example/datatrust/lineage/CoverageMatrix.java
+index 4a575b3..c51b82f 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/CoverageMatrix.java
++++ b/backend/src/main/java/com/example/datatrust/lineage/CoverageMatrix.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.lineage;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.Collections;
+ import java.util.LinkedHashMap;
+ import java.util.List;
+@@ -13,8 +14,11 @@ import java.util.Map;
+  * @param cells     contractId → engineId → 格子
+  */
+ public record CoverageMatrix(
++        @Schema(description = "矩阵的行，按契约 ID 排列")
+         List<String> contracts,
++        @Schema(description = "矩阵的列，按套件中的引擎声明顺序去重")
+         List<String> engines,
++        @Schema(description = "先按契约 ID 再按引擎名取格子，例如 cells.B05.neo4j")
+         Map<String, Map<String, CoverageCell>> cells
+ ) {
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/ImpactResult.java b/backend/src/main/java/com/example/datatrust/lineage/ImpactResult.java
+index dfe20f3..c37f925 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/ImpactResult.java
++++ b/backend/src/main/java/com/example/datatrust/lineage/ImpactResult.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.lineage;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.List;
+ 
+ /**
+@@ -11,9 +12,13 @@ import java.util.List;
+  * @param truncated 是否因深度限制被截断
+  */
+ public record ImpactResult(
++        @Schema(description = "查询起点键，单独返回", example = "contract:B05")
+         String root,
++        @Schema(description = "按广度优先顺序排列的下游节点，不重复列出起点")
+         List<LineageNodeView> nodes,
++        @Schema(description = "遍历范围内的有向边，包含从起点出发的边")
+         List<LineageEdgeView> edges,
++        @Schema(description = "深度上限阻止了对新节点的访问时为 true", example = "false")
+         boolean truncated
+ ) {
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/LineageEdgeView.java b/backend/src/main/java/com/example/datatrust/lineage/LineageEdgeView.java
+index 284e5ac..283c1c5 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/LineageEdgeView.java
++++ b/backend/src/main/java/com/example/datatrust/lineage/LineageEdgeView.java
+@@ -1,5 +1,7 @@
+ package com.example.datatrust.lineage;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /**
+  * 血缘边的读侧视图。
+  *
+@@ -7,5 +9,12 @@ package com.example.datatrust.lineage;
+  * @param to   终点 key
+  * @param kind 边类型，见 {@link LineageEdgeKind}
+  */
+-public record LineageEdgeView(String from, String to, String kind) {
++public record LineageEdgeView(
++        @Schema(description = "有向边的起点键", example = "contract:B05")
++        String from,
++        @Schema(description = "有向边的终点键", example = "impl:B05:neo4j")
++        String to,
++        @Schema(description = "边类型，区分覆盖、执行、产出、登记问题与阻断", example = "COVERS")
++        String kind
++) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/lineage/LineageNodeView.java b/backend/src/main/java/com/example/datatrust/lineage/LineageNodeView.java
+index 9bb22f0..1ee0022 100644
+--- a/backend/src/main/java/com/example/datatrust/lineage/LineageNodeView.java
++++ b/backend/src/main/java/com/example/datatrust/lineage/LineageNodeView.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.lineage;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.Collections;
+ import java.util.LinkedHashMap;
+ import java.util.Map;
+@@ -13,9 +14,13 @@ import java.util.Map;
+  * @param metadata 附加信息，例如实现路径、状态
+  */
+ public record LineageNodeView(
++        @Schema(description = "节点键，可作为影响查询的 nodeId", example = "impl:B05:neo4j")
+         String key,
++        @Schema(description = "节点类型，取值为 table、contract、impl、run、diff、finding 或 gate", example = "impl")
+         String kind,
++        @Schema(description = "用于图中展示的名称", example = "B05:neo4j")
+         String label,
++        @Schema(description = "随节点类型变化的证据，例如实现文件路径、运行 ID 或门禁结论")
+         Map<String, Object> metadata
+ ) {
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/web/LineageController.java b/backend/src/main/java/com/example/datatrust/web/LineageController.java
+index 41f73e2..9eb0e83 100644
+--- a/backend/src/main/java/com/example/datatrust/web/LineageController.java
++++ b/backend/src/main/java/com/example/datatrust/web/LineageController.java
+@@ -3,14 +3,25 @@ package com.example.datatrust.web;
+ import com.example.datatrust.lineage.CoverageMatrix;
+ import com.example.datatrust.lineage.ImpactResult;
+ import com.example.datatrust.lineage.LineageService;
++import com.example.datatrust.web.dto.ErrorResponse;
+ import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.Parameter;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import org.springframework.web.bind.annotation.GetMapping;
+ import org.springframework.web.bind.annotation.PathVariable;
+ import org.springframework.web.bind.annotation.RequestParam;
+ import org.springframework.web.bind.annotation.RestController;
+ 
+-@Tag(name = "lineage")
++@Tag(name = "lineage", description = "测试证据血缘、覆盖矩阵与下游影响。只读平台 PostgreSQL，不要求 Neo4j 在线。")
++@ApiResponse(responseCode = "500", description = "读取或处理平台证据时发生内部错误",
++        content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class),
++                examples = @ExampleObject(value = """
++                        {"code":"INTERNAL","message":"服务内部错误","details":{},"traceId":"38ae902c"}
++                        """)))
+ @RestController
+ public class LineageController {
+     private final LineageService lineage;
+@@ -19,21 +30,72 @@ public class LineageController {
+         this.lineage = lineage;
+     }
+ 
+-    @Operation(summary = "套件的契约覆盖矩阵（契约 × 引擎，含最近结果）")
++    @Operation(summary = "查询套件的契约覆盖矩阵",
++            description = "按契约和引擎查看实现声明与最近一次结果。MISSING 表示未声明，PENDING 表示已声明但尚无结果。"
++                    + "未知套件返回空矩阵。")
++    @ApiResponse(responseCode = "200", description = "按契约 ID、引擎名两级索引的覆盖矩阵",
++            content = @Content(mediaType = "application/json", schema = @Schema(implementation = CoverageMatrix.class),
++                    examples = @ExampleObject(name = "覆盖矩阵节选", value = """
++                            {
++                              "contracts":["B03","B05"], "engines":["hive","neo4j"],
++                              "cells":{
++                                "B03":{"hive":{"covered":true,"status":"PASS","resultId":40},
++                                       "neo4j":{"covered":false,"status":"MISSING"}},
++                                "B05":{"hive":{"covered":true,"status":"PENDING"},
++                                       "neo4j":{"covered":true,"status":"PASS","resultId":42}}
++                              }
++                            }
++                            """)))
+     @GetMapping("/api/lineage/coverage/{suiteId}")
+-    public CoverageMatrix coverage(@PathVariable long suiteId) {
++    public CoverageMatrix coverage(
++            @Parameter(description = "套件导入后返回的数字 ID", example = "1")
++            @PathVariable long suiteId) {
+         return lineage.coverage(suiteId);
+     }
+ 
+-    @Operation(summary = "套件血缘的 Mermaid flowchart 定义（text/plain）")
++    @Operation(summary = "导出套件的 Mermaid 证据图",
++            description = "返回可复制到 Mermaid 渲染器的流程图源码，包含套件声明及已有的执行证据。"
++                    + "未知套件仅返回 flowchart LR 图头。")
++    @ApiResponse(responseCode = "200", description = "UTF-8 编码的 Mermaid 纯文本",
++            content = @Content(mediaType = "text/plain;charset=UTF-8", schema = @Schema(implementation = String.class),
++                    examples = @ExampleObject(name = "表与契约的关联节选", value = """
++                            flowchart LR
++                              n0["contract: B01"]
++                              n1["table: entity"]
++                              n1 -->|COVERS| n0
++                            """)))
+     @GetMapping(value = "/api/lineage/mermaid/{suiteId}", produces = "text/plain;charset=UTF-8")
+-    public String mermaid(@PathVariable long suiteId) {
++    public String mermaid(
++            @Parameter(description = "套件导入后返回的数字 ID", example = "1")
++            @PathVariable long suiteId) {
+         return lineage.toMermaid(suiteId);
+     }
+ 
+-    @Operation(summary = "查询节点的下游影响，例如 contract:B05 或 finding:9")
++    @Operation(summary = "查询节点的下游影响",
++            description = "沿下游边广度优先遍历。表、契约和实现取最新套件，执行、差异和自动登记的问题按结果 ID 追溯历史证据。"
++                    + "未知节点保留 root，节点和边列表为空。")
++    @ApiResponse(responseCode = "200", description = "下游节点、关联边和深度截断标记",
++            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ImpactResult.class),
++                    examples = @ExampleObject(name = "问题 9 阻断了运行 7 的门禁", value = """
++                            {
++                              "root":"finding:9",
++                              "nodes":[{"key":"gate:12","kind":"gate","label":"#7 BLOCK",
++                                        "metadata":{"runId":7,"decision":"BLOCK"}}],
++                              "edges":[{"from":"finding:9","to":"gate:12","kind":"BLOCKS"}],
++                              "truncated":false
++                            }
++                            """)))
++    @ApiResponse(responseCode = "400", description = "maxDepth 无法解析为非负的 32 位整数",
++            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ErrorResponse.class),
++                    examples = @ExampleObject(value = """
++                            {"code":"INVALID_REQUEST","message":"maxDepth 必须是非负整数","details":{},"traceId":"6f1c2a9b"}
++                            """)))
+     @GetMapping("/api/lineage/{nodeId}/impact")
+-    public ImpactResult impact(@PathVariable String nodeId, @RequestParam(defaultValue = "6") String maxDepth) {
++    public ImpactResult impact(
++            @Parameter(description = "起点键，例如 contract:B05、table:product 或 finding:9", example = "contract:B05")
++            @PathVariable String nodeId,
++            @Parameter(description = "最大下游深度，默认 6。0 表示不展开，负数或非法整数返回 400。", example = "6")
++            @RequestParam(defaultValue = "6") String maxDepth) {
+         int depth;
+         try {
+             depth = Integer.parseInt(maxDepth);
