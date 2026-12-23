@@ -42,6 +42,25 @@ export function getApiInfo() {
 }
 
 // ---- 契约包 ----
+const draftPath = '/api/packs/movie-dw/query-draft';
+
+export function getDraftStatus() {
+  return request(draftPath);
+}
+
+export async function downloadQueryDraft(input) {
+  const response = await fetch(draftPath, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input)
+  });
+  if (!response.ok || !response.headers.get('Content-Type')?.startsWith('application/zip')) {
+    const error = parseBody(await response.text());
+    throw new Error(error?.message || '草稿生成失败，请稍后重试。');
+  }
+  return response.blob();
+}
+
 export function listPacks() {
   return request('/api/packs');
 }

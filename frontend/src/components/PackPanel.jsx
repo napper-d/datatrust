@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import Icon from './Icon.jsx';
+import QueryDraft from './QueryDraft.jsx';
 import PackBootstrap from './PackBootstrap.jsx';
 import { Badge, Drawer } from './ui.jsx';
 
@@ -32,6 +33,7 @@ const TONE = {
 export default function PackPanel({ open, onClose, packs, onRefresh, onImport, notify }) {
   const [busy, setBusy] = useState(null);
   const [scanning, setScanning] = useState(false);
+  const [draftOpen, setDraftOpen] = useState(false);
   const [bootOpen, setBootOpen] = useState(null);
 
   const rescan = async () => {
@@ -141,10 +143,16 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
                 )}
 
                 <div className="pack-actions">
+                  {pack.id === 'movie-dw' && (
+                    <button type="button" className="btn" aria-expanded={draftOpen}
+                      onClick={() => { setBootOpen(null); setDraftOpen(!draftOpen); }}>
+                      {draftOpen ? '收起草稿' : 'AI 生成查询草稿'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => setBootOpen((current) => (current === pack.id ? null : pack.id))}
+                    onClick={() => { setDraftOpen(false); setBootOpen(bootOpen === pack.id ? null : pack.id); }}
                   >
                     <Icon name="database" size={15} />
                     {bootOpen === pack.id ? '收起装载' : hasBootstrap(pack) ? '装载数据' : '数据装载'}
@@ -159,6 +167,7 @@ export default function PackPanel({ open, onClose, packs, onRefresh, onImport, n
                   </button>
                 </div>
 
+                {pack.id === 'movie-dw' && draftOpen && <QueryDraft />}
                 {bootOpen === pack.id && (
                   <PackBootstrap pack={pack} onDone={onRefresh} notify={notify} />
                 )}

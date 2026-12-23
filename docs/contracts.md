@@ -260,6 +260,25 @@ gate:
 > 前端「数据集与契约」面板只显示一个「数据目录（ETL 仓库根目录）」输入框与「选择目录」按钮，提交时 `dataDir` 与 `etlRepo` 填同一个值（接口仍分别接受两个字段）；目录选择使用现代 `IFileOpenDialog`（`FOS_PICKFOLDERS`）。`/api/system/open-directory` 接口保留，但页面不再提供「打开目录」按钮。
 > 2026-12-22 已实现（A2）：`/api/reports/{runId}?format=json|md`，见 §9.8。每次导出都按当前数据重新渲染并覆盖 `report` 表中同一 `(run_id, format)` 行；未知运行 → 404 `NOT_FOUND`，非法 `format` → 400 `INVALID_REQUEST`（`details.allowed = ["json", "md"]`）。
 
+### 查询草稿
+
+仅适用于 movie-dw 的只读 LIVE 配置。无需模型即可使用原有导入、运行、Gate 和报告接口。
+
+| 方法 | 路径 | 返回 |
+|---|---|---|
+| GET | `/api/packs/movie-dw/query-draft` | 仅返回 `{"enabled":true}` 或 `{"enabled":false}`，表示后端是否配置密钥与模型 |
+| POST | `/api/packs/movie-dw/query-draft` | 成功返回内存中的 `application/zip`，校验、模型或预检失败返回 HTTP 400 与 `INVALID_REQUEST` |
+
+请求示例
+
+```json
+{"requirement":"统计电影总数，按作品 ID 去重，输出 movie_count","engines":["postgres","hive","neo4j"]}
+```
+
+- 需求 1 至 1000 字，至少选一个引擎且不可重复。后端只向 DeepSeek 提交需求、固定生成规则及实时结构与白名单相交后的标识符和允许的连接关系。不得在需求中输入敏感数据。无抽样、无连接配置传输。每次提交调用一次模型，超时 45 秒，失败不自动重试。
+- 严格解析 JSON 的 `title`、`columns`、`keys`、`queries`。每个引擎一条只读 SELECT 或 MATCH，输出别名和顺序一致，必须有 LIMIT 1 至 500。多行需按比较键稳定排序。仅支持简单聚合、过滤和白名单内连接，最多四次 JOIN 或四跳。所有语句通过校验后逐库 EXPLAIN，单次 15 秒，预检不执行被测查询，也无法证明业务语义正确。
+- ZIP 含 `queries/<engine>/<id>.sql` 或 `.cypher`、`suite.yaml` 片段与 `README.md`。表依赖取自解析结果，仅选 Neo4j 时使用标签与关系名。草稿没有运行记录，不写 pack、不生成 Golden、不导入、不触发 Gate。核对血缘和口径后复制文件，追加用例到 suite.cases，按 golden 路径提供独立参考值后再校验、导入。禁止用被测查询的输出充当 Golden。
+
 ### 错误模型
 
 ```json

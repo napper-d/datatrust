@@ -29,6 +29,26 @@ class Neo4jQueryExecutorTest {
             new Neo4jQueryExecutor(connections, new ExecutorProperties(0, 0));
 
     @Test
+    void draftPreflightRollsBackWithoutExecutingTheQuery() {
+        when(connections.driver("neo4j")).thenReturn(driver);
+        var session = mock(Session.class);
+        var tx = mock(org.neo4j.driver.Transaction.class);
+        var result = mock(org.neo4j.driver.Result.class);
+        var summary = mock(org.neo4j.driver.summary.ResultSummary.class);
+        String body = "MATCH (e:Entity) RETURN count(*) AS n LIMIT 1";
+        when(driver.session(any(SessionConfig.class))).thenReturn(session);
+        when(session.beginTransaction(any(TransactionConfig.class))).thenReturn(tx);
+        when(tx.run("EXPLAIN\n"+body, Map.of())).thenReturn(result);
+        when(result.consume()).thenReturn(summary);
+        when(summary.queryType()).thenReturn(org.neo4j.driver.summary.QueryType.READ_ONLY);
+        executor.explain(new QueryRequest("DRAFT","neo4j","CYPHER",body,Map.of(),15000,128));
+        verify(tx).run("EXPLAIN\n"+body, Map.of());
+        verify(tx).rollback();
+        verify(tx).close();
+        org.mockito.Mockito.verifyNoMoreInteractions(tx);
+    }
+
+    @Test
     void passesReadModeAndTimeoutToDriverAndClosesSessionOnFailure() {
         when(connections.driver("neo4j")).thenReturn(driver);
         Session session = mock(Session.class);
