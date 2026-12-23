@@ -1,6 +1,10 @@
 # queries/hive — Hive / Spark 查询实现
 
 > Owner：**M3** ｜ 数量：**10 条**
+>
+> 验证（2026-12-23 复核）：2026-12-22 Docker `datatrust-spark`（Spark 3.5.1）+ sample 装载后，运行 #13 的
+> 10 条 Hive 查询全部 `LIVE` / `PASS`；2026-12-17/18 在真实 Spark 3.5.10 上录制（10/10 golden match，
+> fixture 为 `RECORDED`）。实测边界、方言坑与未验证项见 [`docs/engine-hive.md`](../../../../docs/engine-hive.md)。
 
 ## 文件
 

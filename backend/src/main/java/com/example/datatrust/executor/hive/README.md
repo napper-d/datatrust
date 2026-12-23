@@ -2,10 +2,14 @@
 
 > Owner：**M3**
 
-> 状态（2026-12-17）：已实现 `HiveQueryExecutor`（live JDBC + demoMode=fixture 委托）、
+> 状态（2026-12-23）：已实现 `HiveQueryExecutor`（live JDBC + demoMode=fixture 委托）、
 > `HiveSql`（只读校验 + `{name}` 安全渲染）、`HiveSchemaIntrospector`。
-> 10 条 SQL 已交付、真实 Spark 3.5.10 录制 10 个 recorded fixture 并 10/10 golden match；
-> **Java → HiveServer2 live 未在本机实测**，见 [`docs/engine-hive.md`](../../../../../../../../../docs/engine-hive.md)。
+> 10 条 SQL 已交付、真实 Spark 3.5.10 录制 10 个 recorded fixture 并 10/10 golden match。
+> 2026-12-22 用 Docker compose 的 `datatrust-spark`（Spark 3.5.1 Thrift Server）+ sample 装载后，
+> 真实运行 #13 的 **10 条 Hive 查询全部 `LIVE` / `PASS`**；2026-12-18 也用本机 PySpark
+> `HiveThriftServer2` 验证过 B01（`LIVE`、120 行）；`HiveSchemaIntrospector` 连真实 Hive 列出 10 张表。
+> Hive JDBC 从 4.0.1 换为 3.1.3 standalone（4.0.1 的 StAX service 条目失效，Hibernate 起不来）。
+> 详细实测边界、未验证清单见 [`docs/engine-hive.md`](../../../../../../../../../docs/engine-hive.md) §4/§9。
 
 ## 职责
 

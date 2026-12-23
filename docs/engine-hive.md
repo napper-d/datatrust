@@ -1,6 +1,6 @@
 # Hive / Spark 引擎说明
 
-> Owner：M3 ｜ 更新：2026-12-22 ｜ 状态：**执行器 / 10 条 SQL / recorded fixtures 已交付；Docker `datatrust-spark` + sample 装载已实测**
+> Owner：M3 ｜ 更新：2026-12-23 ｜ 状态：**执行器 / 10 条 SQL / recorded fixtures 已交付；Docker `datatrust-spark` + sample 装载已实测**
 > fixture 回放证据来自真实 Spark 3.5.10 执行（见 §5）；HiveServer2 live 路径已用本机 PySpark 验证 B01，
 > 2026-12-22 起 Docker compose 的 `datatrust-spark` 装载 sample 后，真实运行 #13 的 10 条 Hive 查询全部 `LIVE` / `PASS`。
 > 关联：[tasks/m3.md](tasks/m3.md)、[orchestration.md](orchestration.md)、[ADR-0004](decisions/ADR-0004-hive-fixture.md)
@@ -24,14 +24,16 @@
   > 却保留了指向旧类名 `com.ctc.wstx.stax.WstxEventFactory` 的 `META-INF/services/javax.xml.stream.*`；
   > Hibernate 建 EntityManagerFactory 时 ServiceLoader 报 provider not found，整个 Spring 上下文起不来。
   > 3.1.3 standalone 的 service 条目与未 relocate 的 `com/ctc/wstx/stax/WstxEventFactory.class` 一致，
-  > 切换后上下文加载与全量测试通过（合并 `main` 后为 207 tests）。live 连接兼容性仍未实测（见 §9）。
+> 切换后上下文加载与全量测试通过（合并 `main` 后为 207 tests）；2026-12-22 已与 Docker `datatrust-spark`
+> （Spark 3.5.1 Thrift Server）实测 10 条 live 查询全部通过（见 §4/§9）。
 - 2026-12-11 M1 的环境冒烟（HiveServer2 可连、CREATE/INSERT/SELECT/DROP 返回 3/6）见 git 历史与
   `docs/ai4se/m1.md`。
 - 2026-12-18 M3 live 验证：本机 PySpark 3.5.10 启动 `HiveThriftServer2`（`localhost:10000`，catalog 指向
   ETL `sample_dw` 副本），真实 Spring 上下文的 `HiveQueryExecutor` 用 Hive JDBC 3.1.3 执行 B01 返回
   `evidence=LIVE, rows=120, columns=[year, entity_count]`；`HiveSchemaIntrospector` 列出 `movie_dw` 的 10 张表。
   该次验证走本机 Spark master `local[4]`，**没有启动 Docker `datatrust-spark`**（`apache/spark:3.5.1`
-  从当前镜像源拉取返回 403）。
+  从当前镜像源拉取返回 403）。2026-12-22 已补齐镜像并启动 compose 的 `datatrust-spark`，
+  sample 装载后运行 #13 的 10 条 Hive 查询全部 `LIVE / PASS`（见 §4/§9）。
 
 ## 2. 查询范围（10 条）
 
