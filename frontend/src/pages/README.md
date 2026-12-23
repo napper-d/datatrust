@@ -1,22 +1,16 @@
-# pages · 页面清单
+# 页面清单
 
-> 6 个页面全部调用真实 REST API，数据映射在 `src/data/adapters.js`，加载逻辑在 `src/data/usePlatform.js`。
-> 代码 owner 统一为 **M1**；reviewer 只审数据形状与业务口径。
+M1 维护前端。旧版页面链接仍可使用。
 
-| 页面 | 路由（hash） | 代码 owner | 领域 reviewer | 依赖 API |
+| 页面 | 路由 | 兼容链接 | 领域审核 | 数据来源 |
 |---|---|---|---|---|
-| 概览 | `#overview` | M1 | M1 | `/api/runs`、`/api/issues`、`/api/gates/{runId}` |
-| 运行 | `#runs` | M1 | M3 | `/api/runs`、`/api/runs/{id}/results` |
-| 差异 | `#diff` | M1 | M2 | `/api/runs/{id}/diff` |
-| 证据 | `#evidence` | M1 | M1 | `/api/runs/{id}/results`、`/assertions`、`/api/gates/{runId}` |
-| 发现 | `#findings` | M1 | M1 | `/api/issues`、`POST /api/issues`、`/api/issues/{id}/events`、`PATCH /api/issues/{id}` |
-| 覆盖 | `#lineage` | M1 | M4 | `/api/suites/{id}/cases`、`/runs`、`/results`、`/issues`、`/gates/{runId}` |
+| 测试报告 | `#report` | `#overview` | M1 | 运行、用例、规则与验收结果 |
+| 运行记录 | `#runs` | 同左 | M3 | 最近 20 次运行及各库查询耗时 |
+| 结果对比 | `#compare` | `#diff` | M2 | 结果、差异样本、查询明细和当前参考文件 |
+| 覆盖分析 | `#coverage` | | M4 | 用例表清单、数据库配置与选中运行的结果 |
+| 完整关系图 | `#graph` | `#lineage` | M4 | 套件覆盖、影响分析和 Mermaid 导出 |
+| 质量检查 | `#rules` | `#evidence` | M1 | 查询、断言与验收结果 |
+| 问题跟踪 | `#issues` | `#findings` | M1 | 问题和状态变更记录 |
+| 数据管理 | `#data` | | M1 | 数据包、导入、装载任务 |
 
-## 约定
-
-- 先做表格，再做可视化；不阻塞主流程。
-- 所有页面必须能处理空数据、加载中、错误三种状态。
-- 不在前端做比较或归一化，结果以后端为准。
-- 后端尚未提供的字段一律降级为 `—` 或空态，不在前端伪造数据。
-- 文案口径：被测对象是 ETL 的查询实现，产出是验收证据；表只作为血缘背景，不做 7×24 数据质量监控。
-- 改字段先改 `adapters.js`，并同步 `docs/contracts.md` §9.6。
+页面直接调用 [REST 接口](../../../docs/contracts.md)，处理加载中、无数据和失败状态。数据库返回的行数、参考答案和验收结论分别展示。

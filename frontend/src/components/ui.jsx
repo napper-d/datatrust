@@ -181,7 +181,7 @@ export function ScoreRing({ value, label = '验收评分' }) {
   return (
     <div className="score-ring" style={{ '--score': `${value * 3.6}deg` }}>
       <div className="score-ring-inner">
-        <strong>{value}</strong>
+        <strong>{value??'—'}</strong>
         <span>{label}</span>
       </div>
     </div>

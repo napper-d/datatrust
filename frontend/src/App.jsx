@@ -1,545 +1,487 @@
-import { useCallback, useEffect, useState } from 'react';
-import Icon from './components/Icon.jsx';
-import PackPanel from './components/PackPanel.jsx';
-import { Modal, Toast } from './components/ui.jsx';
-import { usePlatform } from './data/usePlatform.js';
-import Overview from './pages/Overview.jsx';
-import Runs from './pages/Runs.jsx';
-import Diff from './pages/Diff.jsx';
-import Evidence from './pages/Evidence.jsx';
-import Findings from './pages/Findings.jsx';
-import Lineage from './pages/Lineage.jsx';
-
-const NAV_GROUPS = [
-  {
-    label: '工作台',
-    items: [{ key: 'overview', label: '概览', icon: 'grid' }]
-  },
-  {
-    label: '测试',
-    items: [
-      { key: 'runs', label: '运行', icon: 'play' },
-      { key: 'diff', label: '差异', icon: 'columns' },
-      { key: 'evidence', label: '证据', icon: 'shield' }
-    ]
-  },
-  {
-    label: '治理',
-    items: [
-      { key: 'findings', label: '发现', icon: 'alert', countKey: 'findings' },
-      { key: 'lineage', label: '覆盖', icon: 'branch' }
-    ]
-  }
-];
-
-const PAGE_LABEL = {
-  overview: '概览',
-  runs: '运行',
-  diff: '差异',
-  evidence: '证据',
-  findings: '发现',
-  lineage: '覆盖'
+import { useEffect, useState, useRef } from 'react';
+import {
+  FileChartColumn,
+  History,
+  GitCompareArrows,
+  Network,
+  ChevronDown,
+  Database,
+  ShieldCheck,
+  CircleDot,
+  Sparkles,
+  Plus,
+  Download,
+  Menu,
+  RefreshCw
+} from 'lucide-react';
+import { usePlatform } from './data/usePlatform';
+import { PlatformContext, useApp } from './report/context';
+import { buildGroups, finished, problem } from './report/model';
+import { RunPicker, Empty } from './report/Controls';
+import { Logo } from './report/art';
+import { Modal, Drawer, Toast } from './components/ui';
+import NewRunModal from './components/NewRun';
+import PackPanel from './components/PackPanel';
+import QueryDraft from './components/QueryDraft';
+import { exportReport } from './api/client';
+import { RunDrawer } from './pages/Runs';
+import Report from './pages/Overview';
+import Records from './report/History';
+import Compare from './report/Compare';
+import Coverage from './report/Coverage';
+import Findings from './pages/Findings';
+import Evidence from './pages/Evidence';
+import Lineage from './pages/Lineage';
+const pages = {
+  report: ['测试报告', FileChartColumn],
+  runs: ['运行记录', History],
+  compare: ['结果对比', GitCompareArrows],
+  coverage: ['覆盖分析', Network],
+  rules: ['质量检查', ShieldCheck],
+  issues: ['问题跟踪', CircleDot],
+  data: ['数据管理', Database],
+  graph: ['完整关系图', Network]
 };
-
-const PAGE_KEYS = Object.keys(PAGE_LABEL);
-
-const TRIGGERS = [
-  { value: 'manual', label: '人工验收' },
-  { value: 'ci', label: 'CI 触发' },
-  { value: 'contract_change', label: '契约变更' }
-];
-
-function initialPage() {
-  const key = window.location.hash.replace('#', '');
-  return PAGE_KEYS.includes(key) ? key : 'overview';
-}
-
-function NewRunModal({ open, onClose, onCreate, suites, latestRun, busy }) {
-  const [suiteId, setSuiteId] = useState('');
-  const [trigger, setTrigger] = useState('manual');
-  const [sutBuild, setSutBuild] = useState('');
-  const [sutCommit, setSutCommit] = useState('');
-
+const keys = Object.keys(pages);
+const aliases = {
+  overview: 'report',
+  diff: 'compare',
+  lineage: 'graph',
+  evidence: 'rules',
+  findings: 'issues'
+};
+function Header() {
+  const { page, go, open, p, refreshing, refresh, active: currentCase } = useApp();
+  const issues = p.issues.filter((x) => ['OPEN', 'FIXING'].includes(x.status));
+  const [expanded, set] = useState(false);
+  const ref = useRef(null);
   useEffect(() => {
-    if (!open) return;
-    setSuiteId(String(suites[0]?.id ?? ''));
-    setTrigger('manual');
-    setSutBuild(latestRun?.sutBuild ?? 'etl-local');
-    setSutCommit(latestRun?.sutCommit ?? 'working');
-  }, [open, suites, latestRun]);
-
-  const suite = suites.find((item) => String(item.id) === suiteId) ?? suites[0] ?? null;
-  const contractVersion = suite ? `${suite.name}@${suite.version}` : '—';
-
+    function outside(e) {
+      if (!ref.current?.contains(e.target) || e.key === 'Escape') set(false);
+    }
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', outside);
+    document.addEventListener('focusin', outside);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', outside);
+      document.removeEventListener('focusin', outside);
+    };
+  }, []);
+  useEffect(() => set(false), [page]);
+  const hasDiff = p.diffs.length > 0;
+  function navLink(p) {
+    const [label, Icon] = pages[p],
+      selected = page === p || (page === 'graph' && p === 'coverage');
+    return (
+      <button
+        key={p}
+        className={selected ? 'hot' : ''}
+        onClick={() => {
+          set(false);
+          p === 'data' ? open('data') : go(p);
+        }}
+        aria-current={selected ? 'page' : undefined}
+      >
+        <Icon />
+        {label}
+        {p === 'compare' && hasDiff && <i className="dot" />}
+        {p === 'issues' && !!issues.length && <small>{issues.length}</small>}
+      </button>
+    );
+  }
   return (
-    <Modal
-      open={open}
-      title="新建验收运行"
-      sub="运行绑定契约版本与被测构建；创建 test_run 后投递到 quality.run.queue，由消费者异步执行。"
-      onClose={onClose}
-      footer={
-        <>
-          <button type="button" className="btn" onClick={onClose}>
-            取消
+    <header className="mast">
+      <div className="mast-inner">
+        <button className="logo" onClick={() => go('report')} aria-label="DataTrust 首页">
+          <Logo />
+          <strong>DataTrust</strong>
+        </button>
+        <div className="major">{keys.slice(0, 4).map(navLink)}</div>
+        <div className="dropdown" ref={ref}>
+          <button
+            aria-label="更多功能"
+            className={'more-trigger ' + (keys.slice(4, 7).includes(page) ? 'hot' : '')}
+            aria-expanded={expanded}
+            onClick={() => set(!expanded)}
+          >
+            <span>更多</span>
+            <ChevronDown />
+            <Menu />
+          </button>
+          {expanded && <div className="pop">{keys.slice(4, 7).map(navLink)}</div>}
+        </div>
+        <div className="mast-actions">
+          <button
+            className="refresh"
+            aria-label="刷新数据"
+            title="刷新数据"
+            disabled={refreshing}
+            onClick={refresh}
+          >
+            <RefreshCw className={refreshing ? 'spin' : ''} size={17} />
           </button>
           <button
-            type="button"
-            className="btn primary"
-            disabled={!suite || busy}
+            className="launch-ai"
             onClick={() =>
-              onCreate({ suiteId: suite?.id, trigger, contractVersion, sutBuild, sutCommit })
+              open(
+                'draft',
+                p.suite?.name === 'movie-dw' && (page === 'compare' || page === 'coverage')
+                  ? currentCase
+                  : undefined
+              )
             }
           >
-            <Icon name="zap" size={16} />
-            {busy ? '提交中…' : '启动验收'}
+            <Sparkles size={18} />
+            AI 写查询
           </button>
-        </>
-      }
-    >
-      <label className="form-field">
-        <span>测试套件</span>
-        <select value={suiteId} onChange={(event) => setSuiteId(event.target.value)}>
-          {suites.length === 0 && <option value="">尚未导入套件</option>}
-          {suites.map((item) => (
-            <option value={String(item.id)} key={item.id}>
-              {item.name}（{item.cases} 用例 / {item.implementations} 实现）
-            </option>
-          ))}
-        </select>
-      </label>
-
-      <div className="form-row">
-        <label className="form-field">
-          <span>契约版本</span>
-          <input value={contractVersion} readOnly />
-        </label>
-        <label className="form-field">
-          <span>被测构建</span>
-          <input
-            value={sutBuild}
-            onChange={(event) => setSutBuild(event.target.value)}
-            placeholder="etl-2026.12.10"
-          />
-        </label>
-      </div>
-
-      <label className="form-field">
-        <span>被测提交</span>
-        <input
-          value={sutCommit}
-          onChange={(event) => setSutCommit(event.target.value)}
-          placeholder="a1b2c3d"
-        />
-      </label>
-
-      <div className="form-field">
-        <span>触发方式</span>
-        <div className="radio-row">
-          {TRIGGERS.map((item) => (
-            <label className={trigger === item.value ? 'active' : ''} key={item.value}>
-              <input
-                type="radio"
-                name="trigger"
-                value={item.value}
-                checked={trigger === item.value}
-                onChange={() => setTrigger(item.value)}
-              />
-              {item.label}
-            </label>
-          ))}
         </div>
       </div>
-
-      <div className="callout">
-        <Icon name="zap" size={16} />
-        <span>
-          提交后先落库并提交事务，再发送 JMS 消息；消费端以 runId 幂等处理。运行记录绑定契约版本与被测构建，作为本次验收的证据。
-        </span>
-      </div>
-    </Modal>
+    </header>
   );
 }
-
-function Loading() {
+function PageTitle() {
+  const { page, open, p, run } = useApp();
   return (
-    <div className="page">
-      <div className="empty-state">
-        <Icon name="refresh" size={22} />
-        <strong>正在加载平台数据</strong>
-        <span>读取套件、运行与问题台账…</span>
+    <div className="title-row">
+      <div className="page-title">
+        <h1>{pages[page][0]}</h1>
+        <i />
+        <span className="b-dataset">{p.dataset.name === 'movie-dw' ? '电影数据仓库' : p.dataset.name}</span>
+        {['report', 'compare', 'coverage', 'rules', 'tests'].includes(page) && <RunPicker />}
+      </div>
+      <div className="row actions">
+        {run && ['report', 'rules'].includes(page) && (
+          <button className="btn" onClick={() => open('export')}>
+            <Download />
+            导出报告
+          </button>
+        )}
+        {p.suites.length > 0 && ['report', 'runs'].includes(page) && (
+          <button className="btn primary" onClick={() => open('run')}>
+            <Plus />
+            新建测试
+          </button>
+        )}
       </div>
     </div>
   );
 }
 
-function ErrorState({ message, onRetry }) {
-  return (
-    <div className="page">
-      <div className="empty-state">
-        <Icon name="alert" size={22} />
-        <strong>无法连接后端 API</strong>
-        <span className="mono">{message}</span>
-        <button type="button" className="btn primary" onClick={onRetry}>
-          <Icon name="refresh" size={16} />
-          重试
-        </button>
-      </div>
-    </div>
-  );
-}
-
-export default function App() {
-  const platform = usePlatform();
-  const {
-    loading,
-    error,
-    suites,
-    runs,
-    issues,
-    dataset,
-    trend,
-    engines,
-    coverage,
-    fetchImpact,
-    fetchMermaid,
-    packs,
-    loadPacks,
-    importPack,
-    selectedRun,
-    setSelectedRunId,
-    runRows,
-    diffs,
-    assertions,
-    gate,
-    refresh,
-    reload,
-    createRun,
-    patchIssue,
-    createIssue,
-    evaluateGate
-  } = platform;
-
-  const [active, setActive] = useState(initialPage);
-  const [runModal, setRunModal] = useState(false);
-  const [packOpen, setPackOpen] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [creating, setCreating] = useState(false);
+function Workspace({ detail }) {
+  const { p, run, page, open, go, notify, active, select, selectRun, openRun } = useApp();
   const [evaluating, setEvaluating] = useState(false);
-  const [toast, setToast] = useState(null);
-
-  const navigate = useCallback((key) => {
-    setActive(key);
-    if (window.location.hash !== `#${key}`) {
-      window.location.hash = key;
-    }
-  }, []);
-
-  useEffect(() => {
-    const onHashChange = () => {
-      const key = window.location.hash.replace('#', '');
-      if (PAGE_KEYS.includes(key)) setActive(key);
-    };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
-
-  const notify = useCallback((message, tone = 'info') => {
-    setToast({ id: Date.now(), message, tone });
-  }, []);
-
-  useEffect(() => {
-    if (!toast) return undefined;
-    const timer = window.setTimeout(() => setToast(null), 3600);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
-
-  const openRun = (id) => {
-    const run = runs.find((item) => item.id === id || item.runId === id);
-    setSelectedRunId(run?.runId ?? id);
-    setDrawerOpen(true);
-    navigate('runs');
-  };
-
-  const handleCreateRun = async (payload) => {
-    setCreating(true);
-    try {
-      const created = await createRun(payload);
-      setRunModal(false);
-      setDrawerOpen(true);
-      navigate('runs');
-      notify(`已创建 ${created.id}，等待执行`, 'info');
-    } catch (err) {
-      notify(`创建失败：${err.message}`, 'error');
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const handleEvaluate = async () => {
-    if (!selectedRun) return;
+  const evaluate = async () => {
     setEvaluating(true);
     try {
-      const result = await evaluateGate(selectedRun.runId);
-      notify(`Gate 已重新评估：${result.decision}`, 'success');
+      await p.evaluateGate(run.runId);
+      notify('验收结果已更新', 'success');
     } catch (err) {
-      notify(`评估失败：${err.message}`, 'error');
+      notify(err.message, 'error');
     } finally {
       setEvaluating(false);
     }
   };
-
-  const handlePatchIssue = async (issue, status) => {
+  async function patch(issue, status) {
     try {
-      await patchIssue(issue.issueId, status);
-      notify(`${issue.id} 已更新为 ${status}`, 'success');
-    } catch (err) {
-      notify(`更新失败：${err.message}`, 'error');
+      await p.patchIssue(issue.issueId, status);
+      notify('问题状态已更新', 'success');
+    } catch (e) {
+      notify(e.message, 'error');
     }
-  };
-
-  const handleCreateIssue = async (payload) => {
-    const created = await createIssue(payload);
-    notify(`已登记问题 #${created.id}`, 'success');
-    return created;
-  };
-
-  const openFindingCount = issues.filter((item) => ['OPEN', 'FIXING'].includes(item.status)).length;
-
-  const content = () => {
-    if (loading) return <Loading />;
-    if (error) return <ErrorState message={error} onRetry={reload} />;
-    if (active === 'overview') {
-      return (
-        <Overview
-          runs={runs}
-          issues={issues}
-          dataset={dataset}
-          gate={gate}
-          engines={engines}
-          assertions={assertions}
-          trend={trend}
-          datasetStats={[]}
-          onOpenRun={openRun}
-          onNavigate={navigate}
-        />
-      );
-    }
-    if (active === 'runs') {
-      return (
-        <Runs
-          runs={runs}
-          caseCatalog={platform.cases}
-          engines={engines}
-          runRows={runRows}
-          selectedRun={selectedRun}
-          drawerOpen={drawerOpen}
-          onSelectRun={(id) => {
-            setSelectedRunId(id);
-            setDrawerOpen(true);
-          }}
-          onCloseRun={() => setDrawerOpen(false)}
-          onRefresh={async () => {
-            await refresh();
-            notify('运行列表已刷新', 'info');
-          }}
-          notify={notify}
-          onNavigate={navigate}
-        />
-      );
-    }
-    if (active === 'diff') {
-      return (
-        <Diff
-          run={selectedRun}
-          runs={runs}
-          diffs={diffs}
-          engines={engines}
-          onSelectRun={setSelectedRunId}
-          notify={notify}
-          onNavigate={navigate}
-        />
-      );
-    }
-    if (active === 'evidence') {
-      return (
-        <Evidence
-          run={selectedRun}
-          assertions={assertions}
-          gate={gate}
-          evaluating={evaluating}
-          onEvaluate={handleEvaluate}
-          notify={notify}
-          onNavigate={navigate}
-        />
-      );
-    }
-    if (active === 'findings') {
-      return (
-        <Findings
-          items={issues}
-          cases={platform.cases}
-          run={selectedRun}
-          onPatch={handlePatchIssue}
-          onCreate={handleCreateIssue}
-          notify={notify}
-        />
-      );
-    }
-    if (active === 'lineage') {
-      return (
-        <Lineage
-          caseCatalog={platform.cases}
-          dataset={dataset}
-          engines={engines}
-          initialRuns={runs}
-          issues={issues}
-          coverage={coverage}
-          onLoadImpact={fetchImpact}
-          onFetchMermaid={fetchMermaid}
-          notify={notify}
-          onNavigate={navigate}
-          onOpenRun={openRun}
-        />
-      );
-    }
-    return null;
-  };
-
-  return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark">
-            <Icon name="shield" size={21} />
-          </div>
-          <div className="brand-text">
-            <strong>DataTrust</strong>
-            <span>conformance evidence</span>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          className="workspace"
-          aria-label={`${dataset.name}：${dataset.cases} cases · ${dataset.implementations} impls`}
-          title="数据集与契约：文件放哪、现在差什么"
-          onClick={() => setPackOpen(true)}
-        >
-          <span className="workspace-icon">
-            <Icon name="database" size={16} />
-          </span>
-          <span className="workspace-main">
-            <strong>{dataset.name}</strong>
-            <small>
-              {dataset.cases} cases · {dataset.implementations} impls
-            </small>
-          </span>
-          <Icon name="chevronDown" size={14} />
-        </button>
-
-        <nav className="nav">
-          {NAV_GROUPS.map((group) => (
-            <div className="nav-group" key={group.label}>
-              <span className="nav-label">{group.label}</span>
-              {group.items.map((item) => (
-                <button
-                  type="button"
-                  key={item.key}
-                  className={`nav-item ${active === item.key ? 'active' : ''}`}
-                  aria-label={item.label}
-                  title={item.label}
-                  onClick={() => navigate(item.key)}
-                >
-                  <Icon name={item.icon} size={17} />
-                  <span>{item.label}</span>
-                  {item.countKey === 'findings' && openFindingCount > 0 && (
-                    <span className="nav-count">{openFindingCount}</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          ))}
-        </nav>
-
-        <div className="sidebar-foot">
-          <div className="env-card">
-            <div className="env-head">
-              <span>契约 {dataset.contractVersion}</span>
-              <span className="env-state">
-                <i className="dot ok" /> {engines.filter((engine) => engine.status === 'UP').length} /{' '}
-                {engines.length}
-              </span>
-            </div>
-            {engines.map((engine) => (
-              <div className="env-row" key={engine.id}>
-                <i className="dot" style={{ background: engine.color }} />
-                <span>{engine.name}</span>
-                <em>{engine.mode === 'FIXTURE' ? 'fixture' : engine.latency}</em>
-              </div>
-            ))}
-          </div>
-          <div className="api-foot">
-            <span className={`dot ${error ? 'bad' : 'ok'}`} />
-            <span>API {error ? 'OFFLINE' : 'UP'}</span>
-            <span className="api-ver">v0.1.0 · local</span>
-          </div>
-        </div>
-      </aside>
-
-      <div className="main">
-        <header className="topbar">
-          <div className="topbar-left">
-            <span className="crumb-chip">
-              <Icon name="database" size={14} />
-              {dataset.name}
-            </span>
-            <span className="crumb-sep">/</span>
-            <span className="crumb-current">{PAGE_LABEL[active]}</span>
-          </div>
-          <div className="topbar-right">
-            <span className={`health-pill ${error ? 'bad' : 'ok'}`}>
-              <i className={`dot ${error ? 'bad' : 'ok'}`} />
-              API {error ? 'OFFLINE' : 'UP'}
-            </span>
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="刷新数据"
-              title="刷新数据"
-              onClick={async () => {
-                await refresh();
-                notify('数据已刷新', 'info');
-              }}
-            >
-              <Icon name="refresh" size={17} />
-            </button>
-            <button type="button" className="btn primary" onClick={() => setRunModal(true)}>
-              <Icon name="plus" size={16} />
-              新建运行
-            </button>
-          </div>
-        </header>
-
-        <main className="content">{content()}</main>
+  }
+  if (p.loading || (!p.ready && !p.error))
+    return (
+      <div className="loading" role="status">
+        正在读取测试数据…
       </div>
-
-      <NewRunModal
-        open={runModal}
-        onClose={() => setRunModal(false)}
-        onCreate={handleCreateRun}
-        suites={suites}
-        latestRun={runs[0]}
-        busy={creating}
-      />
-      <PackPanel
-        open={packOpen}
-        onClose={() => setPackOpen(false)}
-        packs={packs}
-        onRefresh={loadPacks}
-        onImport={importPack}
-        notify={notify}
-      />
-      <Toast toast={toast} />
-    </div>
+    );
+  if (p.error)
+    return (
+      <Empty title="暂时无法读取数据" sub={p.error}>
+        <button className="btn" onClick={p.reload}>
+          重试
+        </button>
+      </Empty>
+    );
+  const initialIssue = p.issues.find((i) => i.issueId === Number(detail))?.id;
+  const noData = !run && !['issues', 'graph', 'coverage'].includes(page);
+  return (
+    <>
+      {['report', 'runs', 'compare', 'coverage'].includes(page) && <PageTitle />}
+      {noData ? (
+        <Empty
+          title="暂无测试记录"
+          sub={p.suites.length ? '新建测试后可在这里查看结果。' : '请先导入测试数据包。'}
+        >
+          <button className="btn" onClick={() => open('data')}>
+            数据管理
+          </button>
+        </Empty>
+      ) : (
+        <>
+          {page === 'report' && <Report key={run.runId} />}
+          {page === 'runs' && <Records />}
+          {page === 'compare' && (p.cases.length ? <Compare /> : <Empty title="暂无用例" />)}
+          {page === 'coverage' &&
+            (p.cases.length ? (
+              <Coverage />
+            ) : (
+              <Empty title="暂无用例">
+                <button className="btn" onClick={() => open('data')}>
+                  数据管理
+                </button>
+              </Empty>
+            ))}
+          {['rules', 'issues', 'graph'].includes(page) && (
+            <div className="support">
+              {page !== 'graph' && <RunPicker />}
+              {page === 'rules' && (
+                <Evidence
+                  key={run.runId}
+                  run={run}
+                  assertions={p.assertions}
+                  gate={p.gate}
+                  evaluating={evaluating}
+                  onEvaluate={evaluate}
+                  onIssue={(id) => go('issues/' + (p.issues.find((i) => i.id === id)?.issueId ?? ''))}
+                  onRegister={(id) => {
+                    select(id);
+                    go(id ? 'issues/new' : 'issues/create');
+                  }}
+                  notify={notify}
+                  onNavigate={go}
+                />
+              )}
+              {page === 'issues' && (
+                <Findings
+                  key={detail}
+                  items={p.issues}
+                  cases={p.cases}
+                  startCreating={detail === 'create'}
+                  initialCase={detail === 'new' ? active : null}
+                  initialIssue={initialIssue}
+                  run={run}
+                  onPatch={patch}
+                  onCreate={async (data) => {
+                    const created = await p.createIssue(data);
+                    notify('问题已登记', 'success');
+                    return created;
+                  }}
+                  notify={notify}
+                />
+              )}
+              {page === 'graph' && (
+                <>
+                  <button className="link" onClick={() => go('coverage')}>
+                    ← 返回覆盖分析
+                  </button>
+                  <Lineage
+                    caseCatalog={p.cases}
+                    dataset={p.dataset}
+                    engines={p.engines}
+                    initialRuns={p.runs.filter((r) => r.suiteId === p.suite?.id)}
+                    issues={p.issues}
+                    initialCase={active}
+                    coverage={p.coverage}
+                    onLoadImpact={p.fetchImpact}
+                    onFetchMermaid={p.fetchMermaid}
+                    notify={notify}
+                    onSelectCase={select}
+                    onNavigate={(target, id) => {
+                      if (id && p.runs.some((r) => r.runId === Number(id))) selectRun(Number(id));
+                      go(target);
+                    }}
+                    onOpenRun={openRun}
+                  />
+                </>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+export default function App() {
+  const p = usePlatform(),
+    { runs, selectedRun: run, cases, selectedResults: rows } = p;
+  const [hash, navigate] = useState(location.hash);
+  const [route, detail] = hash.slice(1).split('/');
+  const page =
+    (Object.hasOwn(aliases, route) ? aliases[route] : null) ||
+    (keys.includes(route) && route !== 'data' ? route : 'report');
+  const [toast, setToast] = useState(null),
+    [modal, show] = useState(null),
+    [chosen, select] = useState(null);
+  const [refreshing, setRefreshing] = useState(false),
+    [pending, setPending] = useState(false);
+  const open = (kind, id) => show({ kind, id }),
+    close = () => show(null);
+  const notify = (message, tone = 'info') => setToast({ message, tone, id: Date.now() });
+  useEffect(() => {
+    if (toast) {
+      const t = setTimeout(() => setToast(null), 3800);
+      return () => clearTimeout(t);
+    }
+  }, [toast]);
+  useEffect(() => {
+    function update() {
+      navigate(location.hash);
+      show(location.hash === '#data' ? { kind: 'data' } : null);
+      window.scrollTo(0, 0);
+    }
+    update();
+    window.addEventListener('hashchange', update);
+    return () => window.removeEventListener('hashchange', update);
+  }, []);
+  useEffect(() => {
+    document.title = pages[page][0] + ' · DataTrust';
+  }, [page]);
+  const go = (target) => {
+    close();
+    location.hash = aliases[target] || target;
+    window.scrollTo(0, 0);
+  };
+  const matches = (id) => rows.filter((r) => r.caseId === id),
+    failed = (id) => matches(id).some(problem);
+  const current = cases.find((c) => c.id === chosen) || cases.find((c) => failed(c.id)) || cases[0],
+    active = current?.id;
+  const compare = (id) => {
+    select(id);
+    go('compare');
+  };
+  function selectRun(id, home = false) {
+    p.setSelectedRunId(id);
+    close();
+    if (home) go('report');
+  }
+  function openRun(id) {
+    const m = runs.find((r) => r.runId === Number(id) || r.id === id);
+    if (m) {
+      selectRun(m.runId);
+      open('record');
+    } else notify('当前列表中没有这次运行', 'error');
+  }
+  const engines = p.engines.map((e) => e.id),
+    groups = buildGroups(engines, rows, cases);
+  const prev = runs.slice(runs.indexOf(run) + 1).find((r) => r.suiteId === run?.suiteId && finished(r));
+  async function refresh() {
+    setRefreshing(true);
+    try {
+      await p.refresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }
+  async function create(data) {
+    setPending(true);
+    try {
+      await p.createRun(data);
+      select(null);
+      go('report');
+      notify('已提交测试，结果将自动更新');
+    } catch (e) {
+      notify(e.message, 'error');
+    } finally {
+      setPending(false);
+    }
+  }
+  async function download(format) {
+    setPending(true);
+    try {
+      await exportReport(run.runId, format);
+      close();
+    } catch (e) {
+      notify(e.message, 'error');
+    } finally {
+      setPending(false);
+    }
+  }
+  const context = {
+    p,
+    run,
+    runs,
+    cases,
+    rows,
+    engines,
+    groups,
+    prev,
+    active,
+    current,
+    select,
+    matches,
+    failed,
+    compare,
+    selectRun,
+    openRun,
+    open,
+    close,
+    go,
+    notify,
+    page,
+    refreshing,
+    refresh
+  };
+  return (
+    <PlatformContext.Provider value={context}>
+      <div className="app b journal">
+        <Header />
+        <main>
+          <Workspace detail={detail} />
+        </main>
+        <div className="support">
+          {modal?.kind === 'run' && (
+            <NewRunModal
+              open
+              onClose={close}
+              onCreate={create}
+              suites={p.suites}
+              latestRun={runs[0]}
+              busy={pending}
+            />
+          )}
+          {modal?.kind === 'data' && (
+            <PackPanel
+              open
+              onClose={close}
+              packs={p.packs}
+              onRefresh={p.loadPacks}
+              onImport={p.importPack}
+              notify={notify}
+            />
+          )}
+          {modal?.kind === 'record' && p.ready && (
+            <RunDrawer
+              run={run}
+              rows={p.runRows}
+              caseCatalog={cases}
+              engines={p.engines}
+              onClose={close}
+              notify={notify}
+              onNavigate={go}
+            />
+          )}
+          {modal?.kind === 'draft' && (
+            <Drawer open onClose={close} title="AI 写查询" sub="DeepSeek" width={560}>
+              <QueryDraft seed={cases.find((c) => c.id === modal.id)} />
+            </Drawer>
+          )}
+          {modal?.kind === 'export' && run && (
+            <Modal open onClose={close} title={'导出测试报告 #' + run.runId} width={380}>
+              <div className="row">
+                {['json', 'md'].map((f) => (
+                  <button key={f} className="btn" disabled={pending} onClick={() => download(f)}>
+                    <Download size={16} />
+                    {f === 'md' ? 'Markdown' : 'JSON'}
+                  </button>
+                ))}
+              </div>
+            </Modal>
+          )}
+          <Toast toast={toast} />
+        </div>
+      </div>
+    </PlatformContext.Provider>
   );
 }

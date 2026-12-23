@@ -1,14 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
+import { downloadJson } from '../report/model.js';
 import Icon from '../components/Icon.jsx';
-import {
-  Badge,
-  Drawer,
-  Field,
-  Modal,
-  PageHead,
-  Segmented,
-  StatusBadge
-} from '../components/ui.jsx';
+import { Badge, Drawer, Field, Modal, PageHead, Segmented, StatusBadge } from '../components/ui.jsx';
 
 const COLUMNS = [
   { status: 'OPEN', label: '待处理', tone: 'red' },
@@ -31,25 +24,33 @@ function nextAction(status) {
   return { label: '重新打开', next: 'OPEN', tone: '' };
 }
 
-export default function Findings({ items, cases = [], run, onPatch, onCreate, notify }) {
+export default function Findings({
+  items,
+  cases = [],
+  run,
+  onPatch,
+  onCreate,
+  notify,
+  startCreating,
+  initialCase,
+  initialIssue
+}) {
   const [owner, setOwner] = useState('ALL');
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedId] = useState(initialIssue ?? null);
   const [query, setQuery] = useState('');
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(startCreating || Boolean(initialCase));
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState({
     title: '',
     severity: 'MEDIUM',
-    caseId: '',
+    caseId: initialCase || '',
     engine: '',
     description: ''
   });
 
   const selected = items.find((item) => item.id === selectedId) ?? null;
   const openCount = items.filter((item) => ['OPEN', 'FIXING'].includes(item.status)).length;
-  const highCount = items.filter(
-    (item) => item.severity === 'HIGH' && item.status !== 'CLOSED'
-  ).length;
+  const highCount = items.filter((item) => item.severity === 'HIGH' && item.status !== 'CLOSED').length;
   const acceptedCount = items.filter((item) => item.status === 'ACCEPTED').length;
   const closedCount = items.filter((item) => item.status === 'CLOSED').length;
 
@@ -70,7 +71,7 @@ export default function Findings({ items, cases = [], run, onPatch, onCreate, no
 
   useEffect(() => {
     if (!creating) return;
-    setForm({ title: '', severity: 'MEDIUM', caseId: '', engine: '', description: '' });
+    setForm({ title: '', severity: 'MEDIUM', caseId: initialCase || '', engine: '', description: '' });
   }, [creating]);
 
   const submit = async () => {
@@ -95,25 +96,16 @@ export default function Findings({ items, cases = [], run, onPatch, onCreate, no
     <div className="page">
       <PageHead
         eyebrow="治理"
-        title="测试发现"
-        sub="由失败的差异或证据项自动登记，绑定契约版本、运行与被测实现，跟踪到关闭。"
+        title="问题跟踪"
         actions={
           <>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => notify('发现列表已导出（演示）', 'success')}
-            >
+            <button type="button" className="btn" onClick={() => downloadJson('issues.json', filtered)}>
               <Icon name="download" size={16} />
               导出
             </button>
-            <button
-              type="button"
-              className="btn primary"
-              onClick={() => setCreating(true)}
-            >
+            <button type="button" className="btn primary" onClick={() => setCreating(true)}>
               <Icon name="plus" size={16} />
-              新建发现
+              新建问题
             </button>
           </>
         }
@@ -149,11 +141,11 @@ export default function Findings({ items, cases = [], run, onPatch, onCreate, no
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索发现 ID、标题、用例或契约"
-            aria-label="搜索发现"
+            placeholder="搜索问题 ID、标题、用例或配置"
+            aria-label="搜索问题"
           />
         </div>
-        <span className="toolbar-count">{filtered.length} 个发现</span>
+        <span className="toolbar-count">{filtered.length} 个问题</span>
       </div>
 
       <div className="kanban">
@@ -192,7 +184,7 @@ export default function Findings({ items, cases = [], run, onPatch, onCreate, no
                     </div>
                   </button>
                 ))}
-                {columnItems.length === 0 && <div className="kanban-empty">没有匹配的发现</div>}
+                {columnItems.length === 0 && <div className="kanban-empty">没有匹配的问题</div>}
               </div>
             </div>
           );
@@ -202,7 +194,7 @@ export default function Findings({ items, cases = [], run, onPatch, onCreate, no
       <Drawer
         open={Boolean(selected)}
         title={selected ? selected.title : ''}
-        sub={selected ? `${selected.id} · ${selected.caseId} · ${selected.engine}` : ''}
+        sub={selected ? [selected.id, selected.caseId, selected.engine].filter(Boolean).join(' · ') : ''}
         onClose={() => setSelectedId(null)}
         footer={
           selected && (
@@ -210,7 +202,16 @@ export default function Findings({ items, cases = [], run, onPatch, onCreate, no
               <button
                 type="button"
                 className="btn"
-                onClick={() => notify('发现链接已复制（演示）', 'info')}
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      location.href.split('#')[0] + '#findings/' + selected.issueId
+                    );
+                    notify('已复制问题链接', 'success');
+                  } catch {
+                    notify('浏览器未允许复制', 'error');
+                  }
+                }}
               >
                 <Icon name="link" size={16} />
                 复制链接
@@ -237,7 +238,7 @@ export default function Findings({ items, cases = [], run, onPatch, onCreate, no
             </div>
 
             <div className="detail-block">
-              <span className="detail-label">发现描述</span>
+              <span className="detail-label">问题描述</span>
               <p>{selected.description}</p>
             </div>
 
@@ -247,13 +248,13 @@ export default function Findings({ items, cases = [], run, onPatch, onCreate, no
             </div>
 
             <div className="meta-grid">
-              <Field label="关联用例">{selected.caseId}</Field>
-              <Field label="引擎">{selected.engine}</Field>
-              <Field label="契约版本">{selected.contractVersion}</Field>
+              <Field label="关联用例">{selected.caseId || '未绑定'}</Field>
+              <Field label="引擎">{selected.engine || '未指定'}</Field>
+              <Field label="配置版本">{selected.contractVersion}</Field>
               <Field label="证据">{selected.evidence}</Field>
               <Field label="首次运行">{selected.firstSeenRun}</Field>
               <Field label="最近运行">{selected.lastSeenRun}</Field>
-              <Field label="首次发现">{selected.firstSeenAt}</Field>
+              <Field label="首次问题">{selected.firstSeenAt}</Field>
               <Field label="最近复现">{selected.lastSeenAt}</Field>
             </div>
 
@@ -277,8 +278,8 @@ export default function Findings({ items, cases = [], run, onPatch, onCreate, no
 
       <Modal
         open={creating}
-        title="人工登记发现"
-        sub="自动建单来自失败的差异；这里记录人工发现，登记后进入“待处理”。"
+        title="人工登记问题"
+        sub="自动建单来自失败的差异；这里记录人工问题，登记后进入“待处理”。"
         onClose={() => setCreating(false)}
         footer={
           <>
@@ -292,7 +293,7 @@ export default function Findings({ items, cases = [], run, onPatch, onCreate, no
               onClick={submit}
             >
               <Icon name="check" size={16} />
-              {busy ? '提交中…' : '登记发现'}
+              {busy ? '提交中…' : '登记问题'}
             </button>
           </>
         }

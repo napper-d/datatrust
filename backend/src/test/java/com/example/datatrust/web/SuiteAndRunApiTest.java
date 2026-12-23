@@ -294,6 +294,25 @@ class SuiteAndRunApiTest {
         results.save(result(runId, b01.getId(), postgres.getId(), "FAIL", drifted));
         results.save(result(runId, b01.getId(), hive.getId(), "PASS", rows));
 
+        String dataPath = "/api/runs/" + runId + "/cases/B01/rows";
+        mvc.perform(get(dataPath).param("source", "postgres").param("limit", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns[0]").value("year"))
+                .andExpect(jsonPath("$.rows.length()").value(1))
+                .andExpect(jsonPath("$.total").value(rows.size()))
+                .andExpect(jsonPath("$.rows[0][1]").value(((Number) first.get(1)).intValue()));
+        mvc.perform(get(dataPath).param("source", "golden"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows[0][1]").value(((Number) rows.get(0).get(1)).intValue()));
+        mvc.perform(get(dataPath).param("source", "hive").param("offset", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows.length()").value(rows.size() - 1));
+        mvc.perform(get(dataPath).param("source", "neo4j")).andExpect(status().isNotFound());
+        mvc.perform(get(dataPath).param("source", "hive").param("limit", "501"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(dataPath).param("source", "postgres").param("offset", "-1"))
+                .andExpect(status().isBadRequest());
+
         mvc.perform(get("/api/runs/" + runId + "/diff"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))

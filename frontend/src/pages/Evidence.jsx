@@ -15,13 +15,13 @@ import {
 } from '../components/ui.jsx';
 
 const LAYER_LABEL = {
-  CONFORMANCE: '一致性证据',
-  RELIABILITY: '可靠性前置'
+  CONFORMANCE: '查询核对',
+  RELIABILITY: '质量规则'
 };
 
 const TYPE_LABEL = {
-  QUERY_CONFORMANCE: '跨引擎一致性',
-  RESULT_CONTRACT: '结果契约',
+  QUERY_CONFORMANCE: '查询结果核对',
+  RESULT_CONTRACT: '结果配置',
   PERFORMANCE_BUDGET: '性能预算',
   DATA_ASSERTION: '数据可靠性'
 };
@@ -37,7 +37,9 @@ export default function Evidence({
   evaluating,
   onEvaluate,
   notify,
-  onNavigate
+  onNavigate,
+  onRegister,
+  onIssue
 }) {
   const [layer, setLayer] = useState('ALL');
   const [result, setResult] = useState('ALL');
@@ -76,9 +78,7 @@ export default function Evidence({
   return (
     <div className="page">
       <PageHead
-        eyebrow="测试 · 符合性证据"
-        title="符合性证据与验收 Gate"
-        sub={`${assertions.length} 条证据项：${conformance.length} 条一致性 + ${reliability.length} 条数据可靠性；Gate 按 100% 验收口径判定。`}
+        title="质量检查"
         actions={
           <>
             <button
@@ -104,7 +104,7 @@ export default function Evidence({
             <button
               type="button"
               className="btn primary"
-              disabled={!run || evaluating}
+              disabled={!run || evaluating || run.status !== 'COMPLETED'}
               onClick={onEvaluate}
             >
               <Icon name="refresh" size={16} />
@@ -117,45 +117,29 @@ export default function Evidence({
       <div className="gate-card">
         <div className="gate-score">
           <ScoreRing value={gate.score} />
-          <div className="gate-score-badges">
-            <StatusBadge status={gate.status} />
-            <Badge tone={gate.status === 'BLOCK' ? 'red' : gate.status === 'WARN' ? 'amber' : 'green'}>
-              {gate.label}
-            </Badge>
-          </div>
           <span className="muted">验收评分 · 判定于 {gate.decidedAt}</span>
         </div>
         <div className="gate-main">
           <div className="gate-head">
-            <h2>验收 Gate：{gate.label}</h2>
-            <Badge tone={gate.status === 'BLOCK' ? 'red' : gate.status === 'WARN' ? 'amber' : 'green'}>
-              {gate.status === 'BLOCK'
-                ? '需修复后重跑'
-                : gate.status === 'WARN'
-                  ? '不阻断验收'
-                  : gate.status === 'PASS'
-                    ? '验收通过'
-                    : '尚未评估'}
-            </Badge>
+            <h2>验收结果</h2>
+            <StatusBadge status={gate.status} label={gate.label} />
           </div>
           <p>{gate.policy}</p>
           <div className="gate-bars">
             <div>
-              <span>一致性证据通过率</span>
+              <span>查询核对通过率</span>
               <strong>
                 {gate.conformance.passed}/{gate.conformance.total}
               </strong>
               <Progress value={conformanceRate} tone="green" />
             </div>
             <div>
-              <span>高优失败</span>
+              <span>高优先级问题</span>
               <strong>{gate.high} 项</strong>
-              <Progress value={Math.max(0, 100 - gate.high * 10)} tone="amber" />
             </div>
             <div>
               <span>阻塞项</span>
               <strong>{gate.blockers}</strong>
-              <Progress value={gate.blockers ? 100 : 0} tone="red" />
             </div>
           </div>
         </div>
@@ -201,19 +185,15 @@ export default function Evidence({
 
       <Card bodyClass="flush">
         {assertions.length === 0 ? (
-          <Empty
-            icon="shield"
-            title="还没有证据项"
-            sub="运行结束后，一致性结果与可靠性断言会写入证据层。"
-          />
+          <Empty icon="shield" title="还没有证据项" sub="测试结束后可查看查询和质量规则的检查结果。" />
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table checks-table">
               <thead>
                 <tr>
-                  <th>证据项</th>
+                  <th>检查项</th>
                   <th>层级</th>
-                  <th>类型</th>
+
                   <th>目标</th>
                   <th>严重级别</th>
                   <th>结果</th>
@@ -229,8 +209,8 @@ export default function Evidence({
                     <td>
                       <div className="cell-main">
                         <span className="mono">{item.id}</span>
-                        <strong>{item.name}</strong>
-                        {item.scope === 'sample' && <Badge tone="amber">smoke · 抽样库</Badge>}
+                        <strong>{item.layer === 'CONFORMANCE' ? '查询核对' : item.target}</strong>
+                        {item.scope === 'sample' && <Badge tone="amber">抽样</Badge>}
                       </div>
                     </td>
                     <td>
@@ -238,7 +218,7 @@ export default function Evidence({
                         {LAYER_LABEL[item.layer]}
                       </Badge>
                     </td>
-                    <td className="muted nowrap">{TYPE_LABEL[item.type] ?? item.type}</td>
+
                     <td className="mono muted">{item.target}</td>
                     <td>
                       <StatusBadge status={item.severity} dot={false} />
@@ -246,7 +226,7 @@ export default function Evidence({
                     <td>
                       <StatusBadge status={item.result} dot={false} />
                     </td>
-                    <td className="mono">{item.observed}</td>
+                    <td className="mono nowrap">{item.observed}</td>
                     <td className="mono muted">{item.threshold}</td>
                     <td className="muted">{item.owner}</td>
                     <td className="chevron-cell">
@@ -272,19 +252,15 @@ export default function Evidence({
                 type="button"
                 className="btn"
                 onClick={() => {
-                  onNavigate('findings');
+                  selected.issue ? onIssue(selected.issue) : onNavigate('findings');
                 }}
               >
                 <Icon name="alert" size={16} />
-                查看关联发现
+                查看关联问题
               </button>
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => notify('问题由运行结果自动登记，不需要手工建单', 'info')}
-              >
+              <button type="button" className="btn primary" onClick={() => onRegister(selected.caseId)}>
                 <Icon name="plus" size={16} />
-                登记发现
+                登记问题
               </button>
             </>
           )
@@ -325,10 +301,10 @@ export default function Evidence({
             <pre className="code-block">{selected.query}</pre>
 
             <div className="meta-grid">
-              <Field label="证据 ID">{selected.id}</Field>
+              <Field label="检查编号">{selected.id}</Field>
               <Field label="样本范围">
                 {selected.scope === 'sample'
-                  ? `抽样库 smoke${selected.sampleSize ? ` · ${selected.sampleSize.toLocaleString()} 行` : ''}`
+                  ? `抽样库${selected.sampleSize ? ` · ${selected.sampleSize.toLocaleString()} 行` : ''}`
                   : '—'}
               </Field>
               <Field label="类型">{TYPE_LABEL[selected.type] ?? selected.type}</Field>
@@ -336,8 +312,8 @@ export default function Evidence({
               <Field label="严重级别">
                 <StatusBadge status={selected.severity} dot={false} />
               </Field>
-              <Field label="关联发现">{selected.issue ?? <span className="muted">无</span>}</Field>
-              <Field label="契约版本">{run?.contractVersion ?? '—'}</Field>
+              <Field label="关联问题">{selected.issue ?? <span className="muted">无</span>}</Field>
+              <Field label="配置版本">{run?.contractVersion ?? '—'}</Field>
             </div>
           </>
         )}

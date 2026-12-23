@@ -12,7 +12,7 @@ export function engineMeta(id) {
 export const TRIGGER_LABELS = {
   manual: '人工验收',
   ci: 'CI 触发',
-  contract_change: '契约变更'
+  contract_change: '配置更新'
 };
 
 export function triggerLabel(trigger) {

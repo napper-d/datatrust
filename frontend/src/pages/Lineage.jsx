@@ -22,12 +22,12 @@ const KIND_COLOR = {
 };
 
 const LAYERS = [
-  { label: '契约', color: '#4f46e5' },
+  { label: '用例', color: '#4f46e5' },
   { label: '查询实现', color: '#2563eb' },
   { label: '运行', color: '#475569' },
   { label: '差异', color: '#d97706' },
   { label: '发现', color: '#dc2626' },
-  { label: 'Gate', color: '#059669' }
+  { label: '验收', color: '#059669' }
 ];
 
 // 剪贴板 API 被浏览器权限拦住时的兜底：用临时 textarea + execCommand('copy')。
@@ -90,7 +90,7 @@ function buildNode(view, engines) {
   let sub = '';
   switch (kind) {
     case 'contract':
-      title = `${name} 契约`;
+      title = `${name} 用例`;
       sub = truncate(meta.title ?? name, 13);
       break;
     case 'impl': {
@@ -101,7 +101,6 @@ function buildNode(view, engines) {
       break;
     }
     case 'run': {
-      const runId = meta.runId ?? name.split(':')[0];
       title = String(view.label ?? name)
         .replace(/^#\d+\s*/, '#')
         .replace(/\s+(PASS|FAIL|ERROR|SKIPPED|PENDING|RUNNING)$/, '');
@@ -117,7 +116,7 @@ function buildNode(view, engines) {
       sub = truncate(view.label ?? '', 13);
       break;
     case 'gate':
-      title = `Gate #${meta.runId ?? name}`;
+      title = `验收 #${meta.runId ?? name}`;
       sub = meta.decision ?? view.label ?? '';
       break;
     case 'table':
@@ -196,7 +195,7 @@ function CoverageBadge({ cell }) {
 }
 
 function gateLabel(key) {
-  return key.startsWith('gate:') ? `Gate #${key.slice('gate:'.length)}` : key;
+  return key.startsWith('gate:') ? `验收 #${key.slice('gate:'.length)}` : key;
 }
 
 export default function Lineage(props) {
@@ -207,8 +206,8 @@ export default function Lineage(props) {
         <Card>
           <Empty
             icon="branch"
-            title="还没有可展示的契约"
-            sub="导入 suite.yaml 后，这里会按契约 → 实现 → 运行 → 差异 → 发现 → Gate 展开证据链。"
+            title="还没有可展示的用例"
+            sub="请先导入测试数据包。"
           />
         </Card>
       </div>
@@ -218,6 +217,7 @@ export default function Lineage(props) {
 }
 
 function LineageView({
+  initialCase,
   caseCatalog,
   dataset,
   engines,
@@ -228,11 +228,12 @@ function LineageView({
   onFetchMermaid,
   notify,
   onNavigate,
+  onSelectCase,
   onOpenRun
 }) {
   const defaultCaseId = useMemo(
-    () => (caseCatalog.some((item) => item.id === 'B05') ? 'B05' : caseCatalog[0].id),
-    [caseCatalog]
+    () => caseCatalog.find(item => item.id === initialCase)?.id ?? caseCatalog[0].id,
+    [caseCatalog,initialCase]
   );
   const [selectedCaseId, setSelectedCaseId] = useState(defaultCaseId);
   const [selectedKey, setSelectedKey] = useState(`contract:${defaultCaseId}`);
@@ -253,7 +254,7 @@ function LineageView({
   const issueFor = (name) =>
     issues.find((item) => String(item.issueId) === String(name));
 
-  // 选中的契约变化（或覆盖数据刷新）时，向真实血缘接口取下游影响图。
+  // 选中的用例变化（或覆盖数据刷新）时，向真实血缘接口取下游影响图。
   useEffect(() => {
     let cancelled = false;
     setGraphLoading(true);
@@ -293,9 +294,9 @@ function LineageView({
       key: rootKey,
       kind: 'contract',
       name: contract.id,
-      label: `${contract.id} 契约`,
+      label: `${contract.id} 用例`,
       metadata: { title: contract.title },
-      title: `${contract.id} 契约`,
+      title: `${contract.id} 用例`,
       sub: truncate(contract.title, 13)
     }),
     [contract, rootKey]
@@ -385,6 +386,7 @@ function LineageView({
   }
 
   const selectCase = (caseId) => {
+    onSelectCase(caseId);
     setSelectedCaseId(caseId);
     setSelectedKey(`contract:${caseId}`);
   };
@@ -468,12 +470,12 @@ function LineageView({
             <p className="mono detail-mono">{implPath}</p>
           </div>
           <div className="meta-grid">
-            <Field label="契约">{caseId}</Field>
+            <Field label="用例">{caseId}</Field>
             <Field label="引擎模式">
               {engineInfo?.mode === 'FIXTURE' ? 'fixture 回放' : '实时连接'}
             </Field>
             <Field label="读取表">
-              {contractEntry?.tables?.length ? contractEntry.tables.join('、') : '契约未声明'}
+              {contractEntry?.tables?.length ? contractEntry.tables.join('、') : '用例未声明'}
             </Field>
             <Field label="下游发现">{relatedFindings.length || '无'}</Field>
           </div>
@@ -491,7 +493,7 @@ function LineageView({
               </button>
             )}
             {hasDiff && (
-              <button type="button" className="btn primary" onClick={() => onNavigate('diff')}>
+              <button type="button" className="btn primary" onClick={() => onNavigate('diff',latestRun?.runId)}>
                 <Icon name="columns" size={15} />
                 查看差异
               </button>
@@ -512,24 +514,24 @@ function LineageView({
       return (
         <Card
           title={table}
-          sub="背景表 · 契约的逻辑输入"
+          sub="背景表 · 用例的逻辑输入"
           actions={<Badge tone="gray">背景</Badge>}
         >
           <div className="detail-block">
             <span className="detail-label">说明</span>
             <p>
-              该表是契约声明的输入；影响分析只沿下游走，用来回答“改动这张表会影响哪些契约、实现和验收证据”。
+              该表是用例声明的输入；影响分析只沿下游走，用来回答“改动这张表会影响哪些用例、实现和验收证据”。
             </p>
           </div>
           <div className="meta-grid">
-            <Field label="下游契约">{contracts.length || '无'}</Field>
+            <Field label="下游用例">{contracts.length || '无'}</Field>
             <Field label="下游实现">{counts.impl}</Field>
             <Field label="下游发现">{counts.finding || '无'}</Field>
-            <Field label="下游 Gate">{counts.gate || '无'}</Field>
+            <Field label="关联验收">{counts.gate || '无'}</Field>
           </div>
           {contracts.length > 0 && (
             <div className="detail-block">
-              <span className="detail-label">读取该表的契约</span>
+              <span className="detail-label">读取该表的用例</span>
               <div className="node-chips">
                 {contracts.map((node) => (
                   <button
@@ -567,7 +569,7 @@ function LineageView({
           <div className="meta-grid">
             <Field label="运行">{`#${runId}`}</Field>
             <Field label="结果 ID">{resultId}</Field>
-            <Field label="契约">{caseId || '—'}</Field>
+            <Field label="用例">{caseId || '—'}</Field>
             <Field label="引擎">
               {engines.find((item) => item.id === engine)?.name ?? engine ?? '—'}
             </Field>
@@ -612,7 +614,7 @@ function LineageView({
           <div className="meta-grid">
             <Field label="结果 ID">{resultId}</Field>
             <Field label="运行">{runId != null ? `#${runId}` : '—'}</Field>
-            <Field label="契约">{caseId || '—'}</Field>
+            <Field label="用例">{caseId || '—'}</Field>
             <Field label="引擎">
               {engines.find((item) => item.id === engine)?.name ?? engine ?? '—'}
             </Field>
@@ -630,7 +632,7 @@ function LineageView({
                 打开运行
               </button>
             )}
-            <button type="button" className="btn primary" onClick={() => onNavigate('diff')}>
+            <button type="button" className="btn primary" onClick={() => onNavigate('diff',runId)}>
               <Icon name="columns" size={15} />
               打开差异
             </button>
@@ -679,13 +681,13 @@ function LineageView({
             <span className="detail-label">证据来源</span>
             <p>
               {manual
-                ? '人工登记的问题，没有 result_id；通过 run_id 归到套件并挂接在契约或实现上，不推断差异或阻断关系。'
+                ? '人工登记的问题，没有 result_id；通过 run_id 归到套件并挂接在用例或实现上，不推断差异或阻断关系。'
                 : `按 result_id = ${meta.resultId ?? '—'} 关联到运行 #${meta.runId ?? '—'} 的失败结果。`}
             </p>
           </div>
           {blockedGates.length > 0 && (
             <div className="detail-block">
-              <span className="detail-label">阻断的 Gate（BLOCKS）</span>
+              <span className="detail-label">影响的验收结果</span>
               <div className="node-chips">
                 {blockedGates.map((key) => (
                   <button
@@ -723,11 +725,11 @@ function LineageView({
           : decision === 'WARN'
             ? '验收通过，但存在已接受的豁免项；豁免记录在问题台账里。'
             : decision === 'BLOCK'
-              ? '运行 Gate 阻断：存在未豁免的失败证据或未执行的实现。BLOCK 是运行级结论，可能来自覆盖不完整或其他契约；下方只列出实际以 BLOCKS 边指向本 Gate 的节点。'
-              : '尚未评估 Gate。';
+              ? '本次验收未通过。请检查未通过或未执行的查询。'
+              : '尚未评估。';
       return (
         <Card
-          title={`Gate #${runId} ${decision}`}
+          title={`验收 #${runId} ${decision}`}
           sub={`运行级结论 · ${selectedNode.label}`}
           actions={<StatusBadge status={decision} dot={false} />}
         >
@@ -772,22 +774,22 @@ function LineageView({
       );
     }
 
-    // 默认：契约节点（图的根）。
+    // 默认：用例节点（图的根）。
     return (
       <Card
         title={`${contract.id} · ${contract.title}`}
-        sub={`契约 ${dataset.contractVersion} · ${coveredEngines.length} 个实现`}
+        sub={`用例 ${dataset.contractVersion} · ${coveredEngines.length} 个实现`}
         actions={<StatusBadge status={overall} dot={false} label={statusText(overall)} />}
       >
         <p className="detail-text">
           覆盖 {coveredEngines.length} 个引擎实现，读取{' '}
-          {contract.tables.length ? contract.tables.join('、') : '契约未声明'}；当前证据链关联{' '}
+          {contract.tables.length ? contract.tables.join('、') : '用例未声明'}；当前证据链关联{' '}
           {graphFindings.length} 个发现。
         </p>
 
         <div className="meta-grid">
           <Field label="引擎实现">{coveredEngines.length}</Field>
-          <Field label="关联发现">{graphFindings.length}</Field>
+          <Field label="关联问题">{graphFindings.length}</Field>
           <Field label="最近结果">{statusText(overall) ?? overall}</Field>
           <Field label="最近运行">{latestRun ? latestRun.id.slice(-4) : '—'}</Field>
         </div>
@@ -839,7 +841,7 @@ function LineageView({
         </div>
         <div className="lineage-issues">
           <span className="detail-label">人工登记的发现（无 result_id）</span>
-          {renderFindings(manualFindings, '当前契约没有人工登记的发现。')}
+          {renderFindings(manualFindings, '当前用例没有人工登记的发现。')}
         </div>
 
         <div className="callout">
@@ -847,8 +849,8 @@ function LineageView({
           <span>
             修改 <strong>{contract.id}</strong> 需要重跑 {coveredEngines.length} 个实现
             {graphFindings.length > 0
-              ? `，并复核 ${graphFindings.length} 个关联发现`
-              : '，当前没有关联发现'}
+              ? `，并复核 ${graphFindings.length} 个关联问题`
+              : '，当前没有关联问题'}
             。
           </span>
         </div>
@@ -860,7 +862,7 @@ function LineageView({
               打开运行
             </button>
           )}
-          <button type="button" className="btn primary" onClick={() => onNavigate('evidence')}>
+          <button type="button" className="btn primary" onClick={() => onNavigate('evidence',latestRun?.runId)}>
             <Icon name="shield" size={15} />
             查看证据
           </button>
@@ -873,8 +875,7 @@ function LineageView({
     <div className="page">
       <PageHead
         eyebrow="治理"
-        title="覆盖与影响"
-        sub="契约 → 三引擎实现 → 运行 → 差异 → 发现 → Gate 的证据链；数据来自 /api/lineage 的覆盖矩阵与影响分析，表作为背景输入回答变更影响。"
+        title="完整关系图" sub="展示该套件最近一次运行的关联记录"
         actions={
           <>
             <button
@@ -886,7 +887,7 @@ function LineageView({
               <Icon name="branch" size={16} />
               {copying ? '复制中…' : '导出 Mermaid'}
             </button>
-            <button type="button" className="btn primary" onClick={() => onNavigate('evidence')}>
+            <button type="button" className="btn primary" onClick={() => onNavigate('evidence',latestRun?.runId)}>
               <Icon name="shield" size={16} />
               查看证据
             </button>
@@ -896,9 +897,9 @@ function LineageView({
 
       <div className="stat-strip stat-strip-4">
         <div className="stat-tile">
-          <span>契约</span>
+          <span>用例</span>
           <strong>{contractIds.length}</strong>
-          <small>查询契约条款</small>
+          <small>查询用例条款</small>
         </div>
         <div className="stat-tile">
           <span>查询实现</span>
@@ -948,12 +949,12 @@ function LineageView({
             {graphLoading && !graphData ? (
               <p className="muted">正在加载证据链…</p>
             ) : layout.nodes.length <= 1 ? (
-              <p className="muted">当前契约尚无证据节点。</p>
+              <p className="muted">当前用例尚无证据节点。</p>
             ) : (
               <svg
                 viewBox={`0 0 ${layout.width} ${layout.height}`}
                 role="img"
-                aria-label="契约到实现的测试证据链"
+                aria-label="用例到实现的测试证据链"
                 style={{ maxWidth: layout.width }}
               >
                 <defs>
@@ -1063,7 +1064,7 @@ function LineageView({
               <i className="legend-line" /> COVERS → EXECUTES → PRODUCES → RAISES → BLOCKS
             </span>
             <span className="muted">
-              当前契约 {contract.id} · {coveredEngines.length} 个实现 · 下游节点{' '}
+              当前用例 {contract.id} · {coveredEngines.length} 个实现 · 下游节点{' '}
               {Math.max(0, layout.nodes.length - 1)}
               {graphData?.truncated ? ' · 已截断' : ''}
             </span>
@@ -1074,15 +1075,15 @@ function LineageView({
       </div>
 
       <Card
-        title="契约覆盖矩阵"
-        sub="契约 × 引擎：未声明 = 没有实现；未执行 = 有实现但尚无结果；已跳过 = 本次结果被跳过；点击行切换证据链"
+        title="用例覆盖矩阵"
+        sub="用例 × 引擎：未声明 = 没有实现；未执行 = 有实现但尚无结果；已跳过 = 本次结果被跳过；点击行切换证据链"
         bodyClass="flush"
       >
         <div className="table-wrap coverage-table-wrap">
           <table className="table table-compact coverage-table">
             <thead>
               <tr>
-                <th>契约</th>
+                <th>用例</th>
                 <th>实现</th>
                 {matrixEngines.map((engine) => (
                   <th key={engine}>

@@ -56,7 +56,9 @@ export function toRun(api) {
   return {
     id: runLabel(api.id),
     runId: api.id,
-    suite: api.suiteName ? `${api.suiteName} / acceptance` : '—',
+    suiteId: api.suiteId,
+    startTime: api.startedAt,
+    suite: api.suiteName ?? '—',
     suiteName: api.suiteName ?? '—',
     trigger: String(api.trigger ?? 'MANUAL').toLowerCase(),
     status: runStatus(api.status),
@@ -75,8 +77,8 @@ export function toRun(api) {
     createdAt: api.createdAt,
     finishedAt: api.finishedAt,
     contractVersion: api.contractVersion ?? '—',
-    sutBuild: api.sutBuild ?? '—',
-    sutCommit: api.sutCommit ?? '—',
+    sutBuild: api.sutBuild || '—',
+    sutCommit: api.sutCommit || '—',
     engines: api.engines ?? []
   };
 }
@@ -84,6 +86,7 @@ export function toRun(api) {
 export function toCaseCatalog(cases) {
   return cases.map((item) => ({
     id: item.queryId,
+    params: item.params ?? {},
     title: item.title,
     tier: item.tier,
     severity: item.severity,
@@ -143,9 +146,9 @@ export function toIssue(api, events = []) {
     description:
       detail.description ??
       (manual
-        ? '人工登记的测试发现，未绑定运行结果。'
-        : `运行 ${runLabel(api.lastSeenRun)} 中 ${api.caseId} 在 ${api.engine} 上的结果与 golden 不一致。`),
-    impact: detail.impact ?? `${api.caseId} 的跨引擎一致性证据不完整。`,
+        ? '人工登记，未填写描述。'
+        : `运行 ${runLabel(api.lastSeenRun)} 中 ${api.caseId} 在 ${api.engine} 上的查询未通过核对。`),
+    impact: detail.impact || (api.caseId ? '关联用例 ' + api.caseId : '尚未指定'),
     evidence: detail.evidence ?? (manual ? '人工登记' : `result#${detail.resultId ?? '—'}`),
     timeline: events.length
       ? events.map((event) => ({
@@ -190,7 +193,8 @@ export function toAssertions(runResults, assertionResults, cases, issues) {
       ? 'FAIL'
       : statuses.some((status) => status === 'WARN')
         ? 'WARN'
-        : statuses.every((status) => status === 'PASS')
+        : statuses.every((status) => status === 'PASS') &&
+            (!meta || meta.engines.every((id) => rows.some((r) => r.engine === id)))
           ? 'PASS'
           : 'PENDING';
     const issue = issues.find((item) => item.caseId === caseId && item.status !== 'CLOSED');
@@ -199,10 +203,11 @@ export function toAssertions(runResults, assertionResults, cases, issues) {
     const worst = rows.find((row) => row.status === 'FAIL' || row.status === 'ERROR') ?? rows[0];
     out.push({
       id: `C-${caseId}`,
+      caseId,
       layer: 'CONFORMANCE',
       type: 'QUERY_CONFORMANCE',
       category: '查询一致性',
-      name: `${caseId} 跨引擎结果一致`,
+      name: `${caseId} 查询核对`,
       target: `${caseId} · ${meta?.title ?? caseId}`,
       severity: meta?.severity ?? 'HIGH',
       result,
@@ -212,16 +217,14 @@ export function toAssertions(runResults, assertionResults, cases, issues) {
       issue: issue?.id ?? null,
       detail:
         result === 'PASS'
-          ? `${engines.join(' / ')} 归一化后逐行一致。`
+          ? `${engines.join(' / ')} 的查询均通过参考答案核对。`
           : `${engines.join(' / ')} 存在未通过结果，详见差异页。`,
       query: `compare(${caseId}, ${engines.join(', ')})`
     });
   }
 
   for (const assertion of assertionResults) {
-    const issue = issues.find(
-      (item) => item.caseId === assertion.ruleId || item.caseId === assertion.target
-    );
+    const issue = issues.find((item) => item.caseId === assertion.ruleId || item.caseId === assertion.target);
     out.push({
       id: assertion.ruleId,
       layer: 'RELIABILITY',
@@ -252,9 +255,9 @@ export function toGate(view, run) {
   if (!view) {
     return {
       status: 'PENDING',
-      score: 0,
+      score: null,
       label: '未评估',
-      policy: '运行结束后由 GateEvaluator 自动评估；当前没有 Gate 结论。',
+      policy: '等待验收结果。',
       decidedAt: '—',
       blockers: 0,
       high: 0,
@@ -273,7 +276,11 @@ export function toGate(view, run) {
     status: view.decision,
     score: view.score ?? 0,
     label: view.label ?? view.decision,
-    policy: reasons.length ? reasons.map((reason) => reason.message).join('；') : '全部用例通过。',
+    policy: reasons.length
+      ? reasons.map((reason) => reason.message).join('；')
+      : view.decision === 'PASS'
+        ? '验收条件已满足。'
+        : '请检查本次测试明细。',
     decidedAt: formatDateTime(view.decidedAt),
     blockers: counts.BLOCKER ?? 0,
     high: reasons.filter((reason) => reason.severity === 'BLOCKER').length,
@@ -284,69 +291,12 @@ export function toGate(view, run) {
   };
 }
 
-// 差异契约：后端按用例聚合 golden 与各引擎的 actual 行，返回 {caseId, title, diff}。
-// 这里对缺失字段做降级，保证没有差异或引擎不可用时页面能显示空态而不是崩溃。
-export function toDiffs(apiDiffs, run, cases) {
-  if (!apiDiffs?.length) return [];
-  const byCase = new Map();
-  for (const item of apiDiffs) {
-    if (!byCase.has(item.caseId)) byCase.set(item.caseId, []);
-    byCase.get(item.caseId).push(item);
-  }
-
-  return [...byCase.entries()]
-    .map(([caseId, items]) => {
-      const meta = cases.find((item) => item.id === caseId);
-      const raw = items.find((item) => item.diff && Object.keys(item.diff).length > 0)?.diff ?? {};
-      const summary = raw.summary ?? {};
-      const hasDiff =
-        (raw.rows?.length ?? 0) > 0 ||
-        (summary.missing ?? 0) + (summary.extra ?? 0) + (summary.mismatch ?? 0) > 0;
-      if (!hasDiff) return null;
-      const rows = (raw.rows ?? []).map((row, index) => ({
-        id: row.key ?? row.id ?? `${caseId}-${index}`,
-        title: row.title ?? row.key ?? caseId,
-        year: row.year ?? null,
-        status: row.status ?? 'MISMATCH',
-        note: row.note ?? '',
-        owner: row.owner ?? OWNER_BY_ENGINE[items[0].engine] ?? '—',
-        issue: row.issue ?? null,
-        golden: row.golden ?? null,
-        postgres: row.postgres ?? null,
-        hive: row.hive ?? null,
-        neo4j: row.neo4j ?? null
-      }));
-      return {
-        caseId,
-        title: meta?.title ?? caseId,
-        keyword: raw.keyword ?? '',
-        keyColumns: raw.key ?? [],
-        runId: run?.id ?? '—',
-        contract: {
-          version: run?.contractVersion ?? '—',
-          clause: `${caseId} · ${meta?.title ?? caseId}`,
-          golden: meta?.golden ?? '—',
-          goldenVersion: raw.goldenVersion ?? '—'
-        },
-        impls: Object.fromEntries(
-          (meta?.engines ?? []).map((engine) => [
-            engine,
-            raw.impls?.[engine] ??
-              `packs/${run?.suiteName ?? 'pack'}/queries/${engine}/${caseId}.${engine === 'neo4j' ? 'cypher' : 'sql'}`
-          ])
-        ),
-        summary: raw.summary ?? {
-          matched: 0,
-          missing: 0,
-          extra: 0,
-          mismatch: 0,
-          total: rows.length
-        },
-        rules: raw.rules ?? ['数值容差 1e-6', '字符串 trim + lower', '按契约 order 排序'],
-        rows
-      };
-    })
-    .filter(Boolean);
+// 比较结果由服务端给出。保留所有引擎的原始值，含空值、字符串和复合键。
+export function toDiffs(apiDiffs) {
+  return (apiDiffs ?? []).filter(({ diff }) => {
+    const counts = diff?.summary;
+    return diff?.rows?.length || counts?.missing || counts?.extra || counts?.mismatch;
+  });
 }
 
 export function toTrend(runs) {

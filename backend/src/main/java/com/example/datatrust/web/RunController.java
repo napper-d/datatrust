@@ -4,6 +4,7 @@ import com.example.datatrust.suite.RunService;
 import com.example.datatrust.suite.TestRun;
 import com.example.datatrust.web.dto.AssertionResultView;
 import com.example.datatrust.web.dto.CaseDiff;
+import com.example.datatrust.web.dto.CaseRows;
 import com.example.datatrust.web.dto.CreateRunRequest;
 import com.example.datatrust.web.dto.RunDetail;
 import com.example.datatrust.web.dto.RunResultView;
@@ -61,6 +62,15 @@ public class RunController {
     @GetMapping("/{id}/results")
     public List<RunResultView> results(@PathVariable long id) {
         return runs.results(id);
+    }
+
+    @Operation(summary = "查看已保存的用例数据，source 为数据库名称或 golden（当前参考文件）")
+    @GetMapping("/{id}/cases/{caseId}/rows")
+    public CaseRows rows(@PathVariable long id, @PathVariable String caseId,
+                         @RequestParam String source,
+                         @RequestParam(defaultValue = "0") int offset,
+                         @RequestParam(defaultValue = "500") int limit) {
+        return runs.rows(id, caseId, source, offset, limit);
     }
 
     @Operation(summary = "运行的跨引擎差异视图（按用例聚合）")
