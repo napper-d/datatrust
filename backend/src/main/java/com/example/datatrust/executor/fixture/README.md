@@ -2,10 +2,12 @@
 
 > Owner：**M3**
 
-> 状态（2026-12-17）：已实现 `FixtureQueryExecutor` + `FixtureMissingException`：
+> 状态（2026-12-23）：已实现 `FixtureQueryExecutor` + `FixtureMissingException`：
 > 只读 `packs/movie-dw/fixtures/recorded/{caseId}-hive.json`，校验 `source=recorded`、录制元数据与
 > `queryHash=sha256(CRLF→LF 的 SQL)`，回放证据来源为 `RECORDED`。缺文件由 `CaseRunner` 记 `SKIPPED`；
-> 损坏/来源不符/queryHash 过期记 `ERROR`。仓库含 10 个真实 Spark 3.5.10 录制的 hive fixture。
+> 损坏/来源不符/queryHash 过期记 `ERROR`。仓库含 10 个真实 Spark 3.5.10 录制的 hive fixture
+> （10/10 golden match；`RecordedHiveFixturesTest` 回放通过）。live 路径 2026-12-22 已在 Docker
+> `datatrust-spark` + sample 上 10 条全部 `LIVE`/`PASS`（证据见 `docs/engine-hive.md` §4/§9）。
 
 ## 职责
 
@@ -28,7 +30,7 @@ packs/movie-dw/fixtures/
   "caseId": "B01",
   "engine": "hive",
   "recordedAt": "2026-12-15T10:00:00Z",
-  "engineVersion": "Spark 3.5.1",
+  "engineVersion": "Spark 3.5.10",
   "queryHash": "sha256:...",
   "recordedBy": "M3",
   "columns": ["year", "entity_count"],

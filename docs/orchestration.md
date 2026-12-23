@@ -2,8 +2,9 @@
 
 > Owner：M3 ｜ 实现：`suite/JmsRunOrchestrator.java`、`suite/RunStateMachine.java`
 > 契约：[contracts.md](contracts.md) §9.2 ｜ 决策：[ADR-0001](decisions/ADR-0001-jms-over-jta.md)
-> 状态：已实现并合入 `main`（PR #3，`87ed5d0`）；在 Docker Desktop + Testcontainers PostgreSQL 16 + 嵌入式 ActiveMQ 上
-> 跑通全量测试（合并 `main` 后 207 tests, 0 skipped），见本文 §7/§8。
+> 状态：已实现并合入 `main`（PR #3，`87ed5d0`）；2026-12-22 三引擎全 `LIVE` 运行 #13 通过（33/33 PASS、24/24 断言 PASS、Gate PASS）。
+> 2026-12-23 在最新 `main` 上于 Docker Desktop + Testcontainers PostgreSQL 16 + 嵌入式 ActiveMQ 跑通全量
+> **253 tests, 0 failures, 0 errors, 0 skipped**，见本文 §7/§8。
 
 ## 1. 一张图看完整链路
 
@@ -219,5 +220,7 @@ listener 会抢走下一个测试类投到 `quality.run.queue` 的 runId，再�
   2026-12-21 合并 `origin/main`（M2 + M4）后全量 **207 tests, 0 failures, 0 errors, 0 skipped — BUILD SUCCESS**；
   `DataTrustApplicationTests`（1）与 `SuiteAndRunApiTest`（17，真实 `@JmsListener` 异步编排）全部通过。
   本机的 Docker Hub 直连被拒，镜像源是本地 Docker Desktop 配置，不属于仓库内容。
+- 2026-12-23 在最新 `main`（含 PR #4/#5、M3 OpenAPI 注解）上再次全量：**253 tests, 0 failures, 0 errors,
+  0 skipped — BUILD SUCCESS**；M3 定向测试（Run/OrchestratorAutoConfiguration/Hive/Fixture/ObservationService）全部通过。
 - 验收收尾 `onRunFinished` 抛异常时：运行已经 SUCCESS，只记录日志，不重试收尾
   （避免 JMS 重跑已成功运行）。
