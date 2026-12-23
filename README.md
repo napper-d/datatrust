@@ -21,7 +21,9 @@ powershell -ExecutionPolicy Bypass -File scripts/bootstrap_demo.ps1 `
   -EtlRepo 'D:\path\to\amazon-movie-warehouse'
 ```
 
-`bootstrap_demo.ps1` 会启动 `postgres` / `neo4j` / `activemq`，装载 `movie_dw_sample`、Neo4j 抽样图和单机 Spark 的 `movie_dw` 抽样表（`--profile hive`）。它只是 `docker compose up` + `scripts/bootstrap_pack.ps1 -Pack movie-dw` 的封装；装载步骤写在 [`packs/movie-dw/bootstrap.yaml`](packs/movie-dw/bootstrap.yaml)，由 `scripts/run_bootstrap.py` 解析后调用 `scripts/loaders/` 下的通用 loader（`pg_load.py`、`hive_load.ps1`、`neo4j_load.ps1`）。也可以在页面「数据集与契约」→「装载数据」里选择目录并一键执行同样的步骤。只起基础设施时：
+`bootstrap_demo.ps1` 会启动 `postgres` / `neo4j` / `activemq`，装载 `movie_dw_sample`、Neo4j 抽样图和单机 Spark 的 `movie_dw` 抽样表（`--profile hive`）。它只是 `docker compose up` + `scripts/bootstrap_pack.ps1 -Pack movie-dw` 的封装；装载步骤写在 [`packs/movie-dw/bootstrap.yaml`](packs/movie-dw/bootstrap.yaml)，由 `scripts/run_bootstrap.py` 解析后调用 `scripts/loaders/` 下的通用 loader（`pg_load.py`、`hive_load.ps1`、`neo4j_load.ps1`）。也可以在页面「数据集与契约」→「装载数据」里选择目录并一键执行同样的步骤。首次导出 Parquet 需要 PyArrow。若 ETL 缺少导出脚本，使用 movie-dw 自带的导出器和 `-Python` 指定的解释器（默认 `python`），可先在该环境运行 `python -m pip install pyarrow`。强制导出会将已有目录改名为同级的 `.export-*.previous`，核对后可自行清理。旧环境首次添加目录卷后请重新装载一次。
+
+只起基础设施时：
 
 ```bash
 docker compose -f docker/docker-compose.yml up -d postgres neo4j activemq
@@ -170,7 +172,7 @@ datatrust/
 - [x] **JMS 异步编排**（`JmsRunOrchestrator`：幂等、部分失败、重试/DLQ、取消、进度）+ Hive 执行器（live/fixture 双轨）+ 10 条 Hive 查询 + 10 个 recorded fixture + observation 导入/查询（M3，PR #3 已合入）
 - [x] 24 条断言的通用执行器（`assertion/`：`RulePackLoader` → `AssertionExecutor` → `AssertionService`，运行收尾按「断言 → 同步问题台账 → 判 Gate」执行，`scope: sample`）
 - [x] 覆盖与影响页接入真实 `/api/lineage/*`（覆盖矩阵、节点影响链、Mermaid 导出）
-- [x] 可复现的 Docker 抽样数据环境：`scripts/bootstrap_demo.ps1`（PG `movie_dw_sample` + Neo4j 抽样图 + Spark sample 表，全部由 compose 管理；`sparkdata` 命名卷持久化）
+- [x] 可复现的 Docker 抽样数据环境：`scripts/bootstrap_demo.ps1`（PG `movie_dw_sample` + Neo4j 抽样图 + Spark sample 表，全部由 compose 管理；`sparkdata` 保存 Parquet，`sparkcatalog` 保存 Derby 元数据）
 - [x] **P0 可扩展性**：引擎类型/语言字符串化（无枚举白名单）+ 通用 `JdbcQueryExecutor`/`JdbcConnections`；`tables` 写入 `suite.yaml` 替代 `MovieTables`；`scripts/check_pack.py`、`packs/_template/`、`scripts/make_golden.py`；通用 loader + `bootstrap.yaml` + `run_bootstrap.py`；页面一键装载（现代文件夹选择框、异步日志轮询）
 - [x] 报告导出（A2，`GET /api/reports/{runId}?format=json|md` + 运行抽屉 / 证据页导出按钮；粒度仅一次运行，每次渲染覆盖 `report` 表同一 `(run_id, format)` 行）
 - [ ] `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）

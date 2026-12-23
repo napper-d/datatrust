@@ -23,6 +23,7 @@ param(
     [string]$Sqlite = '',
     [string]$ExportScript = '',
     [string]$ExportPython = '',
+    [switch]$LocalExport,
     [switch]$ForceExport
 )
 
@@ -41,26 +42,39 @@ function Invoke-Checked {
 if ($Sqlite -and $ExportScript -and ($ForceExport -or -not (Test-Path -LiteralPath (Join-Path $ParquetDir 'review') -PathType Container))) {
     if (-not (Test-Path -LiteralPath $Sqlite -PathType Leaf)) { throw "SQLite file not found: $Sqlite" }
     if (-not (Test-Path -LiteralPath $ExportScript -PathType Leaf)) { throw "Export script not found: $ExportScript" }
-    if (-not $ExportPython -or -not (Test-Path -LiteralPath $ExportPython -PathType Leaf)) { $ExportPython = 'python' }
-    # ExportScript is <etlRepo>/warehouse/distributed/load/export_parquet.py
-    $etlRepo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $ExportScript)))
-    $etlTempRoot = Join-Path $etlRepo 'warehouse\distributed\data\_datatrust_export_tmp'
-    $etlTempOut = Join-Path $etlTempRoot 'movie_dw.db'
+    if (-not $ExportPython) { $ExportPython = 'python' }
+    $parquetParent = Split-Path -Parent $ParquetDir
+    New-Item -ItemType Directory -Force -Path $parquetParent -ErrorAction Stop | Out-Null
+    $stage = Join-Path $parquetParent ('.export-' + [guid]::NewGuid())
+    $work = $parquetParent
+    $out = $stage
+    if (-not $LocalExport) {
+        # Upstream exporter requires its output under the ETL checkout.
+        $work = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $ExportScript)))
+        $out = Join-Path $work ('warehouse\distributed\data\_datatrust_' + [guid]::NewGuid() + '\movie_dw.db')
+    }
     Write-Host "[export] Exporting sample parquet from $Sqlite (python: $ExportPython)"
-    if (Test-Path -LiteralPath $etlTempRoot) { Remove-Item -LiteralPath $etlTempRoot -Recurse -Force }
-    Push-Location $etlRepo
+    Push-Location $work -ErrorAction Stop
     try {
-        & $ExportPython -X utf8 -B $ExportScript --source $Sqlite --output $etlTempOut
+        & $ExportPython -X utf8 -B $ExportScript --source $Sqlite --output $out
         if ($LASTEXITCODE -ne 0) { throw 'parquet export failed' }
     } finally {
         Pop-Location
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $etlTempOut 'review') -PathType Container)) { throw 'parquet export produced no review/ data' }
-    $parquetParent = Split-Path -Parent $ParquetDir
-    New-Item -ItemType Directory -Force -Path $parquetParent | Out-Null
-    if (Test-Path -LiteralPath $ParquetDir) { Remove-Item -LiteralPath $ParquetDir -Recurse -Force }
-    Move-Item -LiteralPath $etlTempOut -Destination $ParquetDir
-    Remove-Item -LiteralPath $etlTempRoot -Recurse -Force
+    if (-not (Test-Path -LiteralPath (Join-Path $out 'review') -PathType Container)) { throw 'parquet export produced no review/ data' }
+    if (-not $LocalExport) {
+        Copy-Item -LiteralPath $out -Destination $stage -Recurse -ErrorAction Stop
+        $scratch = Split-Path -Parent $out
+        if ((Resolve-Path -LiteralPath $scratch).Path.StartsWith((Join-Path $work 'warehouse\distributed\data\_datatrust_'))) {
+            Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop
+        }
+    }
+    if (Test-Path -LiteralPath $ParquetDir) {
+        $backup = "$stage.previous"
+        Rename-Item -LiteralPath $ParquetDir -NewName (Split-Path -Leaf $backup) -ErrorAction Stop
+        Write-Host "[export] Previous directory saved at $backup"
+    }
+    Rename-Item -LiteralPath $stage -NewName (Split-Path -Leaf $ParquetDir) -ErrorAction Stop
     Write-Host "[export] Parquet ready at $ParquetDir"
 }
 
@@ -135,5 +149,5 @@ if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $localSql -ErrorAction Silen
 Remove-Item -LiteralPath $localSql -ErrorAction SilentlyContinue
 
 Write-Host "[4/4] Done: $($tableList.Count) tables, $partitionCount partitions, row counts printed by beeline above."
-Write-Host 'Note: /tmp/spark-warehouse is inside the container; if the container is recreated, rerun this loader.'
+Write-Host 'Keep both sparkdata and sparkcatalog volumes when recreating the Compose service.'
 exit 0

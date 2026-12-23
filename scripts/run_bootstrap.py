@@ -46,6 +46,7 @@ ALLOWED_OPTIONS: dict[str, set[str]] = {
         "parquetDir",
         "sqlite",
         "exportScript",
+        "fallbackExportScript",
         "exportPython",
     },
     "neo4j": {"csvDir", "container", "volume", "image", "password", "nodes", "rels", "idType"},
@@ -292,7 +293,7 @@ def build_command(
             "-File",
             str(LOADERS_DIR / "hive_load.ps1"),
             "-ParquetDir",
-            path_option("parquetDir", required=True),
+            path_option("parquetDir", required=True, must_exist=False),
             "-DdlFile",
             path_option("ddl", required=True, base=pack_dir),
             "-Container",
@@ -310,12 +311,15 @@ def build_command(
         sqlite = path_option("sqlite")
         if sqlite:
             cmd += ["-Sqlite", sqlite]
-        export_script = path_option("exportScript")
-        if export_script:
-            cmd += ["-ExportScript", export_script]
+        export_script = path_option("exportScript", must_exist=False)
         export_python = path_option("exportPython", must_exist=False)
-        if export_python:
-            cmd += ["-ExportPython", export_python]
+        if text("fallbackExportScript") and not Path(export_script).is_file():
+            export_script = path_option("fallbackExportScript", base=pack_dir)
+            export_python = python
+            cmd.append("-LocalExport")
+        if export_script:
+            cmd += ["-ExportScript", export_script, "-ExportPython",
+                    export_python if Path(export_python).is_file() else python]
         if force:
             cmd.append("-ForceExport")
         return cmd, None
