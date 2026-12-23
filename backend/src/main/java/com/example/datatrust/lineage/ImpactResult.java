@@ -1,5 +1,6 @@
 package com.example.datatrust.lineage;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 
 /**
@@ -11,9 +12,13 @@ import java.util.List;
  * @param truncated 是否因深度限制被截断
  */
 public record ImpactResult(
+        @Schema(description = "查询起点键，单独返回", example = "contract:B05")
         String root,
+        @Schema(description = "按广度优先顺序排列的下游节点，不重复列出起点")
         List<LineageNodeView> nodes,
+        @Schema(description = "遍历范围内的有向边，包含从起点出发的边")
         List<LineageEdgeView> edges,
+        @Schema(description = "深度上限阻止了对新节点的访问时为 true", example = "false")
         boolean truncated
 ) {
 
