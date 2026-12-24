@@ -97,6 +97,10 @@ public class RunController {
     private static final String ERR_INTERNAL =
             "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
 
+    private static final String ERR_ROW_WIDTH_CONFLICT =
+            "{\"code\":\"STATE_CONFLICT\",\"message\":\"当前输出列与保存的结果不匹配\",\"details\":{},"
+                    + "\"traceId\":\"6f1c2a9b\"}";
+
     private final RunService runs;
 
     public RunController(RunService runs) {
@@ -114,30 +118,35 @@ public class RunController {
                 responseCode = "202",
                 description = "已受理；返回当前运行摘要（PENDING），Location: /api/runs/{id}",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = RunSummary.class),
                         examples = @ExampleObject(name = "已受理", value = RUN_SUMMARY_EXAMPLE))),
         @ApiResponse(
                 responseCode = "400",
                 description = "请求体不是合法 JSON，或 trigger 不在允许值内（INVALID_REQUEST）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "非法 trigger", value = ERR_INVALID_REQUEST))),
         @ApiResponse(
                 responseCode = "404",
                 description = "指定的 suiteId 不存在，或尚未导入任何套件（NOT_FOUND）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "套件不存在", value = ERR_SUITE_NOT_FOUND))),
         @ApiResponse(
                 responseCode = "422",
                 description = "套件没有任何查询用例（CONTRACT_VIOLATION）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "空套件", value = ERR_CONTRACT_VIOLATION))),
         @ApiResponse(
                 responseCode = "500",
                 description = "未预期错误（INTERNAL）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
     })
@@ -147,6 +156,7 @@ public class RunController {
                     required = false,
                     description = "所有字段可选；省略或 {} 时使用最近导入的套件、trigger=MANUAL、套件版本",
                     content = @Content(
+                            mediaType = "application/json",
                             schema = @Schema(implementation = CreateRunRequest.class),
                             examples = @ExampleObject(
                                     name = "手动触发",
@@ -174,6 +184,7 @@ public class RunController {
                 responseCode = "500",
                 description = "未预期错误（INTERNAL）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
     })
@@ -194,18 +205,21 @@ public class RunController {
                 responseCode = "200",
                 description = "运行详情",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = RunDetail.class),
                         examples = @ExampleObject(name = "运行详情", value = RUN_DETAIL_EXAMPLE))),
         @ApiResponse(
                 responseCode = "404",
                 description = "运行不存在（NOT_FOUND）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
         @ApiResponse(
                 responseCode = "500",
                 description = "未预期错误（INTERNAL）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
     })
@@ -230,12 +244,14 @@ public class RunController {
                 responseCode = "404",
                 description = "运行不存在（NOT_FOUND）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
         @ApiResponse(
                 responseCode = "500",
                 description = "未预期错误（INTERNAL）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
     })
@@ -256,28 +272,35 @@ public class RunController {
                 responseCode = "200",
                 description = "一页已保存的行数据（CaseRows）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = CaseRows.class),
                         examples = @ExampleObject(name = "B01 PostgreSQL 结果", value = CASE_ROWS_EXAMPLE))),
         @ApiResponse(
                 responseCode = "400",
                 description = "offset 为负、limit 不在 1–500、缺少 source 或参数类型错误（INVALID_REQUEST）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "非法请求", value = ERR_INVALID_REQUEST))),
         @ApiResponse(
                 responseCode = "404",
                 description = "运行不存在、用例不存在、数据源未知，或该引擎没有可展示的结果（NOT_FOUND）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
         @ApiResponse(
                 responseCode = "409",
                 description = "已保存的行宽与输出列定义不一致（STATE_CONFLICT）",
-                content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+                content = @Content(
+                        mediaType = "application/json",
+                        schema = @Schema(implementation = ErrorResponse.class),
+                        examples = @ExampleObject(name = "列不匹配", value = ERR_ROW_WIDTH_CONFLICT))),
         @ApiResponse(
                 responseCode = "500",
                 description = "未预期错误（INTERNAL）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
     })
@@ -309,12 +332,14 @@ public class RunController {
                 responseCode = "404",
                 description = "运行不存在（NOT_FOUND）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
         @ApiResponse(
                 responseCode = "500",
                 description = "未预期错误（INTERNAL）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
     })
@@ -339,12 +364,14 @@ public class RunController {
                 responseCode = "404",
                 description = "运行不存在（NOT_FOUND）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
         @ApiResponse(
                 responseCode = "500",
                 description = "未预期错误（INTERNAL）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
     })
@@ -364,18 +391,21 @@ public class RunController {
                 responseCode = "200",
                 description = "取消请求后的运行摘要（可能已是终态 CANCELLED 或原本的 SUCCESS/FAILED）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = RunSummary.class),
                         examples = @ExampleObject(name = "当前运行摘要", value = RUN_SUMMARY_EXAMPLE))),
         @ApiResponse(
                 responseCode = "404",
                 description = "运行不存在（NOT_FOUND）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
         @ApiResponse(
                 responseCode = "500",
                 description = "未预期错误（INTERNAL）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
     })

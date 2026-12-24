@@ -216,13 +216,14 @@ gate:
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| GET | `/api` | 服务信息与存活状态（`{name, version, status}`），不访问数据库 |
 | GET | `/api/engines` | 已注册引擎（来自 pack，启动时自动导入） |
 | ~~POST~~ | ~~`/api/engines`~~ | **v1 不实现**：pack 是唯一配置来源 |
 | ~~POST~~ | ~~`/api/engines/{id}/test`~~ | **v1 不实现**：连接自检由执行器单测覆盖 |
-| POST | `/api/datasets/import` | 导入数据集 |
-| GET | `/api/datasets/{id}/schema` | 表/字段 |
+| ~~POST~~ | ~~`/api/datasets/import`~~ | **v1 不实现**：数据集随套件导入创建，由 `POST /api/suites/import` 取代 |
+| ~~GET~~ | ~~`/api/datasets/{id}/schema`~~ | **v1 不实现**：查询契约目录改由 `GET /api/suites/{id}/cases` 提供 |
 | POST | `/api/suites/import?packId=movie-dw` | 导入套件（幂等；`packId` 缺省时按目录里唯一的 pack 决定，多个则要求显式指定） |
-| GET | `/api/packs` | `packs/` 下所有契约包的就绪检查：用例数、golden、查询文件、rules、engines、gate、bootstrap.yaml、是否已导入 |
+| GET | `/api/packs` | `packs/` 下所有契约包的就绪检查：suite.yaml、golden、查询实现、rules.yaml、engines/*.yaml、bootstrap.yaml 与导入状态 |
 | GET | `/api/packs/{id}` | 单个契约包的就绪检查 |
 | GET | `/api/packs/{id}/bootstrap` | **v1.2 新增**：一键装载计划（`available`、`description`、`steps[]`、`defaultDataDir`、`defaultEtlRepo`、`latestJob`、`message`） |
 | POST | `/api/packs/{id}/bootstrap` | **v1.2 新增**：启动异步装载任务（body 可省略：`{dataDir?, etlRepo?, steps?, force?}`）；返回 `jobId`；同 pack 已有运行中任务 → 409，未知步骤/不存在目录 → 400，无 `bootstrap.yaml` → 400 |
@@ -236,7 +237,7 @@ gate:
 | GET | `/api/runs` | 最近运行 |
 | GET | `/api/runs/{id}` | 运行状态（摘要 + 进度 + 结果计数） |
 | GET | `/api/runs/{id}/results` | 结果 |
-| GET | `/api/runs/{id}/cases/{caseId}/rows` | 已保存的查询行或当前参考文件（见 `9.6） |
+| GET | `/api/runs/{id}/cases/{caseId}/rows` | 已保存的查询行或当前参考文件（见 §9.6） |
 | GET | `/api/runs/{id}/diff` | 差异 |
 | GET | `/api/runs/{id}/assertions` | 数据可靠性断言结果 |
 | POST | `/api/runs/{id}/cancel` | 取消运行 |
@@ -253,6 +254,8 @@ gate:
 | GET | `/api/gates/{runId}` | 读取最近一次 Gate 结论 |
 | POST | `/api/observations/import` | 导入性能数据 |
 | GET | `/api/compare` | 质量/性能对比 |
+| GET | `/api/packs/movie-dw/query-draft` | 查询草稿功能开关（`{enabled}`，见下「查询草稿」） |
+| POST | `/api/packs/movie-dw/query-draft` | 生成查询草稿并下载 ZIP（见下「查询草稿」） |
 
 > 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组，含前端读侧需要的 `cases`、`assertions`、`events` 三个子资源。其余端点等对应模块交付。
 > 2026-12-21 已实现：`/api/lineage/coverage/{suiteId}` 与 `/api/lineage/mermaid/{suiteId}`；`/api/runs/{id}/assertions` 在运行收尾（`AcceptanceService.onRunFinished`）时由 `AssertionService` 按 `rules.yaml` 写入 24 条结果。
@@ -260,6 +263,7 @@ gate:
 >
 > 前端「数据集与契约」面板只显示一个「数据目录（ETL 仓库根目录）」输入框与「选择目录」按钮，提交时 `dataDir` 与 `etlRepo` 填同一个值（接口仍分别接受两个字段）；目录选择使用现代 `IFileOpenDialog`（`FOS_PICKFOLDERS`）。`/api/system/open-directory` 接口保留，但页面不再提供「打开目录」按钮。
 > 2026-12-22 已实现（A2）：`/api/reports/{runId}?format=json|md`，见 §9.8。每次导出都按当前数据重新渲染并覆盖 `report` 表中同一 `(run_id, format)` 行；未知运行 → 404 `NOT_FOUND`，非法 `format` → 400 `INVALID_REQUEST`（`details.allowed = ["json", "md"]`）。
+> 2026-12-24 已补齐 OpenAPI：全部端点在 Swagger UI（`/swagger-ui.html`）与 OpenAPI JSON（`/api-docs`）中都有标签、摘要、说明、参数说明与成功/错误响应示例；错误模型与错误码以下文「错误模型」为准。
 
 ### 查询草稿
 
@@ -282,23 +286,28 @@ gate:
 
 ### 错误模型
 
+所有非 2xx 响应都返回 `ErrorResponse`（`com.example.datatrust.web.dto.ErrorResponse`），由 `GlobalExceptionHandler` 统一输出；`code` 取自 `ErrorCode`：
+
 ```json
 {
-  "code": "EXECUTOR_TIMEOUT",
-  "message": "B01 on postgres exceeded 60000 ms",
-  "details": { "caseId": "B01", "engine": "POSTGRES" },
-  "traceId": "6f1c..."
+  "code": "INVALID_REQUEST",
+  "message": "缺少 runId 字段",
+  "details": {},
+  "traceId": "6f1c2a9b"
 }
 ```
 
-| HTTP | 场景 |
-|---|---|
-| 400 | 参数校验失败、YAML 不合法 |
-| 404 | 资源不存在 |
-| 409 | 状态冲突（重复运行、非法流转） |
-| 422 | 契约不满足（如缺少 golden） |
-| 500 | 未预期错误 |
-| 504 | 执行超时 |
+| 错误码 | HTTP | 场景 |
+|---|---|---|
+| `INVALID_REQUEST` | 400 | 参数/请求体校验失败、`packId` 非法、非法 `format` / `status`、参数类型不匹配、原生对话框在非 Windows 系统调用 |
+| `INVALID_SUITE` | 400 | `suite.yaml` 校验失败，`details.problems` 列出问题 |
+| `NOT_FOUND` | 404 | 资源不存在（运行、套件、问题、装载任务、Gate 结论、报告对应运行） |
+| `PACK_NOT_FOUND` | 404 | 找不到契约包（`packs/<id>` 不存在或 `packs/` 下没有可用契约包） |
+| `STATE_CONFLICT` | 409 | 状态冲突（同一契约包已有运行中的装载任务、非法问题状态流转） |
+| `CONTRACT_VIOLATION` | 422 | 契约不满足（如缺少 golden，`details.caseId` / `path`） |
+| `INTERNAL` | 500 | 未预期错误（含找不到装载/对话框脚本、原生对话框超时） |
+
+> 执行器超时不是 HTTP 错误码：查询超时按结果状态 `ERROR` 记录（`DATATRUST_EXECUTOR_TIMEOUT_MS` 见 `docs/runbook.md`）。
 
 ## 8. 变更流程
 

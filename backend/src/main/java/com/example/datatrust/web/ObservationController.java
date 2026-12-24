@@ -71,18 +71,21 @@ public class ObservationController {
                 responseCode = "200",
                 description = "导入成功，返回写入行数、source 与关联 runId",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ObservationImportResult.class),
                         examples = @ExampleObject(name = "导入两条观测", value = IMPORT_RESULT_EXAMPLE))),
         @ApiResponse(
                 responseCode = "400",
                 description = "summary.csv 内容为空、缺表头、缺少 engine/query_id、列数不一致或数值非法（INVALID_REQUEST）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "CSV 缺必需列", value = ERR_INVALID_REQUEST))),
         @ApiResponse(
                 responseCode = "500",
                 description = "未预期错误（INTERNAL），例如 runId 不存在触发外键约束",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
     })
@@ -127,6 +130,7 @@ public class ObservationController {
                 responseCode = "500",
                 description = "未预期错误（INTERNAL）",
                 content = @Content(
+                        mediaType = "application/json",
                         schema = @Schema(implementation = ErrorResponse.class),
                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
     })
