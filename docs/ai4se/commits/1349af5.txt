@@ -1,0 +1,2902 @@
+commit 1349af5c7a7b64fa707ca716628611f3165693e9
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Thu Dec 24 15:15:35 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Thu Dec 24 15:15:35 2026 +0800
+
+    docs(openapi): 补齐 M1 端点与共享 DTO 的 OpenAPI 注解并清理错误模型口径
+    
+    - 为 M1 负责的 9 个 controller（ApiInfo / Bootstrap / Engine / Gate / Issue / Pack / Report / Suite / System）
+      与 DraftController（query-draft 2 个端点）补齐 @Tag、@Operation（summary + description）、
+      @Parameter、成功响应 schema 与示例、真实错误码的 ErrorResponse 示例
+    - 为 M1 的 DTO（ErrorResponse、GateView、GateReason、IssueView、IssueEventView、CreateIssueRequest、
+      PatchIssueRequest、PackStatusView、SuiteImportResult、SuiteSummary、QueryCaseView、BootstrapPlanView、
+      BootstrapJobView、BootstrapRequest、EngineView、EvaluateGateRequest、ChoosePathRequest/Result、
+      OpenDirectoryRequest/Result、CaseRows）与 M3 遗留的 6 个读/写 DTO 补 @Schema(description, example)
+    - 统一 @Content 的 mediaType 为 application/json（RunController、ObservationController 同步；
+      报告导出与 query-draft ZIP 保留各自 mediaType）；rows 的 409 补示例
+    - docs/contracts.md §7：标注 /api/datasets/* 为 v1 不实现并指向 /api/suites/*，修正 /api/packs 检查项，
+      补 GET /api 与 query-draft 两行，错误模型改为 ErrorResponse 实际形状 + ErrorCode 表（删 EXECUTOR_TIMEOUT / 504）
+    - 仅注解与文档改动，不改路径、方法、状态码、DTO 字段、校验、业务逻辑与依赖
+---
+ .../example/datatrust/draft/DraftController.java   |  91 ++++++-
+ .../com/example/datatrust/gate/GateReason.java     |   7 +
+ .../example/datatrust/web/ApiInfoController.java   |  39 ++-
+ .../example/datatrust/web/BootstrapController.java | 189 +++++++++++++-
+ .../example/datatrust/web/EngineController.java    |  39 ++-
+ .../com/example/datatrust/web/GateController.java  | 138 +++++++++-
+ .../com/example/datatrust/web/IssueController.java | 277 ++++++++++++++++++++-
+ .../datatrust/web/ObservationController.java       |   4 +
+ .../com/example/datatrust/web/PackController.java  |  85 ++++++-
+ .../example/datatrust/web/ReportController.java    | 109 +++++++-
+ .../com/example/datatrust/web/RunController.java   |  32 ++-
+ .../com/example/datatrust/web/SuiteController.java | 160 +++++++++++-
+ .../example/datatrust/web/SystemController.java    | 153 +++++++++++-
+ .../datatrust/web/dto/BootstrapJobView.java        |  16 ++
+ .../datatrust/web/dto/BootstrapPlanView.java       |  19 +-
+ .../datatrust/web/dto/BootstrapRequest.java        |   9 +
+ .../com/example/datatrust/web/dto/CaseRows.java    |  10 +
+ .../datatrust/web/dto/ChoosePathRequest.java       |  13 +-
+ .../datatrust/web/dto/ChoosePathResult.java        |  10 +-
+ .../datatrust/web/dto/CreateIssueRequest.java      |  10 +
+ .../datatrust/web/dto/CreateRunRequest.java        |   8 +
+ .../com/example/datatrust/web/dto/EngineView.java  |  14 ++
+ .../example/datatrust/web/dto/ErrorResponse.java   |   7 +
+ .../datatrust/web/dto/EvaluateGateRequest.java     |   8 +-
+ .../com/example/datatrust/web/dto/GateView.java    |  18 +-
+ .../example/datatrust/web/dto/IssueEventView.java  |   8 +
+ .../com/example/datatrust/web/dto/IssueView.java   |  18 ++
+ .../datatrust/web/dto/ObservationImportResult.java |  11 +-
+ .../example/datatrust/web/dto/ObservationView.java |  10 +
+ .../datatrust/web/dto/OpenDirectoryRequest.java    |   8 +-
+ .../datatrust/web/dto/OpenDirectoryResult.java     |  10 +-
+ .../example/datatrust/web/dto/PackStatusView.java  |  21 +-
+ .../datatrust/web/dto/PatchIssueRequest.java       |  12 +-
+ .../example/datatrust/web/dto/ProgressView.java    |   6 +
+ .../example/datatrust/web/dto/QueryCaseView.java   |  15 ++
+ .../com/example/datatrust/web/dto/RunDetail.java   |   6 +
+ .../com/example/datatrust/web/dto/RunSummary.java  |  23 ++
+ .../datatrust/web/dto/SuiteImportResult.java       |  10 +
+ .../example/datatrust/web/dto/SuiteSummary.java    |   9 +
+ docs/contracts.md                                  |  41 +--
+ 40 files changed, 1607 insertions(+), 66 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/draft/DraftController.java b/backend/src/main/java/com/example/datatrust/draft/DraftController.java
+index cab2de8..220391d 100644
+--- a/backend/src/main/java/com/example/datatrust/draft/DraftController.java
++++ b/backend/src/main/java/com/example/datatrust/draft/DraftController.java
+@@ -2,16 +2,47 @@ package com.example.datatrust.draft;
+ 
+ import static com.example.datatrust.draft.ContractDraft.invalid;
+ 
++import com.example.datatrust.web.dto.ErrorResponse;
+ import com.fasterxml.jackson.databind.ObjectMapper;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
++import io.swagger.v3.oas.annotations.responses.ApiResponses;
++import io.swagger.v3.oas.annotations.tags.Tag;
+ import java.io.IOException;
+ import java.util.*;
+ import org.springframework.http.ResponseEntity;
+ import org.springframework.web.bind.annotation.*;
+ 
++@Tag(name = "query-draft",
++        description = "AI 辅助生成查询草稿（仅 movie-dw）：只读检查 + EXPLAIN，不写 pack、不导入、不执行、不生成 golden")
+ @RestController
+ @RequestMapping("/api/packs/movie-dw/query-draft")
+ class DraftController {
+-    record Input(String requirement, List<String> engines) {}
++    private static final String STATUS_EXAMPLE = "{\"enabled\":true}";
++
++    private static final String DRAFT_REQUEST_EXAMPLE =
++            "{\"requirement\":\"统计电影总数，按作品 ID 去重，输出 movie_count\","
++                    + "\"engines\":[\"postgres\",\"hive\",\"neo4j\"]}";
++
++    private static final String ERR_DISABLED =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"未配置 DeepSeek，仍可手动导入契约。\","
++                    + "\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INTERNAL =
++            "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    @Schema(description = "查询草稿请求：业务需求与目标引擎列表")
++    record Input(
++            @Schema(description = "业务需求，1 到 1000 字；只向模型提交需求与白名单内的标识符，不要输入敏感数据",
++                    example = "统计电影总数，按作品 ID 去重，输出 movie_count")
++            String requirement,
++            @Schema(description = "目标引擎列表，至少 1 个、最多 3 个且不可重复：postgres / hive / neo4j",
++                    example = "[\"postgres\",\"hive\",\"neo4j\"]")
++            List<String> engines) {
++    }
+ 
+     private final NativeCatalog catalog;
+     private final DraftModel model;
+@@ -23,11 +54,69 @@ class DraftController {
+         this.json = json;
+     }
+ 
++    @Operation(summary = "查询草稿是否可用（是否配置 DeepSeek）",
++            description = "返回 {\"enabled\":true|false}，表示后端是否配置了 DeepSeek 密钥与模型"
++                    + "（环境变量 DATATRUST_AGENT_KEY 与 DATATRUST_AGENT_MODEL）。不调用模型；"
++                    + "enabled=false 时仍可手动导入契约、运行与导出报告，POST 草稿接口会返回 400 INVALID_REQUEST。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "草稿功能开关",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(type = "object", example = STATUS_EXAMPLE),
++                        examples = @ExampleObject(name = "已配置 DeepSeek", value = STATUS_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping
+     Map<String,Boolean> status() {
+         return Map.of("enabled", model.enabled());
+     }
+ 
++    @Operation(summary = "生成查询草稿并下载 ZIP（仅 movie-dw）",
++            description = "把业务需求与实时结构白名单提交给 DeepSeek 生成一条只读查询用例草稿，严格校验、白名单检查并逐库 EXPLAIN"
++                    + "通过后，返回内存中的 ZIP（queries/<engine>/<id>.sql 或 .cypher、suite.yaml 片段、README.md），"
++                    + "带 Content-Disposition: attachment; filename=movie-dw-draft.zip 与 Cache-Control: no-store。"
++                    + "需求 1 到 1000 字；engines 至少 1 个、最多 3 个且不可重复（postgres / hive / neo4j）。"
++                    + "每次提交调用一次模型（超时 45 秒，不自动重试）；未配置 DeepSeek、参数非法、模型输出不合规或预检失败"
++                    + "均返回 400 INVALID_REQUEST。草稿不写 pack、不导入、不执行、不生成 golden、不触发运行或 Gate；"
++                    + "请人工核对统计口径、比较键与表依赖，并用独立来源准备 golden。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "查询草稿 ZIP（application/zip，内存生成，不落盘）",
++                content = @Content(
++                        mediaType = "application/zip",
++                        schema = @Schema(type = "string", format = "binary"))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "未配置 DeepSeek、需求为空或超过 1000 字、engines 为空/超过 3 个/含非法或重复引擎、"
++                        + "模型服务不可用或输出不合规、预检失败（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "未配置 DeepSeek", value = ERR_DISABLED))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
++    @io.swagger.v3.oas.annotations.parameters.RequestBody(
++            required = true,
++            description = "业务需求与目标引擎列表",
++            content = @Content(
++                    mediaType = "application/json",
++                    schema = @Schema(implementation = Input.class),
++                    examples = @ExampleObject(name = "三引擎草稿", value = DRAFT_REQUEST_EXAMPLE)))
+     @PostMapping
+     ResponseEntity<byte[]> download(@RequestBody Input input) throws IOException {
+         if (!model.enabled()) throw invalid("未配置 DeepSeek，仍可手动导入契约。");
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GateReason.java b/backend/src/main/java/com/example/datatrust/gate/GateReason.java
+index 7a03523..2be48b7 100644
+--- a/backend/src/main/java/com/example/datatrust/gate/GateReason.java
++++ b/backend/src/main/java/com/example/datatrust/gate/GateReason.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.gate;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.Map;
+ 
+ /**
+@@ -8,10 +9,16 @@ import java.util.Map;
+  * @param code     稳定标识，例如 {@code CASE_FAILED}，前端按它决定图标
+  * @param severity {@code BLOCKER} 或 {@code WARNING}
+  */
++@Schema(description = "一条 Gate 判定理由；code 为稳定标识，前端按它决定图标")
+ public record GateReason(
++        @Schema(description = "稳定标识，例如 CASE_FAILED / CASE_ERROR / ASSERTION_FAILED / ASSERTION_MISSING / "
++                + "CASE_NOT_EXECUTED / EVIDENCE_SYNTHETIC / EVIDENCE_RECORDED / ACCEPTED_ONLY", example = "CASE_FAILED")
+         String code,
++        @Schema(description = "BLOCKER 表示阻断（decision=BLOCK）；WARNING 表示降级为 WARN", example = "BLOCKER")
+         String severity,
++        @Schema(description = "面向人的说明", example = "B01 on hive 结果与 golden 不一致")
+         String message,
++        @Schema(description = "结构化补充信息（如 caseId / engine / resultId / ruleId），没有时为空对象", example = "{\"caseId\":\"B01\",\"engine\":\"hive\",\"resultId\":101}")
+         Map<String, Object> details
+ ) {
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/web/ApiInfoController.java b/backend/src/main/java/com/example/datatrust/web/ApiInfoController.java
+index 8cf98ae..72fc87e 100644
+--- a/backend/src/main/java/com/example/datatrust/web/ApiInfoController.java
++++ b/backend/src/main/java/com/example/datatrust/web/ApiInfoController.java
+@@ -1,5 +1,13 @@
+ package com.example.datatrust.web;
+ 
++import com.example.datatrust.web.dto.ErrorResponse;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
++import io.swagger.v3.oas.annotations.responses.ApiResponses;
++import io.swagger.v3.oas.annotations.tags.Tag;
+ import org.springframework.web.bind.annotation.GetMapping;
+ import org.springframework.web.bind.annotation.RequestMapping;
+ import org.springframework.web.bind.annotation.RestController;
+@@ -7,15 +15,44 @@ import org.springframework.web.bind.annotation.RestController;
+ /**
+  * 最小系统信息端点。前端启动时可用它确认后端可达。
+  */
++@Tag(name = "system", description = "系统信息、本机原生目录/文件选择与打开目录（对话框仅支持 Windows 本机桌面）")
+ @RestController
+ @RequestMapping("/api")
+ public class ApiInfoController {
+ 
++    private static final String API_INFO_EXAMPLE =
++            "{\"name\":\"DataTrust\",\"version\":\"0.1.0\",\"status\":\"UP\"}";
++
++    private static final String ERR_INTERNAL =
++            "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    @Operation(summary = "服务信息与存活状态",
++            description = "返回服务名、版本与状态，前端启动时用它确认后端可达。不访问数据库，也不要求任何被测引擎在线。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "服务信息",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ApiInfo.class),
++                        examples = @ExampleObject(name = "服务正常", value = API_INFO_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping
+     public ApiInfo info() {
+         return new ApiInfo("DataTrust", "0.1.0", "UP");
+     }
+ 
+-    public record ApiInfo(String name, String version, String status) {
++    @Schema(description = "服务名、版本与存活状态")
++    public record ApiInfo(
++            @Schema(description = "服务名", example = "DataTrust") String name,
++            @Schema(description = "后端版本号", example = "0.1.0") String version,
++            @Schema(description = "服务状态；能返回响应即为 UP", example = "UP") String status) {
+     }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/BootstrapController.java b/backend/src/main/java/com/example/datatrust/web/BootstrapController.java
+index aef9c06..48a51ce 100644
+--- a/backend/src/main/java/com/example/datatrust/web/BootstrapController.java
++++ b/backend/src/main/java/com/example/datatrust/web/BootstrapController.java
+@@ -4,7 +4,14 @@ import com.example.datatrust.bootstrap.BootstrapService;
+ import com.example.datatrust.web.dto.BootstrapJobView;
+ import com.example.datatrust.web.dto.BootstrapPlanView;
+ import com.example.datatrust.web.dto.BootstrapRequest;
++import com.example.datatrust.web.dto.ErrorResponse;
+ import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.Parameter;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
++import io.swagger.v3.oas.annotations.responses.ApiResponses;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import org.springframework.web.bind.annotation.GetMapping;
+ import org.springframework.web.bind.annotation.PathVariable;
+@@ -16,34 +23,204 @@ import org.springframework.web.bind.annotation.RestController;
+ /**
+  * 契约包的一键装载（读取 {@code packs/<id>/bootstrap.yaml}，异步执行并返回日志）。
+  */
+-@Tag(name = "packs")
++@Tag(name = "packs", description = "契约包就绪检查、一键装载计划与任务（只读检查 + 异步装载，不修改契约文件）")
+ @RestController
+ @RequestMapping("/api/packs")
+ public class BootstrapController {
+ 
++    private static final String PLAN_EXAMPLE =
++            "{\"packId\":\"movie-dw\",\"available\":true,"
++                    + "\"description\":\"重建三引擎抽样验收环境（PG movie_dw_sample、Neo4j sample 图、Spark/Hive movie_dw）\","
++                    + "\"steps\":["
++                    + "{\"id\":\"postgres\",\"loader\":\"pg\",\"description\":\"重建 movie_dw_sample 并导入 sample.sqlite（10 张基础表 + 3 张派生表）\"},"
++                    + "{\"id\":\"neo4j\",\"loader\":\"neo4j\",\"description\":\"用 neo4j-admin 全量导入 sample 图 CSV（9 个文件）\"},"
++                    + "{\"id\":\"hive\",\"loader\":\"hive\",\"description\":\"必要时导出 sample parquet，再装载 Spark/Hive 的 movie_dw 外部表（10 张表 / 178 分区）\"}],"
++                    + "\"defaultDataDir\":\"C:/work/etl-repo\",\"defaultEtlRepo\":\"C:/work/etl-repo\"}";
++
++    private static final String JOB_RUNNING_EXAMPLE =
++            "{\"jobId\":\"boot-3f9a1c2e\",\"packId\":\"movie-dw\",\"status\":\"RUNNING\","
++                    + "\"startedAt\":\"2026-12-24T02:10:00Z\",\"dataDir\":\"C:/work/etl-repo\","
++                    + "\"etlRepo\":\"C:/work/etl-repo\",\"steps\":[\"postgres\",\"neo4j\",\"hive\"],\"force\":false,"
++                    + "\"command\":[\"python\",\"-X\",\"utf8\",\"-B\",\"scripts/run_bootstrap.py\",\"--pack\",\"movie-dw\","
++                    + "\"--python\",\"python\",\"--powershell\",\"powershell\",\"--data-dir\",\"C:/work/etl-repo\","
++                    + "\"--etl-repo\",\"C:/work/etl-repo\"],\"log\":\"\",\"truncated\":false}";
++
++    private static final String JOB_FINISHED_EXAMPLE =
++            "{\"jobId\":\"boot-3f9a1c2e\",\"packId\":\"movie-dw\",\"status\":\"SUCCEEDED\",\"exitCode\":0,"
++                    + "\"startedAt\":\"2026-12-24T02:10:00Z\",\"finishedAt\":\"2026-12-24T02:11:20Z\","
++                    + "\"dataDir\":\"C:/work/etl-repo\",\"etlRepo\":\"C:/work/etl-repo\","
++                    + "\"steps\":[\"postgres\",\"neo4j\",\"hive\"],\"force\":false,"
++                    + "\"command\":[\"python\",\"-X\",\"utf8\",\"-B\",\"scripts/run_bootstrap.py\",\"--pack\",\"movie-dw\"],"
++                    + "\"log\":\"[postgres] OK\\n[neo4j] OK\\n[hive] OK\\n\",\"truncated\":false}";
++
++    private static final String ERR_INVALID_REQUEST =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"未知步骤：foo（可用步骤：postgres, neo4j, hive）\","
++                    + "\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INVALID_PACK_ID =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"非法 packId：../movie-dw\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_PACK_NOT_FOUND =
++            "{\"code\":\"PACK_NOT_FOUND\",\"message\":\"找不到契约包 nope\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_JOB_NOT_FOUND =
++            "{\"code\":\"NOT_FOUND\",\"message\":\"装载任务不存在：boot-00000000\","
++                    + "\"details\":{\"jobId\":\"boot-00000000\"},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_STATE_CONFLICT =
++            "{\"code\":\"STATE_CONFLICT\",\"message\":\"契约包 movie-dw 正在装载中，请等待当前任务结束\","
++                    + "\"details\":{\"jobId\":\"boot-3f9a1c2e\",\"status\":\"RUNNING\"},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INTERNAL =
++            "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
+     private final BootstrapService bootstrap;
+ 
+     public BootstrapController(BootstrapService bootstrap) {
+         this.bootstrap = bootstrap;
+     }
+ 
+-    @Operation(summary = "契约包的一键装载计划（步骤、默认数据目录、最近一次任务）")
++    @Operation(summary = "契约包的一键装载计划（步骤、默认数据目录、最近一次任务）",
++            description = "读取 packs/<id>/bootstrap.yaml 并返回装载计划：是否可用（available）、步骤列表"
++                    + "（id / loader / description）、默认数据目录与 ETL 仓库目录（来自后端配置），以及该契约包最近一次装载任务。"
++                    + "没有 bootstrap.yaml 或解析失败时 available=false 并在 message 说明原因，仍返回 200。只读，不启动任务。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "一键装载计划；available=false 时 steps 为空并在 message 给出原因",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = BootstrapPlanView.class),
++                        examples = @ExampleObject(name = "movie-dw 装载计划", value = PLAN_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "packId 非法（INVALID_REQUEST），例如包含 /、\\ 或 ..",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "非法 packId", value = ERR_INVALID_PACK_ID))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "找不到契约包（PACK_NOT_FOUND）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "契约包不存在", value = ERR_PACK_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/{id}/bootstrap")
+-    public BootstrapPlanView plan(@PathVariable String id) {
++    public BootstrapPlanView plan(
++            @Parameter(description = "契约包目录名，对应 packs/<id>/bootstrap.yaml", example = "movie-dw")
++            @PathVariable String id) {
+         return bootstrap.plan(id);
+     }
+ 
+-    @Operation(summary = "启动一键装载（异步）；用 GET /api/packs/{id}/bootstrap/jobs/{jobId} 轮询进度与日志")
++    @Operation(summary = "启动一键装载（异步）；用 GET /api/packs/{id}/bootstrap/jobs/{jobId} 轮询进度与日志",
++            description = "以仓库根为工作目录异步调用 scripts/run_bootstrap.py，立即返回 RUNNING 状态的任务"
++                    + "（jobId 形如 boot-xxxxxxxx），不等待装载结束。请求体可省略：dataDir / etlRepo 为空时沿用配置默认值，"
++                    + "相对路径按仓库根解析且必须是已存在的目录；steps 为空表示执行全部步骤，未知步骤返回 400；"
++                    + "force=true 透传 --force。同一契约包同时只允许一个运行中任务，重复启动返回 409 STATE_CONFLICT。"
++                    + "不直接操作容器，也不修改契约文件。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "任务已启动（status=RUNNING）；用 jobId 轮询进度与日志",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = BootstrapJobView.class),
++                        examples = @ExampleObject(name = "任务运行中", value = JOB_RUNNING_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "没有可用的 bootstrap.yaml、步骤未知或全为空、目录不存在，或 packId 非法（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "未知步骤", value = ERR_INVALID_REQUEST))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "找不到契约包（PACK_NOT_FOUND）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "契约包不存在", value = ERR_PACK_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "409",
++                description = "该契约包已有运行中的装载任务（STATE_CONFLICT），details 含 jobId 与 status",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "已有任务在运行", value = ERR_STATE_CONFLICT))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "找不到装载入口脚本等内部错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
++    @io.swagger.v3.oas.annotations.parameters.RequestBody(
++            required = false,
++            description = "可选。所有字段可省略；dataDir 与 etlRepo 为空时沿用配置默认值，steps 为空表示全部步骤",
++            content = @Content(
++                    mediaType = "application/json",
++                    schema = @Schema(implementation = BootstrapRequest.class),
++                    examples = @ExampleObject(name = "只重导 PostgreSQL 与 Neo4j",
++                            value = "{\"dataDir\":\"C:/work/etl-repo\",\"etlRepo\":\"C:/work/etl-repo\","
++                                    + "\"steps\":[\"postgres\",\"neo4j\"],\"force\":false}")))
+     @PostMapping("/{id}/bootstrap")
+     public BootstrapJobView start(
++            @Parameter(description = "契约包目录名，对应 packs/<id>/bootstrap.yaml", example = "movie-dw")
+             @PathVariable String id,
+             @RequestBody(required = false) BootstrapRequest request) {
+         return bootstrap.start(id, request);
+     }
+ 
+-    @Operation(summary = "一键装载任务的状态与日志")
++    @Operation(summary = "一键装载任务的状态与日志",
++            description = "按 jobId 查询装载任务的进度与日志。status 为 RUNNING / SUCCEEDED / FAILED；"
++                    + "exitCode 在任务结束后给出；log 只保留尾部 200000 个字符，超出时 truncated=true；"
++                    + "command 是实际执行的命令。任务只保存在内存里，后端重启后历史任务不可查。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "任务状态与日志",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = BootstrapJobView.class),
++                        examples = @ExampleObject(name = "任务成功结束", value = JOB_FINISHED_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "packId 非法（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "非法 packId", value = ERR_INVALID_PACK_ID))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "契约包不存在（PACK_NOT_FOUND），或装载任务不存在 / 不属于该契约包（NOT_FOUND）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "任务不存在", value = ERR_JOB_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/{id}/bootstrap/jobs/{jobId}")
+-    public BootstrapJobView job(@PathVariable String id, @PathVariable String jobId) {
++    public BootstrapJobView job(
++            @Parameter(description = "契约包目录名", example = "movie-dw")
++            @PathVariable String id,
++            @Parameter(description = "启动接口返回的任务 ID，形如 boot-xxxxxxxx", example = "boot-3f9a1c2e")
++            @PathVariable String jobId) {
+         return bootstrap.job(id, jobId);
+     }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/EngineController.java b/backend/src/main/java/com/example/datatrust/web/EngineController.java
+index cbca83a..54de5b4 100644
+--- a/backend/src/main/java/com/example/datatrust/web/EngineController.java
++++ b/backend/src/main/java/com/example/datatrust/web/EngineController.java
+@@ -2,7 +2,14 @@ package com.example.datatrust.web;
+ 
+ import com.example.datatrust.catalog.EngineCatalogService;
+ import com.example.datatrust.web.dto.EngineView;
++import com.example.datatrust.web.dto.ErrorResponse;
+ import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.media.ArraySchema;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
++import io.swagger.v3.oas.annotations.responses.ApiResponses;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import java.util.List;
+ import org.springframework.web.bind.annotation.GetMapping;
+@@ -12,18 +19,46 @@ import org.springframework.web.bind.annotation.RestController;
+ /**
+  * 引擎目录。只读：配置来自 {@code packs/{packId}/engines/*.yaml}，启动时自动注册。
+  */
+-@Tag(name = "engines")
++@Tag(name = "engines", description = "已注册的查询引擎目录（来自 packs/{packId}/engines/*.yaml，只读）")
+ @RestController
+ @RequestMapping("/api/engines")
+ public class EngineController {
+ 
++    private static final String ENGINE_LIST_EXAMPLE =
++            "[{\"id\":1,\"name\":\"postgres\",\"type\":\"JDBC\",\"language\":\"SQL\",\"enabled\":true,"
++                    + "\"config\":{\"dataset\":\"movie_dw_sample\",\"dialect\":\"postgres\","
++                    + "\"url\":\"jdbc:postgresql://localhost:5432/movie_dw_sample\",\"username\":\"datatrust\","
++                    + "\"passwordRef\":\"${POSTGRES_PASSWORD}\",\"owner\":\"M2\",\"readOnly\":true,"
++                    + "\"timeoutMs\":60000,\"maxRows\":10000},\"createdAt\":\"2026-12-23T08:00:00Z\"}]";
++
++    private static final String ERR_INTERNAL =
++            "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
+     private final EngineCatalogService engines;
+ 
+     public EngineController(EngineCatalogService engines) {
+         this.engines = engines;
+     }
+ 
+-    @Operation(summary = "已注册的引擎（来自 pack，按名称排序）")
++    @Operation(summary = "已注册的引擎（来自 pack，按名称排序）",
++            description = "返回启动时从 packs/{packId}/engines/*.yaml 幂等注册到 engine_profile 的引擎，按名称排序。"
++                    + "config 只含非敏感字段，密码保存占位符原文（passwordRef）；该端点只读，不测试连接，"
++                    + "也不提供新增或修改引擎的入口（pack 是唯一配置来源）。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "已注册引擎列表（可能为空数组）",
++                content = @Content(
++                        array = @ArraySchema(schema = @Schema(implementation = EngineView.class)),
++                        examples = @ExampleObject(name = "PostgreSQL 引擎", value = ENGINE_LIST_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping
+     public List<EngineView> list() {
+         return engines.list();
+diff --git a/backend/src/main/java/com/example/datatrust/web/GateController.java b/backend/src/main/java/com/example/datatrust/web/GateController.java
+index 694f455..d061908 100644
+--- a/backend/src/main/java/com/example/datatrust/web/GateController.java
++++ b/backend/src/main/java/com/example/datatrust/web/GateController.java
+@@ -2,9 +2,16 @@ package com.example.datatrust.web;
+ 
+ import com.example.datatrust.gate.AcceptanceService;
+ import com.example.datatrust.gate.GateService;
++import com.example.datatrust.web.dto.ErrorResponse;
+ import com.example.datatrust.web.dto.EvaluateGateRequest;
+ import com.example.datatrust.web.dto.GateView;
+ import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.Parameter;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
++import io.swagger.v3.oas.annotations.responses.ApiResponses;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import java.util.Map;
+ import org.springframework.web.bind.annotation.GetMapping;
+@@ -17,11 +24,52 @@ import org.springframework.web.bind.annotation.RestController;
+ /**
+  * 验收 Gate。{@code POST /evaluate} 会同时同步问题台账，是 M3 运行收尾的入口。
+  */
+-@Tag(name = "gates")
++@Tag(name = "gates", description = "验收 Gate：评估（同时同步问题台账）与读取最近一次结论")
+ @RestController
+ @RequestMapping("/api/gates")
+ public class GateController {
+ 
++    private static final String GATE_PASS_EXAMPLE =
++            "{\"runId\":15,\"decision\":\"PASS\",\"score\":100,\"label\":\"通过\","
++                    + "\"decidedAt\":\"2026-12-23T09:00:20Z\",\"reasons\":[],"
++                    + "\"policy\":{\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
++                    + "\"blockOnCoreQueryFailure\":true,\"warnOnAcceptedOnly\":true,\"warnOnFixtureOnly\":true,"
++                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"]},"
++                    + "\"counts\":{\"BLOCKER\":0,\"WARNING\":0},"
++                    + "\"conformance\":{\"passed\":33,\"total\":33},"
++                    + "\"reliability\":{\"passed\":24,\"total\":24}}";
++
++    private static final String GATE_BLOCK_EXAMPLE =
++            "{\"runId\":12,\"decision\":\"BLOCK\",\"score\":98,\"label\":\"阻断\","
++                    + "\"decidedAt\":\"2026-12-23T08:30:00Z\","
++                    + "\"reasons\":[{\"code\":\"CASE_FAILED\",\"severity\":\"BLOCKER\","
++                    + "\"message\":\"B01 on hive 结果与 golden 不一致\","
++                    + "\"details\":{\"caseId\":\"B01\",\"engine\":\"hive\",\"resultId\":101}}],"
++                    + "\"policy\":{\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
++                    + "\"blockOnCoreQueryFailure\":true,\"warnOnAcceptedOnly\":true,\"warnOnFixtureOnly\":true,"
++                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"]},"
++                    + "\"counts\":{\"BLOCKER\":1,\"WARNING\":0},"
++                    + "\"conformance\":{\"passed\":32,\"total\":33},"
++                    + "\"reliability\":{\"passed\":24,\"total\":24}}";
++
++    private static final String ERR_INVALID_REQUEST =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"缺少 runId 字段\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_RUN_NOT_FOUND =
++            "{\"code\":\"NOT_FOUND\",\"message\":\"运行不存在：999\",\"details\":{\"runId\":999},"
++                    + "\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_GATE_NOT_FOUND =
++            "{\"code\":\"NOT_FOUND\",\"message\":\"运行 15 还没有 Gate 结论，请先调用 POST /api/gates/evaluate\","
++                    + "\"details\":{\"runId\":15},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_TYPE_MISMATCH =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"参数类型错误：runId\",\"details\":{\"parameter\":\"runId\"},"
++                    + "\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INTERNAL =
++            "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
+     private final AcceptanceService acceptance;
+     private final GateService gates;
+ 
+@@ -30,7 +78,52 @@ public class GateController {
+         this.gates = gates;
+     }
+ 
+-    @Operation(summary = "评估一次运行的 Gate（同时同步问题台账）")
++    @Operation(summary = "评估一次运行的 Gate（同时同步问题台账）",
++            description = "对一次运行执行验收收尾，顺序固定：按 rules.yaml 跑数据可靠性断言 → 同步问题台账"
++                    + "（失败结果自动建单、回归通过自动关闭）→ 判定 Gate 并落库。一次运行只保留最近一行结论，"
++                    + "重复评估会覆盖并刷新 decidedAt。判定以 decision 为准：全部通过才是 PASS；只有 ACCEPTED 豁免或"
++                    + "证据来自 RECORDED 时为 WARN；任一未豁免失败、CRITICAL 断言失败、实现未执行或出现 SYNTHETIC 证据时为 BLOCK。"
++                    + "score 与 label 仅用于展示。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "本次运行的 Gate 结论（PASS / WARN / BLOCK）及判定理由",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = GateView.class),
++                        examples = {
++                            @ExampleObject(name = "全部通过", value = GATE_PASS_EXAMPLE),
++                            @ExampleObject(name = "存在未豁免失败", value = GATE_BLOCK_EXAMPLE)
++                        })),
++        @ApiResponse(
++                responseCode = "400",
++                description = "缺少 runId 字段、请求体不是合法 JSON，或 runId 不是数字（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "缺少 runId", value = ERR_INVALID_REQUEST))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "运行不存在（NOT_FOUND），details.runId 为请求的 ID",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
++    @io.swagger.v3.oas.annotations.parameters.RequestBody(
++            required = true,
++            description = "要评估的运行 ID；请求体省略或缺少 runId 返回 400",
++            content = @Content(
++                    mediaType = "application/json",
++                    schema = @Schema(implementation = EvaluateGateRequest.class),
++                    examples = @ExampleObject(name = "评估运行 15", value = "{\"runId\":15}")))
+     @PostMapping("/evaluate")
+     public GateView evaluate(@RequestBody(required = false) EvaluateGateRequest request) {
+         if (request == null || request.runId() == null) {
+@@ -39,9 +132,46 @@ public class GateController {
+         return acceptance.onRunFinished(request.runId());
+     }
+ 
+-    @Operation(summary = "读取一次运行最近一次的 Gate 结论")
++    @Operation(summary = "读取一次运行最近一次的 Gate 结论",
++            description = "只读读取一次运行最近一次落库的 Gate 结论，不重新评估、不跑断言、不同步问题台账。"
++                    + "运行不存在，或该运行还没有评估过 Gate，都返回 404 NOT_FOUND。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "最近一次 Gate 结论",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = GateView.class),
++                        examples = @ExampleObject(name = "全部通过", value = GATE_PASS_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "runId 不是整数（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "参数类型错误", value = ERR_TYPE_MISMATCH))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "运行不存在，或该运行还没有 Gate 结论（NOT_FOUND），details.runId 为请求的 ID",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = {
++                            @ExampleObject(name = "尚未评估", value = ERR_GATE_NOT_FOUND),
++                            @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND)
++                        })),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/{runId}")
+-    public GateView latest(@PathVariable long runId) {
++    public GateView latest(
++            @Parameter(description = "运行 ID（POST /api/runs 返回的 id）", example = "15")
++            @PathVariable long runId) {
+         return gates.latest(runId).orElseThrow(() -> new ApiException(
+                 ErrorCode.NOT_FOUND,
+                 "运行 " + runId + " 还没有 Gate 结论，请先调用 POST /api/gates/evaluate",
+diff --git a/backend/src/main/java/com/example/datatrust/web/IssueController.java b/backend/src/main/java/com/example/datatrust/web/IssueController.java
+index aa733e5..d546fb3 100644
+--- a/backend/src/main/java/com/example/datatrust/web/IssueController.java
++++ b/backend/src/main/java/com/example/datatrust/web/IssueController.java
+@@ -3,10 +3,18 @@ package com.example.datatrust.web;
+ import com.example.datatrust.issue.IssueService;
+ import com.example.datatrust.issue.IssueStatus;
+ import com.example.datatrust.web.dto.CreateIssueRequest;
++import com.example.datatrust.web.dto.ErrorResponse;
+ import com.example.datatrust.web.dto.IssueEventView;
+ import com.example.datatrust.web.dto.IssueView;
+ import com.example.datatrust.web.dto.PatchIssueRequest;
+ import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.Parameter;
++import io.swagger.v3.oas.annotations.media.ArraySchema;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
++import io.swagger.v3.oas.annotations.responses.ApiResponses;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import java.util.List;
+ import org.springframework.http.HttpStatus;
+@@ -23,48 +31,299 @@ import org.springframework.web.bind.annotation.RestController;
+ /**
+  * 问题台账。只读列表 + 人工状态流转；自动建单在第二组实现。
+  */
+-@Tag(name = "issues")
++@Tag(name = "issues", description = "问题台账：列表、人工登记、详情、流转记录与 4 态状态流转")
+ @RestController
+ @RequestMapping("/api/issues")
+ public class IssueController {
+ 
++    private static final String ISSUE_AUTO_EXAMPLE =
++            "{\"id\":9,\"caseId\":\"B01\",\"engine\":\"hive\",\"severity\":\"HIGH\",\"status\":\"OPEN\","
++                    + "\"title\":\"B01 on hive 结果与 golden 不一致\",\"contractVersion\":\"20261202\","
++                    + "\"firstSeenRun\":12,\"lastSeenRun\":12,\"createdAt\":\"2026-12-23T08:30:00Z\","
++                    + "\"updatedAt\":\"2026-12-23T08:30:00Z\","
++                    + "\"detail\":{\"runId\":12,\"resultId\":101,\"caseId\":\"B01\",\"engine\":\"hive\","
++                    + "\"status\":\"FAIL\",\"contractVersion\":\"20261202\",\"rowCount\":120,"
++                    + "\"truncated\":false,\"hasDiff\":true}}";
++
++    private static final String ISSUE_MANUAL_EXAMPLE =
++            "{\"id\":10,\"caseId\":\"B01\",\"engine\":\"hive\",\"severity\":\"MEDIUM\",\"status\":\"OPEN\","
++                    + "\"title\":\"演示时发现均分精度偏差\",\"contractVersion\":\"20261202\","
++                    + "\"firstSeenRun\":15,\"lastSeenRun\":15,\"createdAt\":\"2026-12-23T09:10:00Z\","
++                    + "\"updatedAt\":\"2026-12-23T09:10:00Z\","
++                    + "\"detail\":{\"source\":\"manual\",\"caseId\":\"B01\",\"engine\":\"hive\","
++                    + "\"description\":\"演示时发现均分精度偏差\",\"runId\":15,\"contractVersion\":\"20261202\"}}";
++
++    private static final String ISSUE_FIXING_EXAMPLE =
++            "{\"id\":9,\"caseId\":\"B01\",\"engine\":\"hive\",\"severity\":\"HIGH\",\"status\":\"FIXING\","
++                    + "\"title\":\"B01 on hive 结果与 golden 不一致\",\"contractVersion\":\"20261202\","
++                    + "\"firstSeenRun\":12,\"lastSeenRun\":12,\"createdAt\":\"2026-12-23T08:30:00Z\","
++                    + "\"updatedAt\":\"2026-12-23T09:20:00Z\","
++                    + "\"detail\":{\"runId\":12,\"resultId\":101,\"caseId\":\"B01\",\"engine\":\"hive\","
++                    + "\"status\":\"FAIL\",\"contractVersion\":\"20261202\",\"rowCount\":120,"
++                    + "\"truncated\":false,\"hasDiff\":true}}";
++
++    private static final String ISSUE_LIST_EXAMPLE = "[" + ISSUE_AUTO_EXAMPLE + "]";
++
++    private static final String ISSUE_EVENTS_EXAMPLE =
++            "[{\"id\":21,\"toStatus\":\"OPEN\",\"actor\":\"unknown\",\"note\":\"人工登记\","
++                    + "\"createdAt\":\"2026-12-23T09:10:00Z\"},"
++                    + "{\"id\":22,\"fromStatus\":\"OPEN\",\"toStatus\":\"FIXING\",\"actor\":\"M1\","
++                    + "\"note\":\"开始排查\",\"createdAt\":\"2026-12-23T09:20:00Z\"}]";
++
++    private static final String ERR_INVALID_STATUS =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"status 只能是 OPEN / FIXING / CLOSED / ACCEPTED，收到：BAD\","
++                    + "\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INVALID_ISSUE =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"缺少 title 字段\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_ISSUE_NOT_FOUND =
++            "{\"code\":\"NOT_FOUND\",\"message\":\"问题不存在：999\",\"details\":{\"issueId\":999},"
++                    + "\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_RUN_NOT_FOUND =
++            "{\"code\":\"NOT_FOUND\",\"message\":\"运行不存在：999\",\"details\":{\"runId\":999},"
++                    + "\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_TRANSITION_CONFLICT =
++            "{\"code\":\"STATE_CONFLICT\",\"message\":\"问题状态不能从 FIXING 变为 OPEN\","
++                    + "\"details\":{\"from\":\"FIXING\",\"to\":\"OPEN\"},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_TYPE_MISMATCH =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"参数类型错误：id\",\"details\":{\"parameter\":\"id\"},"
++                    + "\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INTERNAL =
++            "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
+     private final IssueService issues;
+ 
+     public IssueController(IssueService issues) {
+         this.issues = issues;
+     }
+ 
+-    @Operation(summary = "问题列表，可按状态/用例/引擎过滤")
++    @Operation(summary = "问题列表，可按状态/用例/引擎过滤",
++            description = "按 updatedAt 倒序返回问题台账。三个过滤参数均可选且可组合：status 可重复传多个"
++                    + "（?status=OPEN&status=FIXING，取值 OPEN / FIXING / CLOSED / ACCEPTED，非法值返回 400 INVALID_REQUEST），"
++                    + "caseId 与 engine 大小写不敏感。只读，不自动建单也不改状态。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "问题列表（可能为空数组）",
++                content = @Content(
++                        array = @ArraySchema(schema = @Schema(implementation = IssueView.class)),
++                        examples = @ExampleObject(name = "自动建单", value = ISSUE_LIST_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "status 不是 OPEN / FIXING / CLOSED / ACCEPTED（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "非法状态", value = ERR_INVALID_STATUS))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping
+     public List<IssueView> list(
++            @Parameter(description = "可选：按状态过滤，可重复传多个，例如 ?status=OPEN&status=FIXING", example = "OPEN")
+             @RequestParam(required = false) List<String> status,
++            @Parameter(description = "可选：按用例过滤（大小写不敏感），例如 B01", example = "B01")
+             @RequestParam(required = false) String caseId,
++            @Parameter(description = "可选：按引擎过滤（大小写不敏感），例如 postgres / hive / neo4j", example = "hive")
+             @RequestParam(required = false) String engine) {
+         return issues.list(normalizeStatuses(status), caseId, engine);
+     }
+ 
+-    @Operation(summary = "人工登记测试发现")
++    @Operation(summary = "人工登记测试发现",
++            description = "记录人工在评审或演示中发现、但还没有对应运行结果的问题。title 必填且不超过 200 字符；"
++                    + "severity 缺省 MEDIUM（HIGH / MEDIUM / LOW）；caseId 必须已在套件里导入；engine 必须是已注册引擎；"
++                    + "runId 提供时必须已存在，并写入首次/最近运行与契约版本。人工问题不写 dedup_key，"
++                    + "因此不会被自动同步关闭；创建时写入一条 fromStatus 为空的 OPEN 事件（note=人工登记）。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "201",
++                description = "已创建的问题（status=OPEN）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = IssueView.class),
++                        examples = @ExampleObject(name = "人工登记的问题", value = ISSUE_MANUAL_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "请求体为空、缺 title、title 超过 200 字符、severity / caseId / engine 非法（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "缺少 title", value = ERR_INVALID_ISSUE))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "提供了 runId 但运行不存在（NOT_FOUND），details.runId 为请求的 ID",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
++    @io.swagger.v3.oas.annotations.parameters.RequestBody(
++            required = true,
++            description = "人工登记的问题；只有 title 必填",
++            content = @Content(
++                    mediaType = "application/json",
++                    schema = @Schema(implementation = CreateIssueRequest.class),
++                    examples = @ExampleObject(name = "登记演示发现",
++                            value = "{\"title\":\"演示时发现均分精度偏差\",\"severity\":\"MEDIUM\","
++                                    + "\"caseId\":\"B01\",\"engine\":\"hive\","
++                                    + "\"description\":\"演示时发现均分精度偏差\",\"runId\":15,\"actor\":\"M1\"}")))
+     @PostMapping
+     @ResponseStatus(HttpStatus.CREATED)
+     public IssueView create(@RequestBody CreateIssueRequest request) {
+         return issues.create(request);
+     }
+ 
+-    @Operation(summary = "问题详情")
++    @Operation(summary = "问题详情",
++            description = "按问题 ID 返回台账视图，detail 原样返回登记或自动建单时写入的 JSON。"
++                    + "问题不存在返回 404 NOT_FOUND（details.issueId）；id 不是整数返回 400 INVALID_REQUEST。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "问题详情",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = IssueView.class),
++                        examples = @ExampleObject(name = "自动建单", value = ISSUE_AUTO_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "id 不是整数（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "参数类型错误", value = ERR_TYPE_MISMATCH))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "问题不存在（NOT_FOUND），details.issueId 为请求的 ID",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "问题不存在", value = ERR_ISSUE_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/{id}")
+-    public IssueView get(@PathVariable long id) {
++    public IssueView get(
++            @Parameter(description = "问题 ID", example = "9")
++            @PathVariable long id) {
+         return issues.get(id);
+     }
+ 
+-    @Operation(summary = "问题状态流转记录")
++    @Operation(summary = "问题状态流转记录",
++            description = "按时间正序返回一个问题的全部状态流转事件（人工登记、人工流转与自动建单/自动关闭）。"
++                    + "首次登记事件的 fromStatus 为 null（响应中省略）。问题不存在返回 404 NOT_FOUND；id 不是整数返回 400 INVALID_REQUEST。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "流转记录（没有记录时为空数组）",
++                content = @Content(
++                        array = @ArraySchema(schema = @Schema(implementation = IssueEventView.class)),
++                        examples = @ExampleObject(name = "登记与开始修复", value = ISSUE_EVENTS_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "id 不是整数（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "参数类型错误", value = ERR_TYPE_MISMATCH))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "问题不存在（NOT_FOUND），details.issueId 为请求的 ID",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "问题不存在", value = ERR_ISSUE_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/{id}/events")
+-    public List<IssueEventView> events(@PathVariable long id) {
++    public List<IssueEventView> events(
++            @Parameter(description = "问题 ID", example = "10")
++            @PathVariable long id) {
+         return issues.events(id);
+     }
+ 
+-    @Operation(summary = "状态流转：OPEN / FIXING / CLOSED / ACCEPTED")
++    @Operation(summary = "状态流转：OPEN / FIXING / CLOSED / ACCEPTED",
++            description = "人工流转问题状态，只允许 4 态状态机中的合法迁移：OPEN → FIXING / CLOSED / ACCEPTED；"
++                    + "FIXING → CLOSED / ACCEPTED；CLOSED → OPEN（复测失败重开或重新评估）；ACCEPTED → OPEN。"
++                    + "目标状态与当前相同视为幂等，直接返回当前视图且不写事件；非法迁移返回 409 STATE_CONFLICT"
++                    + "（details.from / to）。成功时写入一条流转事件（actor 缺省 unknown，note 为流转理由）并刷新 updatedAt。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "流转后的问题视图（同状态幂等时原样返回）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = IssueView.class),
++                        examples = @ExampleObject(name = "开始修复", value = ISSUE_FIXING_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "缺少 status 字段、status 非法、请求体不可解析，或 id 不是整数（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "非法状态", value = ERR_INVALID_STATUS))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "问题不存在（NOT_FOUND），details.issueId 为请求的 ID",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "问题不存在", value = ERR_ISSUE_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "409",
++                description = "非法状态流转（STATE_CONFLICT），details 含 from 与 to",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "非法流转", value = ERR_TRANSITION_CONFLICT))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
++    @io.swagger.v3.oas.annotations.parameters.RequestBody(
++            required = true,
++            description = "目标状态与可选的操作者、备注",
++            content = @Content(
++                    mediaType = "application/json",
++                    schema = @Schema(implementation = PatchIssueRequest.class),
++                    examples = @ExampleObject(name = "OPEN → FIXING",
++                            value = "{\"status\":\"FIXING\",\"actor\":\"M1\",\"note\":\"开始排查\"}")))
+     @PatchMapping("/{id}")
+-    public IssueView patch(@PathVariable long id, @RequestBody PatchIssueRequest request) {
++    public IssueView patch(
++            @Parameter(description = "问题 ID", example = "9")
++            @PathVariable long id,
++            @RequestBody PatchIssueRequest request) {
+         return issues.patch(id, request);
+     }
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/web/ObservationController.java b/backend/src/main/java/com/example/datatrust/web/ObservationController.java
+index 8c606ac..6fb48aa 100644
+--- a/backend/src/main/java/com/example/datatrust/web/ObservationController.java
++++ b/backend/src/main/java/com/example/datatrust/web/ObservationController.java
+@@ -71,18 +71,21 @@ public class ObservationController {
+                 responseCode = "200",
+                 description = "导入成功，返回写入行数、source 与关联 runId",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ObservationImportResult.class),
+                         examples = @ExampleObject(name = "导入两条观测", value = IMPORT_RESULT_EXAMPLE))),
+         @ApiResponse(
+                 responseCode = "400",
+                 description = "summary.csv 内容为空、缺表头、缺少 engine/query_id、列数不一致或数值非法（INVALID_REQUEST）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "CSV 缺必需列", value = ERR_INVALID_REQUEST))),
+         @ApiResponse(
+                 responseCode = "500",
+                 description = "未预期错误（INTERNAL），例如 runId 不存在触发外键约束",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
+     })
+@@ -127,6 +130,7 @@ public class ObservationController {
+                 responseCode = "500",
+                 description = "未预期错误（INTERNAL）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
+     })
+diff --git a/backend/src/main/java/com/example/datatrust/web/PackController.java b/backend/src/main/java/com/example/datatrust/web/PackController.java
+index 57de33e..deb147c 100644
+--- a/backend/src/main/java/com/example/datatrust/web/PackController.java
++++ b/backend/src/main/java/com/example/datatrust/web/PackController.java
+@@ -1,8 +1,16 @@
+ package com.example.datatrust.web;
+ 
+ import com.example.datatrust.suite.PackStatusService;
++import com.example.datatrust.web.dto.ErrorResponse;
+ import com.example.datatrust.web.dto.PackStatusView;
+ import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.Parameter;
++import io.swagger.v3.oas.annotations.media.ArraySchema;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
++import io.swagger.v3.oas.annotations.responses.ApiResponses;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import java.util.List;
+ import org.springframework.web.bind.annotation.GetMapping;
+@@ -13,26 +21,95 @@ import org.springframework.web.bind.annotation.RestController;
+ /**
+  * 契约包就绪检查。只读，不写库，也不改磁盘。
+  */
+-@Tag(name = "packs")
++@Tag(name = "packs", description = "契约包就绪检查、一键装载计划与任务（只读检查 + 异步装载，不修改契约文件）")
+ @RestController
+ @RequestMapping("/api/packs")
+ public class PackController {
+ 
++    private static final String PACK_STATUS_EXAMPLE =
++            "{\"id\":\"movie-dw\",\"path\":\"packs/movie-dw\",\"version\":\"20261202\",\"cases\":17,"
++                    + "\"implementations\":33,\"imported\":true,\"suiteId\":1,"
++                    + "\"checks\":[{\"label\":\"suite.yaml\",\"status\":\"OK\",\"detail\":\"17 用例 · 33 实现 · v20261202\"},"
++                    + "{\"label\":\"golden\",\"status\":\"OK\",\"detail\":\"19/19 个 golden 文件存在\"},"
++                    + "{\"label\":\"rules.yaml\",\"status\":\"OK\",\"detail\":\"数据质量规则已提供\"}],"
++                    + "\"missing\":[],\"missingTotal\":0}";
++
++    private static final String ERR_INVALID_PACK_ID =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"非法 packId：../movie-dw\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_PACK_NOT_FOUND =
++            "{\"code\":\"PACK_NOT_FOUND\",\"message\":\"找不到契约包 nope\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INTERNAL =
++            "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
+     private final PackStatusService packs;
+ 
+     public PackController(PackStatusService packs) {
+         this.packs = packs;
+     }
+ 
+-    @Operation(summary = "packs/ 下所有契约包及其文件就绪情况")
++    @Operation(summary = "packs/ 下所有契约包及其文件就绪情况",
++            description = "列出 packs/ 下所有含 suite.yaml 的目录并逐项检查：suite.yaml 是否可解析、golden 文件、"
++                    + "查询实现文件、rules.yaml、engines/*.yaml、bootstrap.yaml 与是否已导入为套件。"
++                    + "只读检查，不写库也不改磁盘；missing 最多列出 12 条，missingTotal 是完整缺失数。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "契约包就绪状态列表（packs/ 下没有可用契约包时为空数组）",
++                content = @Content(
++                        array = @ArraySchema(schema = @Schema(implementation = PackStatusView.class)),
++                        examples = @ExampleObject(name = "movie-dw 就绪", value = "[" + PACK_STATUS_EXAMPLE + "]"))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping
+     public List<PackStatusView> list() {
+         return packs.list();
+     }
+ 
+-    @Operation(summary = "单个契约包的就绪情况")
++    @Operation(summary = "单个契约包的就绪情况",
++            description = "只读检查一个契约包：文件齐备情况、用例/实现数量、是否已导入为套件。"
++                    + "未知 packId 返回 404 PACK_NOT_FOUND；packId 含路径分隔符或 .. 等非法字符返回 400 INVALID_REQUEST。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "契约包就绪状态",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = PackStatusView.class),
++                        examples = @ExampleObject(name = "movie-dw 就绪", value = PACK_STATUS_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "packId 非法（INVALID_REQUEST），例如包含 /、\\ 或 ..",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "非法 packId", value = ERR_INVALID_PACK_ID))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "找不到契约包（PACK_NOT_FOUND）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "契约包不存在", value = ERR_PACK_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/{id}")
+-    public PackStatusView one(@PathVariable String id) {
++    public PackStatusView one(
++            @Parameter(description = "契约包目录名，对应 packs/<id>/suite.yaml", example = "movie-dw")
++            @PathVariable String id) {
+         return packs.inspect(id);
+     }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/ReportController.java b/backend/src/main/java/com/example/datatrust/web/ReportController.java
+index 95519b9..3244bb2 100644
+--- a/backend/src/main/java/com/example/datatrust/web/ReportController.java
++++ b/backend/src/main/java/com/example/datatrust/web/ReportController.java
+@@ -2,7 +2,14 @@ package com.example.datatrust.web;
+ 
+ import com.example.datatrust.report.ReportExport;
+ import com.example.datatrust.report.ReportService;
++import com.example.datatrust.web.dto.ErrorResponse;
+ import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.Parameter;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
++import io.swagger.v3.oas.annotations.responses.ApiResponses;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import org.springframework.http.HttpHeaders;
+ import org.springframework.http.MediaType;
+@@ -16,21 +23,119 @@ import org.springframework.web.bind.annotation.RestController;
+ /**
+  * 单次运行报告导出。{@code format} 支持 {@code json}（默认）与 {@code md}。
+  */
+-@Tag(name = "reports")
++@Tag(name = "reports", description = "单次运行验收报告导出（JSON / Markdown，粒度固定为一次运行）")
+ @RestController
+ @RequestMapping("/api/reports")
+ public class ReportController {
+ 
++    private static final String JSON_REPORT_EXAMPLE =
++            "{\"schemaVersion\":\"1.0\",\"generatedAt\":\"2026-12-24T02:30:00Z\","
++                    + "\"run\":{\"id\":15,\"suiteId\":1,\"suiteName\":\"movie-dw\",\"status\":\"SUCCESS\","
++                    + "\"trigger\":\"MANUAL\",\"contractVersion\":\"20261202\",\"sutBuild\":\"local\","
++                    + "\"sutCommit\":\"2688ebd\",\"totalCases\":17,\"completedCases\":17,\"passedCases\":17,"
++                    + "\"failedCases\":0,\"errorCases\":0,\"passedImplementations\":33,"
++                    + "\"failedImplementations\":0,\"errorImplementations\":0,"
++                    + "\"engines\":[\"postgres\",\"hive\",\"neo4j\"],\"createdAt\":\"2026-12-23T09:00:00Z\","
++                    + "\"startedAt\":\"2026-12-23T09:00:01Z\",\"finishedAt\":\"2026-12-23T09:00:20Z\"},"
++                    + "\"gate\":{\"runId\":15,\"decision\":\"PASS\",\"score\":100,\"label\":\"通过\","
++                    + "\"decidedAt\":\"2026-12-23T09:00:20Z\",\"reasons\":[],"
++                    + "\"policy\":{\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
++                    + "\"blockOnCoreQueryFailure\":true,\"warnOnAcceptedOnly\":true,\"warnOnFixtureOnly\":true,"
++                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"]},"
++                    + "\"counts\":{\"BLOCKER\":0,\"WARNING\":0},\"conformance\":{\"passed\":33,\"total\":33},"
++                    + "\"reliability\":{\"passed\":24,\"total\":24}},"
++                    + "\"summary\":{\"conformancePassed\":33,\"conformanceTotal\":33,"
++                    + "\"reliabilityPassed\":24,\"reliabilityTotal\":24,"
++                    + "\"evidenceSources\":{\"LIVE\":33,\"RECORDED\":0,\"SYNTHETIC\":0},"
++                    + "\"issuesTotal\":0,\"blockers\":0,\"warnings\":0},"
++                    + "\"conformance\":[{\"resultId\":101,\"caseId\":\"B01\",\"title\":\"年度电影数\","
++                    + "\"engine\":\"hive\",\"status\":\"PASS\",\"layer\":\"CONFORMANCE\","
++                    + "\"evidenceSource\":\"LIVE\",\"rowCount\":120,\"elapsedMs\":831,"
++                    + "\"goldenVersion\":\"20261202-sample\",\"truncated\":false}],"
++                    + "\"reliability\":[{\"id\":701,\"ruleId\":\"PK_product_asin\",\"ruleType\":\"UNIQUENESS\","
++                    + "\"target\":\"product\",\"severity\":\"CRITICAL\",\"status\":\"PASS\",\"observed\":\"0\","
++                    + "\"threshold\":\"0\",\"sampleSize\":10228,\"scope\":\"sample\"}],"
++                    + "\"issues\":[],\"notes\":[\"粒度：一次运行（run #15）；不跨运行汇总。\"]}";
++
++    private static final String MD_REPORT_EXAMPLE =
++            "# DataTrust 验收报告 · 运行 #15\n\n"
++                    + "| 项目 | 值 |\n|---|---|\n"
++                    + "| 套件 / 契约版本 | movie-dw @ 20261202 |\n"
++                    + "| 触发方式 | MANUAL（构建 local · 提交 2688ebd） |\n"
++                    + "| 运行状态 | SUCCESS（17/17 用例完成） |\n"
++                    + "| Gate 结论 | **PASS**（通过 · 评分 100） |\n\n"
++                    + "## 1. 结论摘要\n\n"
++                    + "| 维度 | 通过 / 总数 | 说明 |\n|---|---|---|\n"
++                    + "| 一致性（CONFORMANCE） | 33 / 33 | 每个查询实现 vs golden（共 33 个实现项） |\n"
++                    + "| 可靠性（RELIABILITY） | 24 / 24 | 抽样库 smoke，`scope: sample`，不参与 100% 契约口径 |\n\n"
++                    + "## 2. 一致性结果（33 个实现）\n\n...\n";
++
++    private static final String ERR_INVALID_FORMAT =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"format 只能是 json / md，收到：pdf\","
++                    + "\"details\":{\"format\":\"pdf\",\"allowed\":[\"json\",\"md\"]},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_RUN_NOT_FOUND =
++            "{\"code\":\"NOT_FOUND\",\"message\":\"运行不存在：999\",\"details\":{\"runId\":999},"
++                    + "\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INTERNAL =
++            "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
+     private final ReportService reports;
+ 
+     public ReportController(ReportService reports) {
+         this.reports = reports;
+     }
+ 
+-    @Operation(summary = "导出单次运行报告（format=json|md，默认 json）")
++    @Operation(summary = "导出单次运行报告（format=json|md，默认 json）",
++            description = "按当前数据聚合一次运行的 test_result、assertion_result、gate_result 与关联 issue，"
++                    + "渲染为 JSON 或 Markdown 验收报告并覆盖保存到 report 表（同一 runId + format 只保留一行快照），"
++                    + "响应带 Content-Disposition: attachment; filename=\"datatrust-run-<runId>.<format>\"。"
++                    + "JSON 顶层字段：schemaVersion、generatedAt、run、gate（未评估时省略）、summary、conformance、"
++                    + "reliability、issues、notes；Markdown 固定五节。只导出一次运行，不跨运行汇总；"
++                    + "不含证据包 ZIP、原始差异明细与性能观测。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "报告正文：format=json 返回 application/json;charset=UTF-8，format=md 返回 text/markdown;charset=UTF-8",
++                content = {
++                    @Content(
++                            mediaType = "application/json;charset=UTF-8",
++                            schema = @Schema(type = "string"),
++                            examples = @ExampleObject(name = "format=json", value = JSON_REPORT_EXAMPLE)),
++                    @Content(
++                            mediaType = "text/markdown;charset=UTF-8",
++                            schema = @Schema(type = "string"),
++                            examples = @ExampleObject(name = "format=md", value = MD_REPORT_EXAMPLE))
++                }),
++        @ApiResponse(
++                responseCode = "400",
++                description = "format 不是 json / md（INVALID_REQUEST，details.allowed=[\"json\",\"md\"]），或 runId 不是整数",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "非法 format", value = ERR_INVALID_FORMAT))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "运行不存在（NOT_FOUND），details.runId 为请求的 ID",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/{runId}")
+     public ResponseEntity<String> export(
++            @Parameter(description = "运行 ID（POST /api/runs 返回的 id）", example = "15")
+             @PathVariable long runId,
++            @Parameter(description = "报告格式：json（默认，省略或空白按 json）或 md；大小写不敏感，其他值返回 400",
++                    example = "md")
+             @RequestParam(required = false) String format) {
+         ReportExport report = reports.export(runId, format);
+         return ResponseEntity.ok()
+diff --git a/backend/src/main/java/com/example/datatrust/web/RunController.java b/backend/src/main/java/com/example/datatrust/web/RunController.java
+index dfc6764..15057ae 100644
+--- a/backend/src/main/java/com/example/datatrust/web/RunController.java
++++ b/backend/src/main/java/com/example/datatrust/web/RunController.java
+@@ -97,6 +97,10 @@ public class RunController {
+     private static final String ERR_INTERNAL =
+             "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
+ 
++    private static final String ERR_ROW_WIDTH_CONFLICT =
++            "{\"code\":\"STATE_CONFLICT\",\"message\":\"当前输出列与保存的结果不匹配\",\"details\":{},"
++                    + "\"traceId\":\"6f1c2a9b\"}";
++
+     private final RunService runs;
+ 
+     public RunController(RunService runs) {
+@@ -114,30 +118,35 @@ public class RunController {
+                 responseCode = "202",
+                 description = "已受理；返回当前运行摘要（PENDING），Location: /api/runs/{id}",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = RunSummary.class),
+                         examples = @ExampleObject(name = "已受理", value = RUN_SUMMARY_EXAMPLE))),
+         @ApiResponse(
+                 responseCode = "400",
+                 description = "请求体不是合法 JSON，或 trigger 不在允许值内（INVALID_REQUEST）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "非法 trigger", value = ERR_INVALID_REQUEST))),
+         @ApiResponse(
+                 responseCode = "404",
+                 description = "指定的 suiteId 不存在，或尚未导入任何套件（NOT_FOUND）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "套件不存在", value = ERR_SUITE_NOT_FOUND))),
+         @ApiResponse(
+                 responseCode = "422",
+                 description = "套件没有任何查询用例（CONTRACT_VIOLATION）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "空套件", value = ERR_CONTRACT_VIOLATION))),
+         @ApiResponse(
+                 responseCode = "500",
+                 description = "未预期错误（INTERNAL）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
+     })
+@@ -147,6 +156,7 @@ public class RunController {
+                     required = false,
+                     description = "所有字段可选；省略或 {} 时使用最近导入的套件、trigger=MANUAL、套件版本",
+                     content = @Content(
++                            mediaType = "application/json",
+                             schema = @Schema(implementation = CreateRunRequest.class),
+                             examples = @ExampleObject(
+                                     name = "手动触发",
+@@ -174,6 +184,7 @@ public class RunController {
+                 responseCode = "500",
+                 description = "未预期错误（INTERNAL）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
+     })
+@@ -194,18 +205,21 @@ public class RunController {
+                 responseCode = "200",
+                 description = "运行详情",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = RunDetail.class),
+                         examples = @ExampleObject(name = "运行详情", value = RUN_DETAIL_EXAMPLE))),
+         @ApiResponse(
+                 responseCode = "404",
+                 description = "运行不存在（NOT_FOUND）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
+         @ApiResponse(
+                 responseCode = "500",
+                 description = "未预期错误（INTERNAL）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
+     })
+@@ -230,12 +244,14 @@ public class RunController {
+                 responseCode = "404",
+                 description = "运行不存在（NOT_FOUND）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
+         @ApiResponse(
+                 responseCode = "500",
+                 description = "未预期错误（INTERNAL）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
+     })
+@@ -256,28 +272,35 @@ public class RunController {
+                 responseCode = "200",
+                 description = "一页已保存的行数据（CaseRows）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = CaseRows.class),
+                         examples = @ExampleObject(name = "B01 PostgreSQL 结果", value = CASE_ROWS_EXAMPLE))),
+         @ApiResponse(
+                 responseCode = "400",
+                 description = "offset 为负、limit 不在 1–500、缺少 source 或参数类型错误（INVALID_REQUEST）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "非法请求", value = ERR_INVALID_REQUEST))),
+         @ApiResponse(
+                 responseCode = "404",
+                 description = "运行不存在、用例不存在、数据源未知，或该引擎没有可展示的结果（NOT_FOUND）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
+         @ApiResponse(
+                 responseCode = "409",
+                 description = "已保存的行宽与输出列定义不一致（STATE_CONFLICT）",
+-                content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "列不匹配", value = ERR_ROW_WIDTH_CONFLICT))),
+         @ApiResponse(
+                 responseCode = "500",
+                 description = "未预期错误（INTERNAL）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
+     })
+@@ -309,12 +332,14 @@ public class RunController {
+                 responseCode = "404",
+                 description = "运行不存在（NOT_FOUND）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
+         @ApiResponse(
+                 responseCode = "500",
+                 description = "未预期错误（INTERNAL）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
+     })
+@@ -339,12 +364,14 @@ public class RunController {
+                 responseCode = "404",
+                 description = "运行不存在（NOT_FOUND）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
+         @ApiResponse(
+                 responseCode = "500",
+                 description = "未预期错误（INTERNAL）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
+     })
+@@ -364,18 +391,21 @@ public class RunController {
+                 responseCode = "200",
+                 description = "取消请求后的运行摘要（可能已是终态 CANCELLED 或原本的 SUCCESS/FAILED）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = RunSummary.class),
+                         examples = @ExampleObject(name = "当前运行摘要", value = RUN_SUMMARY_EXAMPLE))),
+         @ApiResponse(
+                 responseCode = "404",
+                 description = "运行不存在（NOT_FOUND）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "运行不存在", value = ERR_RUN_NOT_FOUND))),
+         @ApiResponse(
+                 responseCode = "500",
+                 description = "未预期错误（INTERNAL）",
+                 content = @Content(
++                        mediaType = "application/json",
+                         schema = @Schema(implementation = ErrorResponse.class),
+                         examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
+     })
+diff --git a/backend/src/main/java/com/example/datatrust/web/SuiteController.java b/backend/src/main/java/com/example/datatrust/web/SuiteController.java
+index 2b3429b..bd8fbc0 100644
+--- a/backend/src/main/java/com/example/datatrust/web/SuiteController.java
++++ b/backend/src/main/java/com/example/datatrust/web/SuiteController.java
+@@ -1,10 +1,18 @@
+ package com.example.datatrust.web;
+ 
+ import com.example.datatrust.suite.SuiteImportService;
++import com.example.datatrust.web.dto.ErrorResponse;
+ import com.example.datatrust.web.dto.QueryCaseView;
+ import com.example.datatrust.web.dto.SuiteImportResult;
+ import com.example.datatrust.web.dto.SuiteSummary;
+ import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.Parameter;
++import io.swagger.v3.oas.annotations.media.ArraySchema;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
++import io.swagger.v3.oas.annotations.responses.ApiResponses;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import java.util.List;
+ import org.springframework.web.bind.annotation.GetMapping;
+@@ -17,32 +25,172 @@ import org.springframework.web.bind.annotation.RestController;
+ /**
+  * 套件导入与查询。导入是幂等的：同一 {@code dataset + name + version} 只更新结构。
+  */
+-@Tag(name = "suites")
++@Tag(name = "suites", description = "从契约包导入套件，以及已导入套件与查询契约目录的只读查询")
+ @RestController
+ @RequestMapping("/api/suites")
+ public class SuiteController {
+ 
++    private static final String IMPORT_RESULT_EXAMPLE =
++            "{\"suiteId\":1,\"name\":\"movie-dw\",\"version\":\"20261202\",\"datasetId\":1,"
++                    + "\"cases\":17,\"implementations\":33,\"created\":false}";
++
++    private static final String SUITE_LIST_EXAMPLE =
++            "[{\"id\":1,\"name\":\"movie-dw\",\"version\":\"20261202\",\"dataset\":\"movie_dw\","
++                    + "\"cases\":17,\"implementations\":33,\"createdAt\":\"2026-12-23T08:00:00Z\"}]";
++
++    private static final String CASE_LIST_EXAMPLE =
++            "[{\"id\":1,\"queryId\":\"B01\",\"title\":\"年度电影数\",\"tier\":\"core\",\"severity\":\"HIGH\","
++                    + "\"engines\":[\"postgres\",\"hive\",\"neo4j\"],\"owners\":[\"M2\",\"M3\",\"M4\"],"
++                    + "\"output\":[\"year\",\"entity_count\"],\"golden\":\"golden/B01.json\","
++                    + "\"implementations\":3,\"params\":{\"year_from\":1900,\"year_to\":2030},"
++                    + "\"tables\":[\"entity\"]}]";
++
++    private static final String ERR_INVALID_SUITE =
++            "{\"code\":\"INVALID_SUITE\",\"message\":\"suite.yaml 校验失败：1 个问题\","
++                    + "\"details\":{\"problems\":[\"cases[0].queryId 不能为空\"]},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INVALID_REQUEST =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"存在多个契约包，请显式指定 packId：[movie-dw, other]\","
++                    + "\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_PACK_NOT_FOUND =
++            "{\"code\":\"PACK_NOT_FOUND\",\"message\":\"找不到契约包 nope\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_MISSING_GOLDEN =
++            "{\"code\":\"CONTRACT_VIOLATION\",\"message\":\"用例 B01 的 golden 不存在：packs/movie-dw/golden/B01.json\","
++                    + "\"details\":{\"caseId\":\"B01\",\"path\":\"packs/movie-dw/golden/B01.json\"},"
++                    + "\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_SUITE_NOT_FOUND =
++            "{\"code\":\"NOT_FOUND\",\"message\":\"套件不存在：999\",\"details\":{\"suiteId\":999},"
++                    + "\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_TYPE_MISMATCH =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"参数类型错误：id\",\"details\":{\"parameter\":\"id\"},"
++                    + "\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INTERNAL =
++            "{\"code\":\"INTERNAL\",\"message\":\"服务内部错误\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
+     private final SuiteImportService suites;
+ 
+     public SuiteController(SuiteImportService suites) {
+         this.suites = suites;
+     }
+ 
+-    @Operation(summary = "从 packs/{packId}/suite.yaml 导入套件")
++    @Operation(summary = "从 packs/{packId}/suite.yaml 导入套件",
++            description = "读取 packs/{packId}/suite.yaml 并幂等导入元数据库：同一 dataset + name + version 重复导入"
++                    + "只更新结构（created=false），版本变化会新建套件，历史运行仍指向旧版本。packId 省略时，"
++                    + "packs/ 下只有一个契约包则自动选择；多个返回 400 INVALID_REQUEST；没有可用契约包返回 404 PACK_NOT_FOUND。"
++                    + "导入前校验 suite.yaml 与所有 golden 文件：结构非法返回 400 INVALID_SUITE（details.problems），"
++                    + "缺少 golden 返回 422 CONTRACT_VIOLATION（details.caseId / path）。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "导入成功；created 表示是否新建套件（重复导入同一版本为 false）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = SuiteImportResult.class),
++                        examples = @ExampleObject(name = "重复导入 movie-dw", value = IMPORT_RESULT_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "suite.yaml 校验失败（INVALID_SUITE，details.problems），或存在多个契约包却未指定 packId / packId 非法（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = {
++                            @ExampleObject(name = "suite.yaml 校验失败", value = ERR_INVALID_SUITE),
++                            @ExampleObject(name = "多个契约包未指定 packId", value = ERR_INVALID_REQUEST)
++                        })),
++        @ApiResponse(
++                responseCode = "404",
++                description = "找不到契约包（PACK_NOT_FOUND）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "契约包不存在", value = ERR_PACK_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "422",
++                description = "用例声明的 golden 文件不存在（CONTRACT_VIOLATION），details 含 caseId 与 path",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "缺少 golden", value = ERR_MISSING_GOLDEN))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @PostMapping("/import")
+-    public SuiteImportResult importPack(@RequestParam(required = false) String packId) {
++    public SuiteImportResult importPack(
++            @Parameter(description = "契约包目录名，对应 packs/<packId>/suite.yaml；省略时仅在 packs/ 下只有一个契约包时自动选择",
++                    example = "movie-dw")
++            @RequestParam(required = false) String packId) {
+         return suites.importPack(packId);
+     }
+ 
+-    @Operation(summary = "已导入的套件列表，按导入时间倒序")
++    @Operation(summary = "已导入的套件列表，按导入时间倒序",
++            description = "返回元数据库里已导入的套件摘要（用例数、实现项数、数据集名与导入时间），按导入时间倒序；"
++                    + "尚未导入过任何套件时为空数组。只读，不访问 packs/ 目录。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "套件摘要列表（可能为空数组）",
++                content = @Content(
++                        array = @ArraySchema(schema = @Schema(implementation = SuiteSummary.class)),
++                        examples = @ExampleObject(name = "movie-dw 套件", value = SUITE_LIST_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping
+     public List<SuiteSummary> list() {
+         return suites.list();
+     }
+ 
+-    @Operation(summary = "套件里的查询契约目录")
++    @Operation(summary = "套件里的查询契约目录",
++            description = "按 queryId 升序返回套件里的查询契约：声明的引擎实现、owners、输出列、golden 路径、参数与逻辑输入表。"
++                    + "套件不存在返回 404 NOT_FOUND；id 不是整数返回 400 INVALID_REQUEST。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "查询契约列表（套件没有用例时为空数组）",
++                content = @Content(
++                        array = @ArraySchema(schema = @Schema(implementation = QueryCaseView.class)),
++                        examples = @ExampleObject(name = "B01 契约", value = CASE_LIST_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "id 不是整数（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "参数类型错误", value = ERR_TYPE_MISMATCH))),
++        @ApiResponse(
++                responseCode = "404",
++                description = "套件不存在（NOT_FOUND），details.suiteId 为请求的 ID",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "套件不存在", value = ERR_SUITE_NOT_FOUND))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "未预期错误（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
+     @GetMapping("/{id}/cases")
+-    public List<QueryCaseView> cases(@PathVariable long id) {
++    public List<QueryCaseView> cases(
++            @Parameter(description = "套件导入后返回的数字 ID", example = "1")
++            @PathVariable long id) {
+         return suites.cases(id);
+     }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/SystemController.java b/backend/src/main/java/com/example/datatrust/web/SystemController.java
+index e05df7d..0cc2f42 100644
+--- a/backend/src/main/java/com/example/datatrust/web/SystemController.java
++++ b/backend/src/main/java/com/example/datatrust/web/SystemController.java
+@@ -3,9 +3,15 @@ package com.example.datatrust.web;
+ import com.example.datatrust.bootstrap.NativeDialogService;
+ import com.example.datatrust.web.dto.ChoosePathRequest;
+ import com.example.datatrust.web.dto.ChoosePathResult;
++import com.example.datatrust.web.dto.ErrorResponse;
+ import com.example.datatrust.web.dto.OpenDirectoryRequest;
+ import com.example.datatrust.web.dto.OpenDirectoryResult;
+ import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.media.Content;
++import io.swagger.v3.oas.annotations.media.ExampleObject;
++import io.swagger.v3.oas.annotations.media.Schema;
++import io.swagger.v3.oas.annotations.responses.ApiResponse;
++import io.swagger.v3.oas.annotations.responses.ApiResponses;
+ import io.swagger.v3.oas.annotations.tags.Tag;
+ import org.springframework.web.bind.annotation.PostMapping;
+ import org.springframework.web.bind.annotation.RequestBody;
+@@ -17,18 +23,80 @@ import org.springframework.web.bind.annotation.RestController;
+  *
+  * <p>对话框由后端在用户本机桌面弹出，选中的路径直接返回给页面；不经过浏览器上传。
+  */
+-@Tag(name = "system")
++@Tag(name = "system", description = "系统信息、本机原生目录/文件选择与打开目录（对话框仅支持 Windows 本机桌面）")
+ @RestController
+ @RequestMapping("/api/system")
+ public class SystemController {
+ 
++    private static final String DIR_SELECTED_EXAMPLE = "{\"selected\":true,\"path\":\"C:/work/etl-repo\"}";
++
++    private static final String FILE_SELECTED_EXAMPLE =
++            "{\"selected\":true,\"path\":\"C:/work/etl-repo/data/sample.sqlite\"}";
++
++    private static final String CANCELLED_EXAMPLE = "{\"selected\":false}";
++
++    private static final String OPENED_EXAMPLE = "{\"opened\":true,\"path\":\"C:/work/etl-repo\"}";
++
++    private static final String ERR_NOT_WINDOWS =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"原生对话框仅支持 Windows 本机桌面（当前系统：Linux）\","
++                    + "\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_MISSING_PATH =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"缺少 path 字段\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_DIR_NOT_FOUND =
++            "{\"code\":\"INVALID_REQUEST\",\"message\":\"目录不存在：C:\\\\work\\\\missing\","
++                    + "\"details\":{\"path\":\"C:\\\\work\\\\missing\"},\"traceId\":\"6f1c2a9b\"}";
++
++    private static final String ERR_INTERNAL =
++            "{\"code\":\"INTERNAL\",\"message\":\"等待系统对话框超时（180 秒）\",\"details\":{},\"traceId\":\"6f1c2a9b\"}";
++
+     private final NativeDialogService dialogs;
+ 
+     public SystemController(NativeDialogService dialogs) {
+         this.dialogs = dialogs;
+     }
+ 
+-    @Operation(summary = "弹出系统目录选择对话框；取消时 selected=false")
++    @Operation(summary = "弹出系统目录选择对话框；取消时 selected=false",
++            description = "在本机 Windows 桌面弹出系统目录选择框（PowerShell + 现代 IFileOpenDialog，per-monitor DPI aware），"
++                    + "返回选中的绝对路径；用户取消返回 selected=false 且省略 path。对话框由后端进程在用户桌面弹出，"
++                    + "需要后端从交互式桌面会话启动；不经过浏览器上传，也不读取目录内容。请求体可省略；"
++                    + "title 与 initialDir 可选，initialDir 不是已存在目录时忽略。非 Windows 系统返回 400 INVALID_REQUEST；"
++                    + "缺少 scripts/native_dialog.ps1、等待超时（默认 180 秒）或对话框未返回结果返回 500 INTERNAL。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "用户选中的目录（selected=true）或取消（selected=false，省略 path）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ChoosePathResult.class),
++                        examples = {
++                            @ExampleObject(name = "选中目录", value = DIR_SELECTED_EXAMPLE),
++                            @ExampleObject(name = "用户取消", value = CANCELLED_EXAMPLE)
++                        })),
++        @ApiResponse(
++                responseCode = "400",
++                description = "当前系统不是 Windows，无法弹出原生对话框（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "非 Windows 系统", value = ERR_NOT_WINDOWS))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "找不到对话框脚本、等待超时或对话框未返回可识别结果（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "等待超时", value = ERR_INTERNAL)))
++    })
++    @io.swagger.v3.oas.annotations.parameters.RequestBody(
++            required = false,
++            description = "可选：对话框标题与初始目录",
++            content = @Content(
++                    mediaType = "application/json",
++                    schema = @Schema(implementation = ChoosePathRequest.class),
++                    examples = @ExampleObject(name = "选择数据目录",
++                            value = "{\"title\":\"选择数据目录\",\"initialDir\":\"C:/work/etl-repo\"}")))
+     @PostMapping("/choose-directory")
+     public ChoosePathResult chooseDirectory(@RequestBody(required = false) ChoosePathRequest request) {
+         String path = dialogs.chooseDirectory(
+@@ -37,7 +105,47 @@ public class SystemController {
+         return new ChoosePathResult(path != null, path);
+     }
+ 
+-    @Operation(summary = "弹出系统文件选择对话框；取消时 selected=false")
++    @Operation(summary = "弹出系统文件选择对话框；取消时 selected=false",
++            description = "在本机 Windows 桌面弹出系统文件选择框（OpenFileDialog），返回选中的绝对路径；"
++                    + "用户取消返回 selected=false 且省略 path。请求体可省略；title、initialDir 与 filter 可选，"
++                    + "filter 用 WinForms 过滤串格式（如 \"JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*\"），缺省为"
++                    + " \"All files (*.*)|*.*\"；initialDir 不是已存在目录时忽略。非 Windows 系统返回 400 INVALID_REQUEST；"
++                    + "缺少脚本、等待超时（默认 180 秒）或对话框未返回结果返回 500 INTERNAL。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "用户选中的文件（selected=true）或取消（selected=false，省略 path）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ChoosePathResult.class),
++                        examples = {
++                            @ExampleObject(name = "选中文件", value = FILE_SELECTED_EXAMPLE),
++                            @ExampleObject(name = "用户取消", value = CANCELLED_EXAMPLE)
++                        })),
++        @ApiResponse(
++                responseCode = "400",
++                description = "当前系统不是 Windows，无法弹出原生对话框（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "非 Windows 系统", value = ERR_NOT_WINDOWS))),
++        @ApiResponse(
++                responseCode = "500",
++                description = "找不到对话框脚本、等待超时或对话框未返回可识别结果（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "等待超时", value = ERR_INTERNAL)))
++    })
++    @io.swagger.v3.oas.annotations.parameters.RequestBody(
++            required = false,
++            description = "可选：对话框标题、初始目录与文件类型过滤串",
++            content = @Content(
++                    mediaType = "application/json",
++                    schema = @Schema(implementation = ChoosePathRequest.class),
++                    examples = @ExampleObject(name = "选择 sample.sqlite",
++                            value = "{\"title\":\"选择 sample.sqlite\",\"initialDir\":\"C:/work/etl-repo/data\","
++                                    + "\"filter\":\"SQLite (*.sqlite)|*.sqlite|所有文件 (*.*)|*.*\"}")))
+     @PostMapping("/choose-file")
+     public ChoosePathResult chooseFile(@RequestBody(required = false) ChoosePathRequest request) {
+         String path = dialogs.chooseFile(
+@@ -47,7 +155,44 @@ public class SystemController {
+         return new ChoosePathResult(path != null, path);
+     }
+ 
+-    @Operation(summary = "在系统文件管理器中打开目录")
++    @Operation(summary = "在系统文件管理器中打开目录",
++            description = "在系统文件管理器中打开一个已存在的目录（Windows 用 explorer.exe，macOS 用 open，Linux 用 xdg-open），"
++                    + "返回规范化后的绝对路径。不创建目录、不读取目录内容。页面已不再提供「打开目录」按钮，接口保留供本机调用。"
++                    + "请求体为空、缺少 path 字段或目录不存在返回 400 INVALID_REQUEST（目录不存在时 details.path 给出解析后的路径）；"
++                    + "无法启动文件管理器返回 500 INTERNAL。")
++    @ApiResponses({
++        @ApiResponse(
++                responseCode = "200",
++                description = "已打开目录，返回规范化后的绝对路径",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = OpenDirectoryResult.class),
++                        examples = @ExampleObject(name = "已打开", value = OPENED_EXAMPLE))),
++        @ApiResponse(
++                responseCode = "400",
++                description = "请求体为空、缺少 path 字段或目录不存在（INVALID_REQUEST）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = {
++                            @ExampleObject(name = "缺少 path", value = ERR_MISSING_PATH),
++                            @ExampleObject(name = "目录不存在", value = ERR_DIR_NOT_FOUND)
++                        })),
++        @ApiResponse(
++                responseCode = "500",
++                description = "无法启动系统文件管理器（INTERNAL）",
++                content = @Content(
++                        mediaType = "application/json",
++                        schema = @Schema(implementation = ErrorResponse.class),
++                        examples = @ExampleObject(name = "内部错误", value = ERR_INTERNAL)))
++    })
++    @io.swagger.v3.oas.annotations.parameters.RequestBody(
++            required = true,
++            description = "要打开的已存在目录",
++            content = @Content(
++                    mediaType = "application/json",
++                    schema = @Schema(implementation = OpenDirectoryRequest.class),
++                    examples = @ExampleObject(name = "打开数据目录", value = "{\"path\":\"C:/work/etl-repo\"}")))
+     @PostMapping("/open-directory")
+     public OpenDirectoryResult openDirectory(@RequestBody OpenDirectoryRequest request) {
+         if (request == null) {
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/BootstrapJobView.java b/backend/src/main/java/com/example/datatrust/web/dto/BootstrapJobView.java
+index ad6c785..8fb5b2e 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/BootstrapJobView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/BootstrapJobView.java
+@@ -1,22 +1,38 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.time.Instant;
+ import java.util.List;
+ 
+ /** 一次一键装载任务的进度与日志。 */
++@Schema(description = "一次一键装载任务的状态与日志；任务只保存在内存里，后端重启后历史任务不可查")
+ public record BootstrapJobView(
++        @Schema(description = "任务 ID，形如 boot-xxxxxxxx", example = "boot-3f9a1c2e")
+         String jobId,
++        @Schema(description = "契约包目录名", example = "movie-dw")
+         String packId,
++        @Schema(description = "任务状态：RUNNING / SUCCEEDED / FAILED", example = "RUNNING")
+         String status,
++        @Schema(description = "装载进程退出码；任务结束前省略", example = "0")
+         Integer exitCode,
++        @Schema(description = "开始时间（UTC，ISO-8601）", example = "2026-12-24T02:10:00Z")
+         Instant startedAt,
++        @Schema(description = "结束时间（UTC，ISO-8601）；任务结束前省略", example = "2026-12-24T02:11:20Z")
+         Instant finishedAt,
++        @Schema(description = "本次使用的数据目录（绝对路径）", example = "C:/work/etl-repo")
+         String dataDir,
++        @Schema(description = "本次使用的 ETL 仓库目录（绝对路径）", example = "C:/work/etl-repo")
+         String etlRepo,
++        @Schema(description = "本次执行的步骤 ID 列表", example = "[\"postgres\",\"neo4j\",\"hive\"]")
+         List<String> steps,
++        @Schema(description = "是否透传了 --force", example = "false")
+         boolean force,
++        @Schema(description = "实际执行的命令（程序与参数列表）",
++                example = "[\"python\",\"-X\",\"utf8\",\"-B\",\"scripts/run_bootstrap.py\",\"--pack\",\"movie-dw\"]")
+         List<String> command,
++        @Schema(description = "装载日志；只保留尾部 200000 个字符，超出时 truncated=true", example = "[postgres] OK\n[neo4j] OK\n[hive] OK\n")
+         String log,
++        @Schema(description = "日志是否因超过 200000 字符被截断", example = "false")
+         boolean truncated
+ ) {
+ 
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/BootstrapPlanView.java b/backend/src/main/java/com/example/datatrust/web/dto/BootstrapPlanView.java
+index 5dd7a32..293206d 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/BootstrapPlanView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/BootstrapPlanView.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.List;
+ 
+ /**
+@@ -9,20 +10,36 @@ import java.util.List;
+  * @param message        不可用时的原因
+  * @param latestJob      该 pack 最近一次装载任务（没有则为 null）
+  */
++@Schema(description = "契约包的一键装载计划（只读）；available=false 时 steps 为空并在 message 说明原因")
+ public record BootstrapPlanView(
++        @Schema(description = "契约包目录名", example = "movie-dw")
+         String packId,
++        @Schema(description = "是否存在可解析的 packs/<id>/bootstrap.yaml", example = "true")
+         boolean available,
++        @Schema(description = "bootstrap.yaml 中的描述", example = "重建三引擎抽样验收环境（PG movie_dw_sample、Neo4j sample 图、Spark/Hive movie_dw）")
+         String description,
++        @Schema(description = "可执行的装载步骤列表；available=false 时为空数组")
+         List<Step> steps,
++        @Schema(description = "默认数据目录（来自后端配置）", example = "C:/work/etl-repo")
+         String defaultDataDir,
++        @Schema(description = "默认 ETL 仓库目录（来自后端配置）", example = "C:/work/etl-repo")
+         String defaultEtlRepo,
++        @Schema(description = "该契约包最近一次装载任务；没有时省略")
+         BootstrapJobView latestJob,
++        @Schema(description = "available=false 时的原因说明；可用时省略", example = "未找到 packs/movie-dw/bootstrap.yaml")
+         String message
+ ) {
+ 
+     /**
+      * @param loader {@code pg} / {@code hive} / {@code neo4j} / {@code script}
+      */
+-    public record Step(String id, String loader, String description) {
++    @Schema(description = "一个装载步骤")
++    public record Step(
++            @Schema(description = "步骤 ID，启动时用它在 steps 中筛选", example = "postgres")
++            String id,
++            @Schema(description = "加载器类型：pg / hive / neo4j / script", example = "pg")
++            String loader,
++            @Schema(description = "步骤说明", example = "重建 movie_dw_sample 并导入 sample.sqlite（10 张基础表 + 3 张派生表）")
++            String description) {
+     }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/BootstrapRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/BootstrapRequest.java
+index 76879f8..ecaa40d 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/BootstrapRequest.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/BootstrapRequest.java
+@@ -1,10 +1,19 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /** 启动一键装载的请求体。所有字段可省略：空目录沿用环境变量默认值，空步骤表示执行全部。 */
++@Schema(description = "启动一键装载的请求体；可整体省略，所有字段可省略")
+ public record BootstrapRequest(
++        @Schema(description = "数据目录（含 data/sample.sqlite 的目录）；省略时沿用配置默认值，相对路径按仓库根解析且必须已存在",
++                example = "C:/work/etl-repo")
+         String dataDir,
++        @Schema(description = "ETL 仓库目录；省略时沿用配置默认值，相对路径按仓库根解析且必须已存在", example = "C:/work/etl-repo")
+         String etlRepo,
++        @Schema(description = "要执行的步骤 ID 列表（取自装载计划的 steps[].id）；省略或为空表示执行全部步骤",
++                example = "[\"postgres\",\"neo4j\"]")
+         java.util.List<String> steps,
++        @Schema(description = "是否透传 --force；省略为 false", example = "false")
+         Boolean force
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/CaseRows.java b/backend/src/main/java/com/example/datatrust/web/dto/CaseRows.java
+index 22fa566..80d562a 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/CaseRows.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/CaseRows.java
+@@ -1,16 +1,26 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.List;
+ 
+ /** One page from the current reference file or one recorded query result, never a re-execution. */
++@Schema(description = "结果对比的行数据分页：读取当前参考答案文件或一条已记录查询结果，不重新执行查询")
+ public record CaseRows(
++        @Schema(description = "用例 ID，如 B01", example = "B01")
+         String caseId,
++        @Schema(description = "数据来源：golden（参考答案文件）或实现项对应的引擎名", example = "golden")
+         String source,
++        @Schema(description = "参考答案版本（golden 时给出），如 20261202-sample", example = "20261202-sample")
+         String goldenVersion,
++        @Schema(description = "列名列表", example = "[\"year\",\"entity_count\"]")
+         List<String> columns,
++        @Schema(description = "当前页的行数据，每行按 columns 顺序排列", example = "[[1900,12],[1901,15]]")
+         List<List<Object>> rows,
++        @Schema(description = "总行数（截断前）", example = "2")
+         int total,
++        @Schema(description = "本页起始偏移（从 0 开始）", example = "0")
+         int offset,
++        @Schema(description = "数据是否因 maxRows 限制被截断", example = "false")
+         boolean truncated
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathRequest.java
+index fa0210f..f2b0321 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathRequest.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathRequest.java
+@@ -1,5 +1,16 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /** 原生选择对话框的请求参数。 */
+-public record ChoosePathRequest(String title, String initialDir, String filter) {
++@Schema(description = "原生选择对话框的可选参数；整个请求体可省略")
++public record ChoosePathRequest(
++        @Schema(description = "对话框标题", example = "选择数据目录")
++        String title,
++        @Schema(description = "初始目录；不是已存在目录时忽略", example = "C:/work/etl-repo")
++        String initialDir,
++        @Schema(description = "文件类型过滤串（仅 choose-file 使用，WinForms 格式，如 \"JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*\"）；缺省为 All files (*.*)|*.*",
++                example = "SQLite (*.sqlite)|*.sqlite|所有文件 (*.*)|*.*")
++        String filter
++) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathResult.java b/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathResult.java
+index b48b9d8..52950fc 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathResult.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/ChoosePathResult.java
+@@ -1,5 +1,13 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /** 原生选择对话框的结果；用户取消时 {@code selected=false} 且 {@code path} 省略。 */
+-public record ChoosePathResult(boolean selected, String path) {
++@Schema(description = "原生选择对话框的结果")
++public record ChoosePathResult(
++        @Schema(description = "用户是否选中了路径；取消为 false", example = "true")
++        boolean selected,
++        @Schema(description = "选中的绝对路径；用户取消时省略", example = "C:/work/etl-repo")
++        String path
++) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/CreateIssueRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/CreateIssueRequest.java
+index a251fc6..8a34474 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/CreateIssueRequest.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/CreateIssueRequest.java
+@@ -1,5 +1,7 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /**
+  * 人工登记测试发现。
+  *
+@@ -15,13 +17,21 @@ package com.example.datatrust.web.dto;
+  * @param runId       绑定运行，可选；提供时写入首次/最近运行与契约版本
+  * @param actor       操作者，写入 {@code issue_event.actor}
+  */
++@Schema(description = "人工登记测试发现的请求体；只有 title 必填")
+ public record CreateIssueRequest(
++        @Schema(description = "问题标题，必填，1–200 字符", example = "演示时发现均分精度偏差")
+         String title,
++        @Schema(description = "严重级别：HIGH / MEDIUM / LOW，省略时为 MEDIUM", example = "MEDIUM")
+         String severity,
++        @Schema(description = "关联用例 ID（如 B01）；提供时必须已在套件中导入", example = "B01")
+         String caseId,
++        @Schema(description = "关联引擎（postgres / hive / neo4j）；提供时必须已注册", example = "hive")
+         String engine,
++        @Schema(description = "问题描述，写入 detail.description", example = "演示时发现均分精度偏差")
+         String description,
++        @Schema(description = "关联运行 ID；提供时运行必须存在，并写入首次/最近运行与契约版本", example = "15")
+         Long runId,
++        @Schema(description = "操作者，写入流转事件；省略时为 unknown", example = "M1")
+         String actor
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/CreateRunRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/CreateRunRequest.java
+index 496223a..69fcae7 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/CreateRunRequest.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/CreateRunRequest.java
+@@ -1,5 +1,7 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /**
+  * 触发一次运行。所有字段可选：
+  * <ul>
+@@ -8,11 +10,17 @@ package com.example.datatrust.web.dto;
+  *   <li>{@code contractVersion} 缺省取套件版本</li>
+  * </ul>
+  */
++@Schema(description = "触发一次运行的请求体；所有字段可省略，整个请求体也可省略")
+ public record CreateRunRequest(
++        @Schema(description = "套件 ID；省略时取最近导入的套件", example = "1")
+         Long suiteId,
++        @Schema(description = "触发方式：MANUAL（默认）/ CI / CONTRACT_CHANGE", example = "MANUAL")
+         String trigger,
++        @Schema(description = "契约版本；省略时取套件版本", example = "20261202")
+         String contractVersion,
++        @Schema(description = "被测系统构建标识（展示用）", example = "local")
+         String sutBuild,
++        @Schema(description = "被测系统提交号（展示用）", example = "2688ebd")
+         String sutCommit
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/EngineView.java b/backend/src/main/java/com/example/datatrust/web/dto/EngineView.java
+index 501bda0..b918c90 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/EngineView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/EngineView.java
+@@ -1,16 +1,30 @@
+ package com.example.datatrust.web.dto;
+ 
+ import com.fasterxml.jackson.databind.JsonNode;
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.time.Instant;
+ 
+ /** 引擎列表项。{@code config} 只含非敏感字段，密码是占位符。 */
++@Schema(description = "已注册的查询引擎；config 只含非敏感字段，密码保存占位符原文（passwordRef）")
+ public record EngineView(
++        @Schema(description = "引擎记录 ID", example = "1")
+         Long id,
++        @Schema(description = "引擎名（pack 中 engines/*.yaml 的 engine.name）", example = "postgres")
+         String name,
++        @Schema(description = "引擎类型：JDBC / HIVE / NEO4J 等", example = "JDBC")
+         String type,
++        @Schema(description = "查询语言：SQL / CYPHER", example = "SQL")
+         String language,
++        @Schema(description = "是否启用；pack 中声明的引擎注册后为 true", example = "true")
+         boolean enabled,
++        @Schema(description = "非敏感配置：dataset、dialect、url / uri、username、passwordRef、readOnly、timeoutMs、maxRows、owner",
++                type = "object",
++                example = "{\"dataset\":\"movie_dw_sample\",\"dialect\":\"postgres\","
++                        + "\"url\":\"jdbc:postgresql://localhost:5432/movie_dw_sample\",\"username\":\"datatrust\","
++                        + "\"passwordRef\":\"${POSTGRES_PASSWORD}\",\"owner\":\"M2\",\"readOnly\":true,"
++                        + "\"timeoutMs\":60000,\"maxRows\":10000}")
+         JsonNode config,
++        @Schema(description = "首次注册时间（UTC，ISO-8601）", example = "2026-12-23T08:00:00Z")
+         Instant createdAt
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/ErrorResponse.java b/backend/src/main/java/com/example/datatrust/web/dto/ErrorResponse.java
+index 6bbe3fb..1d99678 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/ErrorResponse.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/ErrorResponse.java
+@@ -1,12 +1,19 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.Map;
+ 
+ /** 统一错误模型，见 {@code docs/contracts.md} §7。 */
++@Schema(description = "统一错误响应。所有非 2xx 响应都使用这个形状，code 取自 ErrorCode")
+ public record ErrorResponse(
++        @Schema(description = "错误码：INVALID_REQUEST / INVALID_SUITE / NOT_FOUND / PACK_NOT_FOUND / STATE_CONFLICT / "
++                + "CONTRACT_VIOLATION / INTERNAL", example = "INVALID_REQUEST")
+         String code,
++        @Schema(description = "面向人的错误说明（中文），可能随上下文变化，不要用它做程序分支", example = "缺少 runId 字段")
+         String message,
++        @Schema(description = "结构化补充信息，按错误码不同而不同；没有补充时为空对象", example = "{}")
+         Map<String, Object> details,
++        @Schema(description = "请求追踪 ID，同时写入服务端日志，便于排查", example = "6f1c2a9b")
+         String traceId
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/EvaluateGateRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/EvaluateGateRequest.java
+index 45d3bf8..d724052 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/EvaluateGateRequest.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/EvaluateGateRequest.java
+@@ -1,7 +1,13 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /**
+  * 触发一次 Gate 评估。{@code runId} 必填。
+  */
+-public record EvaluateGateRequest(Long runId) {
++@Schema(description = "触发 Gate 评估的请求体")
++public record EvaluateGateRequest(
++        @Schema(description = "要评估的运行 ID；必填，缺失返回 400 INVALID_REQUEST", example = "15")
++        Long runId
++) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/GateView.java b/backend/src/main/java/com/example/datatrust/web/dto/GateView.java
+index 710beda..aa32965 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/GateView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/GateView.java
+@@ -1,6 +1,7 @@
+ package com.example.datatrust.web.dto;
+ 
+ import com.example.datatrust.gate.GateReason;
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.time.Instant;
+ import java.util.List;
+ import java.util.Map;
+@@ -14,19 +15,34 @@ import java.util.Map;
+  * @param conformance 查询一致性层：通过的结果数 / 结果总数
+  * @param reliability 数据可靠性层：通过的断言数 / 断言总数
+  */
++@Schema(description = "一次运行的 Gate 结论。decision 才是判定；score 与 label 仅用于展示")
+ public record GateView(
++        @Schema(description = "运行 ID", example = "15")
+         long runId,
++        @Schema(description = "判定结果：PASS（全部通过）/ WARN（仅 ACCEPTED 豁免或 RECORDED 证据）/ BLOCK（任一阻断理由）",
++                example = "PASS")
+         String decision,
++        @Schema(description = "展示用评分 0–100，不参与判定", example = "100")
+         int score,
++        @Schema(description = "展示用中文标签：通过 / 警告 / 阻断", example = "通过")
+         String label,
++        @Schema(description = "判定时间（UTC，ISO-8601）", example = "2026-12-23T09:00:20Z")
+         Instant decidedAt,
++        @Schema(description = "判定理由列表；PASS 时为空数组")
+         List<GateReason> reasons,
++        @Schema(description = "本次判定使用的策略快照，来自 gate 策略配置")
+         Map<String, Object> policy,
++        @Schema(description = "按严重级别统计的理由数：BLOCKER / WARNING", example = "{\"BLOCKER\":0,\"WARNING\":0}")
+         Map<String, Integer> counts,
++        @Schema(description = "查询一致性层：通过的结果数 / 结果总数（实现项级）")
+         LayerScore conformance,
++        @Schema(description = "数据可靠性层：通过的断言数 / 断言总数")
+         LayerScore reliability
+ ) {
+ 
+-    public record LayerScore(int passed, int total) {
++    @Schema(description = "一层的通过数与总数")
++    public record LayerScore(
++            @Schema(description = "通过数", example = "33") int passed,
++            @Schema(description = "总数", example = "33") int total) {
+     }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/IssueEventView.java b/backend/src/main/java/com/example/datatrust/web/dto/IssueEventView.java
+index bc30b91..a1fc551 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/IssueEventView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/IssueEventView.java
+@@ -1,14 +1,22 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.time.Instant;
+ 
+ /** 问题状态流转记录，按时间正序返回。 */
++@Schema(description = "问题状态流转事件（人工登记、人工流转、自动建单/自动关闭）")
+ public record IssueEventView(
++        @Schema(description = "事件 ID", example = "21")
+         Long id,
++        @Schema(description = "流转前状态；首次登记事件没有此字段", example = "OPEN")
+         String fromStatus,
++        @Schema(description = "流转后状态：OPEN / FIXING / CLOSED / ACCEPTED", example = "FIXING")
+         String toStatus,
++        @Schema(description = "操作者；系统自动动作记为 system，未指定时为 unknown", example = "M1")
+         String actor,
++        @Schema(description = "备注或流转理由", example = "开始排查")
+         String note,
++        @Schema(description = "事件时间（UTC，ISO-8601）", example = "2026-12-23T09:20:00Z")
+         Instant createdAt
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/IssueView.java b/backend/src/main/java/com/example/datatrust/web/dto/IssueView.java
+index f36237b..0885ce7 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/IssueView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/IssueView.java
+@@ -1,21 +1,39 @@
+ package com.example.datatrust.web.dto;
+ 
+ import com.fasterxml.jackson.databind.JsonNode;
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.time.Instant;
+ 
+ /** 问题台账视图。{@code detail} 原样返回 JSON，前端按需渲染。 */
++@Schema(description = "问题台账条目（自动建单或人工登记）")
+ public record IssueView(
++        @Schema(description = "问题 ID", example = "9")
+         Long id,
++        @Schema(description = "关联用例 ID，如 B01；人工登记且未指定时省略", example = "B01")
+         String caseId,
++        @Schema(description = "关联引擎，如 postgres / hive / neo4j；未指定时省略", example = "hive")
+         String engine,
++        @Schema(description = "严重级别：HIGH / MEDIUM / LOW", example = "HIGH")
+         String severity,
++        @Schema(description = "当前状态：OPEN / FIXING / CLOSED / ACCEPTED", example = "OPEN")
+         String status,
++        @Schema(description = "问题标题", example = "B01 on hive 结果与 golden 不一致")
+         String title,
++        @Schema(description = "关联的契约版本；尚未绑定运行时省略", example = "20261202")
+         String contractVersion,
++        @Schema(description = "首次出现的运行 ID；尚未绑定运行时省略", example = "12")
+         Long firstSeenRun,
++        @Schema(description = "最近一次出现的运行 ID；尚未绑定运行时省略", example = "12")
+         Long lastSeenRun,
++        @Schema(description = "创建时间（UTC，ISO-8601）", example = "2026-12-23T08:30:00Z")
+         Instant createdAt,
++        @Schema(description = "最近更新时间（UTC，ISO-8601）；流转或自动同步时刷新", example = "2026-12-23T08:30:00Z")
+         Instant updatedAt,
++        @Schema(description = "详情 JSON：自动建单含 runId / resultId / caseId / engine / status / rowCount / hasDiff 等；"
++                + "人工登记含 source=manual、description 与可选的 caseId / engine / runId",
++                type = "object",
++                example = "{\"runId\":12,\"resultId\":101,\"caseId\":\"B01\",\"engine\":\"hive\",\"status\":\"FAIL\","
++                        + "\"contractVersion\":\"20261202\",\"rowCount\":120,\"truncated\":false,\"hasDiff\":true}")
+         JsonNode detail
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/ObservationImportResult.java b/backend/src/main/java/com/example/datatrust/web/dto/ObservationImportResult.java
+index ba13ea5..63521d0 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/ObservationImportResult.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/ObservationImportResult.java
+@@ -1,5 +1,7 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /**
+  * 导入 bench summary.csv 的结果。
+  *
+@@ -7,5 +9,12 @@ package com.example.datatrust.web.dto;
+  * @param source   写入 observation.source 的来源标签
+  * @param runId    可选关联运行（未提供为 null，表示历史基线）
+  */
+-public record ObservationImportResult(int imported, String source, Long runId) {
++@Schema(description = "导入 bench summary.csv 的结果")
++public record ObservationImportResult(
++        @Schema(description = "实际写入的 observation 行数", example = "33")
++        int imported,
++        @Schema(description = "写入 observation.source 的来源标签", example = "bench-summary")
++        String source,
++        @Schema(description = "关联的运行 ID；未提供时为 null（表示历史基线）", example = "15")
++        Long runId) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/ObservationView.java b/backend/src/main/java/com/example/datatrust/web/dto/ObservationView.java
+index 92878d4..2f1a3c8 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/ObservationView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/ObservationView.java
+@@ -1,16 +1,26 @@
+ package com.example.datatrust.web.dto;
+ 
+ import com.fasterxml.jackson.databind.JsonNode;
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.time.Instant;
+ 
+ /**
+  * 性能观测的读侧 DTO：{@code metrics} 是规范化后的 JSON
+  * （engine / caseId / medianMs / minMs / maxMs / rows / status）。
+  */
++@Schema(description = "一条性能观测记录")
+ public record ObservationView(
++        @Schema(description = "观测记录 ID", example = "1")
+         Long id,
++        @Schema(description = "关联运行 ID；历史基线没有关联运行时省略", example = "15")
+         Long runId,
++        @Schema(description = "来源标签（如 bench summary.csv 的来源或 manual）", example = "bench-summary")
+         String source,
++        @Schema(description = "规范化后的指标 JSON：engine / caseId / medianMs / minMs / maxMs / rows / status",
++                type = "object",
++                example = "{\"engine\":\"postgres\",\"caseId\":\"B01\",\"medianMs\":120,\"minMs\":110,"
++                        + "\"maxMs\":135,\"rows\":120,\"status\":\"PASS\"}")
+         JsonNode metrics,
++        @Schema(description = "导入时间（UTC，ISO-8601）", example = "2026-12-23T08:00:00Z")
+         Instant createdAt) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryRequest.java
+index 5d02476..c243853 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryRequest.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryRequest.java
+@@ -1,5 +1,11 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /** 在系统文件管理器中打开目录的请求。 */
+-public record OpenDirectoryRequest(String path) {
++@Schema(description = "打开目录的请求体")
++public record OpenDirectoryRequest(
++        @Schema(description = "要打开的已存在目录（绝对路径或相对仓库根目录的路径）；必填", example = "C:/work/etl-repo")
++        String path
++) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryResult.java b/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryResult.java
+index 4c1d3bb..c3948e8 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryResult.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/OpenDirectoryResult.java
+@@ -1,5 +1,13 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /** 在系统文件管理器中打开目录的结果。 */
+-public record OpenDirectoryResult(boolean opened, String path) {
++@Schema(description = "打开目录的结果")
++public record OpenDirectoryResult(
++        @Schema(description = "固定为 true；失败时返回错误响应而不是此对象", example = "true")
++        boolean opened,
++        @Schema(description = "规范化后的绝对路径", example = "C:/work/etl-repo")
++        String path
++) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/PackStatusView.java b/backend/src/main/java/com/example/datatrust/web/dto/PackStatusView.java
+index 436fe77..73f3870 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/PackStatusView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/PackStatusView.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.List;
+ 
+ /**
+@@ -8,22 +9,40 @@ import java.util.List;
+  * <p>给界面用：告诉用户文件该放哪、哪些还缺、能不能导入。检查项是通用列表，
+  * 前端不需要为每种检查写分支。
+  */
++@Schema(description = "一个契约包的就绪状态与逐项检查结果（只读检查，不写库也不改磁盘）")
+ public record PackStatusView(
++        @Schema(description = "契约包目录名（packs/ 下的目录名）", example = "movie-dw")
+         String id,
++        @Schema(description = "相对仓库根目录的路径", example = "packs/movie-dw")
+         String path,
++        @Schema(description = "suite.yaml 中声明的契约版本；suite.yaml 不可解析时省略", example = "20261202")
+         String version,
++        @Schema(description = "用例数", example = "17")
+         int cases,
++        @Schema(description = "实现项数（用例声明的引擎实现总数）", example = "33")
+         int implementations,
++        @Schema(description = "是否已导入为套件（按 dataset + name + version 匹配）", example = "true")
+         boolean imported,
++        @Schema(description = "已导入套件的 ID；未导入时省略", example = "1")
+         Long suiteId,
++        @Schema(description = "检查项列表：suite.yaml、golden、查询实现、rules.yaml、engines/*.yaml、bootstrap.yaml 与导入状态")
+         List<Check> checks,
++        @Schema(description = "缺失文件列表，最多 12 条；完整数量见 missingTotal")
+         List<String> missing,
++        @Schema(description = "缺失文件总数", example = "0")
+         int missingTotal
+ ) {
+ 
+     /**
+      * @param status {@code OK} / {@code PARTIAL} / {@code MISSING} / {@code ERROR}
+      */
+-    public record Check(String label, String status, String detail) {
++    @Schema(description = "单个检查项的结果")
++    public record Check(
++            @Schema(description = "检查项名称", example = "suite.yaml")
++            String label,
++            @Schema(description = "检查结果：OK / PARTIAL / MISSING / ERROR / WARN（尚未导入为 WARN）", example = "OK")
++            String status,
++            @Schema(description = "面向人的说明", example = "17 用例 · 33 实现 · v20261202")
++            String detail) {
+     }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/PatchIssueRequest.java b/backend/src/main/java/com/example/datatrust/web/dto/PatchIssueRequest.java
+index bb7e2ff..73b41dd 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/PatchIssueRequest.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/PatchIssueRequest.java
+@@ -1,5 +1,7 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /**
+  * 问题状态流转请求。
+  *
+@@ -7,5 +9,13 @@ package com.example.datatrust.web.dto;
+  * @param actor  操作者，写入 {@code issue_event.actor}
+  * @param note   流转理由，写入 {@code issue_event.note}
+  */
+-public record PatchIssueRequest(String status, String actor, String note) {
++@Schema(description = "问题状态流转请求；目标状态与当前相同视为幂等，不写事件")
++public record PatchIssueRequest(
++        @Schema(description = "目标状态：OPEN / FIXING / CLOSED / ACCEPTED；必填", example = "FIXING")
++        String status,
++        @Schema(description = "操作者，写入流转事件；省略时为 unknown", example = "M1")
++        String actor,
++        @Schema(description = "流转理由或备注", example = "开始排查")
++        String note
++) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/ProgressView.java b/backend/src/main/java/com/example/datatrust/web/dto/ProgressView.java
+index cee31ab..9b0af42 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/ProgressView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/ProgressView.java
+@@ -1,14 +1,20 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.time.Instant;
+ 
+ /**
+  * 运行进度视图。与 {@code RunProgress} 一致，但用字符串状态，避免前端依赖 Java 枚举名。
+  */
++@Schema(description = "运行进度")
+ public record ProgressView(
++        @Schema(description = "状态：PENDING / RUNNING / SUCCESS / FAILED / CANCELLED", example = "SUCCESS")
+         String state,
++        @Schema(description = "已完成的用例数", example = "17")
+         int completed,
++        @Schema(description = "用例总数", example = "17")
+         int total,
++        @Schema(description = "进度最近更新时间（UTC，ISO-8601）", example = "2026-12-23T08:00:20Z")
+         Instant updatedAt
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java b/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java
+index 58b531b..2fa48a8 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/QueryCaseView.java
+@@ -1,6 +1,7 @@
+ package com.example.datatrust.web.dto;
+ 
+ import com.fasterxml.jackson.databind.JsonNode;
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.List;
+ 
+ /**
+@@ -10,18 +11,32 @@ import java.util.List;
+  * @param implementations 实现项数量，用于 Gate 覆盖率口径
+  * @param tables         契约读取的逻辑输入表（来自 suite.yaml 的 tables）
+  */
++@Schema(description = "套件里的一条查询契约")
+ public record QueryCaseView(
++        @Schema(description = "用例记录 ID", example = "1")
+         long id,
++        @Schema(description = "业务用例编号，如 B01", example = "B01")
+         String queryId,
++        @Schema(description = "用例标题", example = "年度电影数")
+         String title,
++        @Schema(description = "层级：core / standard 等", example = "core")
+         String tier,
++        @Schema(description = "严重级别：CRITICAL / HIGH / MEDIUM / LOW", example = "HIGH")
+         String severity,
++        @Schema(description = "该用例声明的引擎实现，例如 [postgres, hive, neo4j]", example = "[\"postgres\",\"hive\",\"neo4j\"]")
+         List<String> engines,
++        @Schema(description = "负责人列表（来自 suite.yaml）", example = "[\"M2\",\"M3\",\"M4\"]")
+         List<String> owners,
++        @Schema(description = "输出列名列表", example = "[\"year\",\"entity_count\"]")
+         List<String> output,
++        @Schema(description = "golden 文件相对路径（相对 pack 目录）", example = "golden/B01.json")
+         String golden,
++        @Schema(description = "实现项数量（= engines 的个数），用于 Gate 覆盖率口径", example = "3")
+         int implementations,
++        @Schema(description = "查询参数键值对（来自 suite.yaml 的 params）", type = "object",
++                example = "{\"year_from\":1900,\"year_to\":2030}")
+         JsonNode params,
++        @Schema(description = "契约读取的逻辑输入表（来自 suite.yaml 的 tables）", example = "[\"entity\"]")
+         List<String> tables
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/RunDetail.java b/backend/src/main/java/com/example/datatrust/web/dto/RunDetail.java
+index 00baafc..087ba68 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/RunDetail.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/RunDetail.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.util.Map;
+ 
+ /**
+@@ -7,9 +8,14 @@ import java.util.Map;
+  *
+  * @param counts 结果状态 → 条数，例如 {@code {PASS: 12, FAIL: 2}}
+  */
++@Schema(description = "运行详情：摘要 + 进度 + 各结果状态计数")
+ public record RunDetail(
++        @Schema(description = "运行摘要")
+         RunSummary run,
++        @Schema(description = "运行进度")
+         ProgressView progress,
++        @Schema(description = "结果状态 → 条数，固定包含 PASS / FAIL / ERROR / SKIPPED / PENDING / RUNNING 六个键",
++                example = "{\"PASS\":33,\"FAIL\":0,\"ERROR\":0,\"SKIPPED\":0,\"PENDING\":0,\"RUNNING\":0}")
+         Map<String, Integer> counts
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java b/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java
+index c9cd620..033ef0d 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/RunSummary.java
+@@ -1,5 +1,6 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.time.Instant;
+ import java.util.List;
+ 
+@@ -11,27 +12,49 @@ import java.util.List;
+  * {@code passedCases/failedCases/errorCases} 按契约用例汇总：一条用例的全部实现项均为 {@code PASS}
+  * 才算通过，任一实现项 {@code FAIL} 记失败，否则任一 {@code ERROR} 记错误。运行列表不需要再逐条查详情。
+  */
++@Schema(description = "运行摘要。passed/failed/error 与 engines 是实现项级；passedCases/failedCases/errorCases 是用例级")
+ public record RunSummary(
++        @Schema(description = "运行 ID", example = "15")
+         Long id,
++        @Schema(description = "套件 ID", example = "1")
+         Long suiteId,
++        @Schema(description = "套件名", example = "movie-dw")
+         String suiteName,
++        @Schema(description = "运行状态：PENDING / RUNNING / SUCCESS / FAILED / CANCELLED", example = "SUCCESS")
+         String status,
++        @Schema(description = "触发方式：MANUAL / CI / CONTRACT_CHANGE", example = "MANUAL")
+         String trigger,
++        @Schema(description = "契约版本", example = "20261202")
+         String contractVersion,
++        @Schema(description = "被测系统构建标识", example = "local")
+         String sutBuild,
++        @Schema(description = "被测系统提交号", example = "2688ebd")
+         String sutCommit,
++        @Schema(description = "用例总数", example = "17")
+         int totalCases,
++        @Schema(description = "已完成用例数（全部实现项都有终态）", example = "17")
+         int completedCases,
++        @Schema(description = "最近一次 Gate 判定：PASS / WARN / BLOCK；尚未评估时省略", example = "PASS")
+         String gate,
++        @Schema(description = "实现项级：通过的实现项数（= test_result 中 PASS 的行数）", example = "33")
+         int passed,
++        @Schema(description = "实现项级：失败的实现项数", example = "0")
+         int failed,
++        @Schema(description = "实现项级：出错的实现项数", example = "0")
+         int error,
++        @Schema(description = "用例级：全部实现项均 PASS 的用例数", example = "17")
+         int passedCases,
++        @Schema(description = "用例级：任一实现项 FAIL 的用例数", example = "0")
+         int failedCases,
++        @Schema(description = "用例级：无 FAIL 但任一实现项 ERROR 的用例数", example = "0")
+         int errorCases,
++        @Schema(description = "本次运行涉及的引擎名列表", example = "[\"postgres\",\"hive\",\"neo4j\"]")
+         List<String> engines,
++        @Schema(description = "创建时间（UTC，ISO-8601）", example = "2026-12-23T08:00:00Z")
+         Instant createdAt,
++        @Schema(description = "开始执行时间（UTC，ISO-8601）；尚未开始时省略", example = "2026-12-23T08:00:01Z")
+         Instant startedAt,
++        @Schema(description = "结束时间（UTC，ISO-8601）；未结束时省略", example = "2026-12-23T08:00:20Z")
+         Instant finishedAt
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/SuiteImportResult.java b/backend/src/main/java/com/example/datatrust/web/dto/SuiteImportResult.java
+index b2d81dd..4e4ac7d 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/SuiteImportResult.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/SuiteImportResult.java
+@@ -1,15 +1,25 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /**
+  * 导入结果。重复导入同一版本时 {@code created=false}，其余字段反映最新结构。
+  */
++@Schema(description = "套件导入结果；同一 dataset + name + version 重复导入时 created=false，只更新结构")
+ public record SuiteImportResult(
++        @Schema(description = "套件 ID（重复导入同一版本时为已有套件 ID）", example = "1")
+         Long suiteId,
++        @Schema(description = "套件名（suite.yaml 的 suite.id）", example = "movie-dw")
+         String name,
++        @Schema(description = "契约版本（suite.yaml 的 suite.version）", example = "20261202")
+         String version,
++        @Schema(description = "数据集 ID", example = "1")
+         Long datasetId,
++        @Schema(description = "导入的用例数", example = "17")
+         int cases,
++        @Schema(description = "导入的实现项数", example = "33")
+         int implementations,
++        @Schema(description = "true 表示新建套件；false 表示更新已有套件结构", example = "false")
+         boolean created
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/SuiteSummary.java b/backend/src/main/java/com/example/datatrust/web/dto/SuiteSummary.java
+index 67bf589..6376f8a 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/SuiteSummary.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/SuiteSummary.java
+@@ -1,15 +1,24 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.time.Instant;
+ 
+ /** 套件列表项。 */
++@Schema(description = "已导入套件的摘要")
+ public record SuiteSummary(
++        @Schema(description = "套件 ID", example = "1")
+         Long id,
++        @Schema(description = "套件名", example = "movie-dw")
+         String name,
++        @Schema(description = "契约版本", example = "20261202")
+         String version,
++        @Schema(description = "数据集名", example = "movie_dw")
+         String dataset,
++        @Schema(description = "用例数", example = "17")
+         int cases,
++        @Schema(description = "实现项数", example = "33")
+         int implementations,
++        @Schema(description = "导入时间（UTC，ISO-8601）", example = "2026-12-23T08:00:00Z")
+         Instant createdAt
+ ) {
+ }
+diff --git a/docs/contracts.md b/docs/contracts.md
+index 4fca50c..4f4fc9a 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -216,13 +216,14 @@ gate:
+ 
+ | 方法 | 路径 | 说明 |
+ |---|---|---|
++| GET | `/api` | 服务信息与存活状态（`{name, version, status}`），不访问数据库 |
+ | GET | `/api/engines` | 已注册引擎（来自 pack，启动时自动导入） |
+ | ~~POST~~ | ~~`/api/engines`~~ | **v1 不实现**：pack 是唯一配置来源 |
+ | ~~POST~~ | ~~`/api/engines/{id}/test`~~ | **v1 不实现**：连接自检由执行器单测覆盖 |
+-| POST | `/api/datasets/import` | 导入数据集 |
+-| GET | `/api/datasets/{id}/schema` | 表/字段 |
++| ~~POST~~ | ~~`/api/datasets/import`~~ | **v1 不实现**：数据集随套件导入创建，由 `POST /api/suites/import` 取代 |
++| ~~GET~~ | ~~`/api/datasets/{id}/schema`~~ | **v1 不实现**：查询契约目录改由 `GET /api/suites/{id}/cases` 提供 |
+ | POST | `/api/suites/import?packId=movie-dw` | 导入套件（幂等；`packId` 缺省时按目录里唯一的 pack 决定，多个则要求显式指定） |
+-| GET | `/api/packs` | `packs/` 下所有契约包的就绪检查：用例数、golden、查询文件、rules、engines、gate、bootstrap.yaml、是否已导入 |
++| GET | `/api/packs` | `packs/` 下所有契约包的就绪检查：suite.yaml、golden、查询实现、rules.yaml、engines/*.yaml、bootstrap.yaml 与导入状态 |
+ | GET | `/api/packs/{id}` | 单个契约包的就绪检查 |
+ | GET | `/api/packs/{id}/bootstrap` | **v1.2 新增**：一键装载计划（`available`、`description`、`steps[]`、`defaultDataDir`、`defaultEtlRepo`、`latestJob`、`message`） |
+ | POST | `/api/packs/{id}/bootstrap` | **v1.2 新增**：启动异步装载任务（body 可省略：`{dataDir?, etlRepo?, steps?, force?}`）；返回 `jobId`；同 pack 已有运行中任务 → 409，未知步骤/不存在目录 → 400，无 `bootstrap.yaml` → 400 |
+@@ -236,7 +237,7 @@ gate:
+ | GET | `/api/runs` | 最近运行 |
+ | GET | `/api/runs/{id}` | 运行状态（摘要 + 进度 + 结果计数） |
+ | GET | `/api/runs/{id}/results` | 结果 |
+-| GET | `/api/runs/{id}/cases/{caseId}/rows` | 已保存的查询行或当前参考文件（见 `9.6） |
++| GET | `/api/runs/{id}/cases/{caseId}/rows` | 已保存的查询行或当前参考文件（见 §9.6） |
+ | GET | `/api/runs/{id}/diff` | 差异 |
+ | GET | `/api/runs/{id}/assertions` | 数据可靠性断言结果 |
+ | POST | `/api/runs/{id}/cancel` | 取消运行 |
+@@ -253,6 +254,8 @@ gate:
+ | GET | `/api/gates/{runId}` | 读取最近一次 Gate 结论 |
+ | POST | `/api/observations/import` | 导入性能数据 |
+ | GET | `/api/compare` | 质量/性能对比 |
++| GET | `/api/packs/movie-dw/query-draft` | 查询草稿功能开关（`{enabled}`，见下「查询草稿」） |
++| POST | `/api/packs/movie-dw/query-draft` | 生成查询草稿并下载 ZIP（见下「查询草稿」） |
+ 
+ > 2026-12-11 已实现：`/api/suites`、`/api/runs`、`/api/issues`、`/api/gates` 四组，含前端读侧需要的 `cases`、`assertions`、`events` 三个子资源。其余端点等对应模块交付。
+ > 2026-12-21 已实现：`/api/lineage/coverage/{suiteId}` 与 `/api/lineage/mermaid/{suiteId}`；`/api/runs/{id}/assertions` 在运行收尾（`AcceptanceService.onRunFinished`）时由 `AssertionService` 按 `rules.yaml` 写入 24 条结果。
+@@ -260,6 +263,7 @@ gate:
+ >
+ > 前端「数据集与契约」面板只显示一个「数据目录（ETL 仓库根目录）」输入框与「选择目录」按钮，提交时 `dataDir` 与 `etlRepo` 填同一个值（接口仍分别接受两个字段）；目录选择使用现代 `IFileOpenDialog`（`FOS_PICKFOLDERS`）。`/api/system/open-directory` 接口保留，但页面不再提供「打开目录」按钮。
+ > 2026-12-22 已实现（A2）：`/api/reports/{runId}?format=json|md`，见 §9.8。每次导出都按当前数据重新渲染并覆盖 `report` 表中同一 `(run_id, format)` 行；未知运行 → 404 `NOT_FOUND`，非法 `format` → 400 `INVALID_REQUEST`（`details.allowed = ["json", "md"]`）。
++> 2026-12-24 已补齐 OpenAPI：全部端点在 Swagger UI（`/swagger-ui.html`）与 OpenAPI JSON（`/api-docs`）中都有标签、摘要、说明、参数说明与成功/错误响应示例；错误模型与错误码以下文「错误模型」为准。
+ 
+ ### 查询草稿
+ 
+@@ -282,23 +286,28 @@ gate:
+ 
+ ### 错误模型
+ 
++所有非 2xx 响应都返回 `ErrorResponse`（`com.example.datatrust.web.dto.ErrorResponse`），由 `GlobalExceptionHandler` 统一输出；`code` 取自 `ErrorCode`：
++
+ ```json
+ {
+-  "code": "EXECUTOR_TIMEOUT",
+-  "message": "B01 on postgres exceeded 60000 ms",
+-  "details": { "caseId": "B01", "engine": "POSTGRES" },
+-  "traceId": "6f1c..."
++  "code": "INVALID_REQUEST",
++  "message": "缺少 runId 字段",
++  "details": {},
++  "traceId": "6f1c2a9b"
+ }
+ ```
+ 
+-| HTTP | 场景 |
+-|---|---|
+-| 400 | 参数校验失败、YAML 不合法 |
+-| 404 | 资源不存在 |
+-| 409 | 状态冲突（重复运行、非法流转） |
+-| 422 | 契约不满足（如缺少 golden） |
+-| 500 | 未预期错误 |
+-| 504 | 执行超时 |
++| 错误码 | HTTP | 场景 |
++|---|---|---|
++| `INVALID_REQUEST` | 400 | 参数/请求体校验失败、`packId` 非法、非法 `format` / `status`、参数类型不匹配、原生对话框在非 Windows 系统调用 |
++| `INVALID_SUITE` | 400 | `suite.yaml` 校验失败，`details.problems` 列出问题 |
++| `NOT_FOUND` | 404 | 资源不存在（运行、套件、问题、装载任务、Gate 结论、报告对应运行） |
++| `PACK_NOT_FOUND` | 404 | 找不到契约包（`packs/<id>` 不存在或 `packs/` 下没有可用契约包） |
++| `STATE_CONFLICT` | 409 | 状态冲突（同一契约包已有运行中的装载任务、非法问题状态流转） |
++| `CONTRACT_VIOLATION` | 422 | 契约不满足（如缺少 golden，`details.caseId` / `path`） |
++| `INTERNAL` | 500 | 未预期错误（含找不到装载/对话框脚本、原生对话框超时） |
++
++> 执行器超时不是 HTTP 错误码：查询超时按结果状态 `ERROR` 记录（`DATATRUST_EXECUTOR_TIMEOUT_MS` 见 `docs/runbook.md`）。
+ 
+ ## 8. 变更流程
+ 

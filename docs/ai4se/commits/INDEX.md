@@ -1,7 +1,7 @@
 # 被引用 commit 的 `git show` 存档
 
 > 由 `scripts/export_ai4se_commits.py` 生成，请勿手改；交付前重新运行即可刷新。
-> 覆盖范围：被 `docs/ai4se/*.md` 引用的 67 个 commit（截至生成时）。
+> 覆盖范围：被 `docs/ai4se/*.md` 引用的 68 个 commit（截至生成时）。
 > 每个文件是对应 commit 的 `git show --format=fuller --stat --patch` 输出（已排除 `docs/ai4se/commits` 自身）；
 > 合并提交使用 `-m --first-parent`，展示相对第一父提交带进来的改动。
 
@@ -74,3 +74,4 @@
 | [`669a555`](669a555.txt) | 2026-12-23 | Merge pull request #7 from napper-d/docs/m3-openapi-ai4se | m1.md、m3.md、stages.md |
 | [`f0e9613`](f0e9613.txt) | 2026-12-23 | Merge pull request #6 from napper-d/docs/m4-openapi-ai4se | m1.md、stages.md |
 | [`6c513f6`](6c513f6.txt) | 2026-12-23 | Merge PR feat(ui): 升级测试报告与三库结果对比（codex/report-ui-local / 8c23ced） | m1.md、stages.md |
+| [`1349af5`](1349af5.txt) | 2026-12-24 | docs(openapi): 补齐 M1 端点与共享 DTO 的 OpenAPI 注解并清理错误模型口径 | m1.md、stages.md |
