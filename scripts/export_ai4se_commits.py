@@ -93,6 +93,14 @@ def main() -> None:
             ".",
             ":(exclude)docs/ai4se/commits",
         )
+        if not body.strip():
+            # 仅改动存档目录的提交（如刷新 INDEX 的存档提交）在排除路径后没有 diff，
+            # 退回为只导出提交头与说明，避免出现 0 字节的存档文件。
+            body = (
+                git("-c", "i18n.logOutputEncoding=UTF-8", "show", "-s",
+                    "--encoding=UTF-8", "--format=fuller", c["full"])
+                + "（该提交仅改动 docs/ai4se/commits 存档目录，按脚本约定不重复导出 diff。）\n"
+            )
         target = OUT / f"{c['short']}.txt"
         target.write_text(body, encoding="utf-8", newline="\n")
         total += len(body)

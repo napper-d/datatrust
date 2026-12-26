@@ -1,7 +1,7 @@
 # 被引用 commit 的 `git show` 存档
 
 > 由 `scripts/export_ai4se_commits.py` 生成，请勿手改；交付前重新运行即可刷新。
-> 覆盖范围：被 `docs/ai4se/*.md` 引用的 68 个 commit（截至生成时）。
+> 覆盖范围：被 `docs/ai4se/*.md` 引用的 73 个 commit（截至生成时）。
 > 每个文件是对应 commit 的 `git show --format=fuller --stat --patch` 输出（已排除 `docs/ai4se/commits` 自身）；
 > 合并提交使用 `-m --first-parent`，展示相对第一父提交带进来的改动。
 
@@ -25,8 +25,8 @@
 | [`b71878b`](b71878b.txt) | 2026-12-14 | docs(contract): bump to v1.1 and list the additive changes | stages.md |
 | [`30bf253`](30bf253.txt) | 2026-12-14 | fix(ui): stop the run status from impersonating the gate verdict | stages.md |
 | [`9f5a710`](9f5a710.txt) | 2026-12-14 | feat(pack): show where contract files go and what is still missing | stages.md |
-| [`61bb255`](61bb255.txt) | 2026-12-14 | docs: align the task cards with the code before the team starts | m4.md、stages.md |
-| [`b98d3da`](b98d3da.txt) | 2026-12-14 | feat(data): build the acceptance database the golden files were made from | stages.md |
+| [`61bb255`](61bb255.txt) | 2026-12-14 | docs: align the task cards with the code before the team starts | m2.md、m4.md、stages.md |
+| [`b98d3da`](b98d3da.txt) | 2026-12-14 | feat(data): build the acceptance database the golden files were made from | m2.md、stages.md |
 | [`73b616b`](73b616b.txt) | 2026-12-14 | docs(runbook): note that sample.sqlite is a generated file, absent after a fresh clone | m3.md、m4.md |
 | [`a2ae025`](a2ae025.txt) | 2026-12-17 | 完成归一化和行哈希 | m2.md、stages.md |
 | [`feb8e5b`](feb8e5b.txt) | 2026-12-17 | fix(suite): retain null filters in movie golden parameters | m4.md、stages.md |
@@ -41,8 +41,8 @@
 | [`be001d1`](be001d1.txt) | 2026-12-17 | 完成24项PostgreSQL数据质量规则配置，补充规则校验、抽样库验收测试及相关文档 | m2.md、stages.md |
 | [`0bbd99e`](0bbd99e.txt) | 2026-12-17 | 完成比较引擎索引优化与B09查询性能优化，补充性能基准测试、Python Bench交叉验证及测试证据归档 | m2.md、stages.md |
 | [`7cb4345`](7cb4345.txt) | 2026-12-17 | 完善一致性比较引擎文档，补充差异定位说明、PostgreSQL索引优化建议 | m2.md、stages.md |
-| [`b2443b0`](b2443b0.txt) | 2026-12-17 | AI4SE | stages.md |
-| [`e44f638`](e44f638.txt) | 2026-12-18 | Merge pull request #2 from napper-d/feat/M2 | stages.md |
+| [`b2443b0`](b2443b0.txt) | 2026-12-17 | AI4SE | m2.md、stages.md |
+| [`e44f638`](e44f638.txt) | 2026-12-18 | Merge pull request #2 from napper-d/feat/M2 | m2.md、stages.md |
 | [`bb83af6`](bb83af6.txt) | 2026-12-18 | Merge remote-tracking branch 'origin/feat/m4-lineage' | m3.md、m4.md、stages.md |
 | [`1196435`](1196435.txt) | 2026-12-18 | docs(ai4se): add five-stage index, inputs archive, and git show exports | m3.md |
 | [`2a11fd6`](2a11fd6.txt) | 2026-12-21 | feat(m3): 完成 JMS 异步编排、Hive 执行器与 fixture 回放 | m3.md、stages.md |
@@ -52,7 +52,7 @@
 | [`f50a708`](f50a708.txt) | 2026-12-21 | feat(assertion): 实现 24 条可靠性断言的通用执行器并接入运行收尾 | m3.md、stages.md |
 | [`7555bd3`](7555bd3.txt) | 2026-12-21 | feat(lineage): 覆盖与影响页接入真实 /api/lineage 接口 | stages.md |
 | [`a24f34b`](a24f34b.txt) | 2026-12-22 | fix(demo): 统一 compose 管理三引擎抽样环境并补齐一键 bootstrap | m3.md、stages.md |
-| [`dc840f2`](dc840f2.txt) | 2026-12-22 | feat(p0): 引擎配置化与通用 JDBC 执行器 | m1.md、m3.md、stages.md |
+| [`dc840f2`](dc840f2.txt) | 2026-12-22 | feat(p0): 引擎配置化与通用 JDBC 执行器 | m1.md、m2.md、m3.md、stages.md |
 | [`ac05d89`](ac05d89.txt) | 2026-12-22 | feat(p0): tables 进入 suite.yaml，新增通用 pack 校验与模板 | m1.md、m4.md、stages.md |
 | [`1efad3c`](1efad3c.txt) | 2026-12-22 | feat(p0): 通用数据 loader、bootstrap.yaml 与统一装载入口 | m1.md、m3.md、stages.md |
 | [`bb75b15`](bb75b15.txt) | 2026-12-22 | feat(p0): 页面一键装载（bootstrap 接口、原生目录选择与前端装载区） | m1.md、stages.md |
@@ -75,3 +75,8 @@
 | [`f0e9613`](f0e9613.txt) | 2026-12-23 | Merge pull request #6 from napper-d/docs/m4-openapi-ai4se | m1.md、stages.md |
 | [`6c513f6`](6c513f6.txt) | 2026-12-23 | Merge PR feat(ui): 升级测试报告与三库结果对比（codex/report-ui-local / 8c23ced） | m1.md、stages.md |
 | [`1349af5`](1349af5.txt) | 2026-12-24 | docs(openapi): 补齐 M1 端点与共享 DTO 的 OpenAPI 注解并清理错误模型口径 | m1.md、stages.md |
+| [`f43948f`](f43948f.txt) | 2026-12-24 | docs(ai4se): 归档 1349af5 的 git show 到 commits/ 并刷新索引 | m1.md |
+| [`bb4c6d1`](bb4c6d1.txt) | 2026-12-25 | docs(openapi): 补充运行结果、差异与断言响应模型的字段说明和示例 | m1.md、m2.md、stages.md |
+| [`dfed8ad`](dfed8ad.txt) | 2026-12-25 | docs(ai4se): 补齐M2五阶段开发记录及验证证据 | m1.md、stages.md |
+| [`b2607d1`](b2607d1.txt) | 2026-12-25 | docs(m2): 同步比较引擎与PostgreSQL模块文档 | m1.md、stages.md |
+| [`8525a8b`](8525a8b.txt) | 2026-12-26 | merge: 合并 PR #9 M2 OpenAPI 字段说明、AI4SE 五阶段记录与模块文档 | m1.md、m2.md、stages.md |

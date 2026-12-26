@@ -1,0 +1,486 @@
+commit 8525a8bc137ac393d411e28fda72a4faafeeb71d
+Merge: f43948f b2607d1
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Sat Dec 26 15:02:56 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Sat Dec 26 15:02:56 2026 +0800
+
+    merge: 合并 PR #9 M2 OpenAPI 字段说明、AI4SE 五阶段记录与模块文档
+    
+    - bb4c6d1 补充 RunResultView / CaseDiff / AssertionResultView 共 23 个字段的 @Schema
+    - dfed8ad 补齐 docs/ai4se/m2.md 五阶段开发记录与验证证据
+    - b2607d1 同步 compare.md、engine-postgres.md、queries/postgres/README.md 与 compare/README.md
+    
+    审阅结论：Approve，无冲突，仅注解与文档改动。
+---
+ .../java/com/example/datatrust/compare/README.md   |   6 +-
+ .../datatrust/web/dto/AssertionResultView.java     |  30 ++++++
+ .../com/example/datatrust/web/dto/CaseDiff.java    |  39 ++++++++
+ .../example/datatrust/web/dto/RunResultView.java   |  13 +++
+ docs/ai4se/m2.md                                   | 104 +++++++++++++++++++++
+ docs/compare.md                                    |  14 ++-
+ docs/engine-postgres.md                            |  36 +++----
+ packs/movie-dw/queries/postgres/README.md          |  16 ++--
+ 8 files changed, 227 insertions(+), 31 deletions(-)
+
+diff --git a/backend/src/main/java/com/example/datatrust/compare/README.md b/backend/src/main/java/com/example/datatrust/compare/README.md
+index 3776d2d..4097a0b 100644
+--- a/backend/src/main/java/com/example/datatrust/compare/README.md
++++ b/backend/src/main/java/com/example/datatrust/compare/README.md
+@@ -2,6 +2,8 @@
+ 
+ [比较规则与联调说明](../../../../../../../../docs/compare.md)涵盖列对齐、重复行、浮点容差及差异页字段。
+ 
+-- [ComparisonEngineImpl](ComparisonEngineImpl.java) 实现无状态的一对一行匹配。
++各引擎独立对照 golden 验收，跨引擎对照用于诊断。排查时先核对 `ResultAlignment` 对齐后的列名和行键，再查看比较器返回的 `pass` 和 `diff`。
++
++- [ComparisonEngineImpl](ComparisonEngineImpl.java) 实现无状态的一对一行匹配。混合类型可能触发组内扫描，低区分度列和重叠候选会增加逐格复核次数。
+ - [ValueEquality](ValueEquality.java) 供比较引擎和差异页共用。变更相等规则时同步核对 [Normalizer](Normalizer.java)、[RowHasher](RowHasher.java) 和候选索引，避免漏掉可匹配行。
+-- 在 backend 目录运行 `mvn "-Dtest=Comparison*Test,ValueEqualityTest,ResultAlignmentTest,CaseDiffComposerTest" test`。性能基准[单独运行](../../../../../../../../docs/evidence/m2-stage6/README.md)。
++- 在 backend 目录运行 `mvn "-Dtest=Comparison*Test,ValueEqualityTest,ResultAlignmentTest,CaseDiffComposerTest" test`。历史基准与[复现方法](../../../../../../../../docs/evidence/m2-stage6/README.md)。
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/AssertionResultView.java b/backend/src/main/java/com/example/datatrust/web/dto/AssertionResultView.java
+index a59c3cd..25a2bc5 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/AssertionResultView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/AssertionResultView.java
+@@ -1,18 +1,48 @@
+ package com.example.datatrust.web.dto;
+ 
+ import com.fasterxml.jackson.databind.JsonNode;
++import io.swagger.v3.oas.annotations.media.Schema;
+ import java.time.Instant;
+ 
+ /** 一条数据可靠性断言的执行结果。{@code actualValue} / {@code evidence} 原样返回 JSON。 */
+ public record AssertionResultView(
++        @Schema(description = "断言结果 ID", example = "53")
+         Long id,
++        @Schema(description = "规则包中的规则 ID", example = "null_entity_year")
+         String ruleId,
++        @Schema(description = "规则类型，例如 NULL_RATE 计算空值率", example = "NULL_RATE")
+         String ruleType,
++        @Schema(description = "检查目标，按规则填写表名或表名.列名", example = "entity.year")
+         String target,
++        @Schema(description = "规则严重级别", example = "MEDIUM")
+         String severity,
++        @Schema(description = "PASS 达标，FAIL 违反规则，ERROR 执行出错，SKIPPED 跳过", example = "PASS")
+         String status,
++        @Schema(type = "object", description = "观测结果。空值率规则返回比率、空值数和展示值，计数规则返回违规数和展示值。",
++                example = """
++                {
++                  "rate": 0.01,
++                  "nulls": 50,
++                  "value": "1.00%"
++                }
++                """)
+         JsonNode actualValue,
++        @Schema(type = "object", description = "执行证据。scope 为 sample 表示抽样库，sampleSize 为样本行数，observed 为观测数。",
++                example = """
++                {
++                  "scope": "sample",
++                  "engine": "postgres",
++                  "ruleType": "NULL_RATE",
++                  "sampleSize": 5000,
++                  "observed": 50,
++                  "threshold": "≤ 65.00%",
++                  "params": {
++                    "maxRate": 0.65
++                  }
++                }
++                """)
+         JsonNode evidence,
++        @Schema(description = "断言结果创建时间（UTC）", example = "2026-12-17T08:30:00Z")
+         Instant createdAt
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/CaseDiff.java b/backend/src/main/java/com/example/datatrust/web/dto/CaseDiff.java
+index c8835c4..b1f99d2 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/CaseDiff.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/CaseDiff.java
+@@ -1,6 +1,7 @@
+ package com.example.datatrust.web.dto;
+ 
+ import com.fasterxml.jackson.databind.JsonNode;
++import io.swagger.v3.oas.annotations.media.Schema;
+ 
+ /**
+  * 一条用例的跨引擎差异视图：同一行数据在 golden 与各引擎里并排展示。
+@@ -9,8 +10,46 @@ import com.fasterxml.jackson.databind.JsonNode;
+  * 前端 {@code toDiffs} 只依赖 {@code caseId} 与 {@code diff} 两个字段。
+  */
+ public record CaseDiff(
++        @Schema(description = "查询用例 ID", example = "B01")
+         String caseId,
++        @Schema(description = "用例标题", example = "年度电影数")
+         String title,
++        @Schema(type = "object", description = "summary 汇总匹配、缺失、多出和字段差异的行数。rows 最多列出 10 行差异，按引擎标识并排展示实际值与 golden。unavailable 记录无法参与比较的引擎及原因。",
++                example = """
++                {
++                  "caseId": "B01",
++                  "goldenVersion": "20261202-sample",
++                  "columns": [
++                    "year",
++                    "entity_count"
++                  ],
++                  "key": [
++                    "year"
++                  ],
++                  "summary": {
++                    "matched": 119,
++                    "missing": 0,
++                    "extra": 0,
++                    "mismatch": 1,
++                    "total": 120
++                  },
++                  "rows": [
++                    {
++                      "key": "1900",
++                      "year": 1900,
++                      "golden": {
++                        "year": 1900,
++                        "entity_count": 1
++                      },
++                      "postgres": {
++                        "year": 1900,
++                        "entity_count": 2
++                      },
++                      "status": "MISMATCH"
++                    }
++                  ]
++                }
++                """)
+         JsonNode diff
+ ) {
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/web/dto/RunResultView.java b/backend/src/main/java/com/example/datatrust/web/dto/RunResultView.java
+index 6c1db1a..9fd5736 100644
+--- a/backend/src/main/java/com/example/datatrust/web/dto/RunResultView.java
++++ b/backend/src/main/java/com/example/datatrust/web/dto/RunResultView.java
+@@ -1,19 +1,32 @@
+ package com.example.datatrust.web.dto;
+ 
++import io.swagger.v3.oas.annotations.media.Schema;
++
+ /**
+  * 一条用例在一个引擎上的结果。{@code caseId} / {@code engine} 已由服务层解析成可读值。
+  */
+ public record RunResultView(
++        @Schema(description = "结果记录 ID", example = "42")
+         Long id,
++        @Schema(description = "套件中的查询用例 ID", example = "B01")
+         String caseId,
++        @Schema(description = "执行引擎标识", example = "postgres")
+         String engine,
++        @Schema(description = "PASS 通过，FAIL 与 golden 存在差异，ERROR 执行出错，SKIPPED 跳过", example = "FAIL")
+         String status,
++        @Schema(description = "判定层。CONFORMANCE 表示按 golden 验收", example = "CONFORMANCE")
+         String layer,
++        @Schema(description = "实际返回的行数", example = "120")
+         Integer rowCount,
++        @Schema(description = "查询耗时，单位为毫秒", example = "7")
+         Long elapsedMs,
++        @Schema(description = "本次验收使用的 golden 版本", example = "20261202-sample")
+         String goldenVersion,
++        @Schema(description = "证据来源。LIVE 为现场执行，RECORDED 为录制回放，SYNTHETIC 为合成数据", example = "LIVE")
+         String evidenceSource,
++        @Schema(description = "结果超过行数上限时为 true", example = "false")
+         boolean truncated,
++        @Schema(description = "执行出错或跳过时的原因", example = "查询超时")
+         String errorMessage
+ ) {
+ }
+diff --git a/docs/ai4se/m2.md b/docs/ai4se/m2.md
+index d4e8953..cbb6b44 100644
+--- a/docs/ai4se/m2.md
++++ b/docs/ai4se/m2.md
+@@ -1,5 +1,109 @@
+ # M2 · AI4SE 开发日志
+ 
++## 五阶段记录（Assignment B）
++
++以下按项目任务卡和 2026-12-17 的开发记录整理。原始提示摘要、方案取舍和验证命令见下方四条日志。
++
++### 1. Requirements（需求与选题）
++
++- **目标** 解决异构数据仓库执行相同业务查询时，由数据类型、浮点精度、空值表示和结果行序差异引起的一致性误判，为 PostgreSQL 提供自动化查询验收和数据质量检查。
++- **让 AI 做的步骤**
++  1. 根据项目任务卡和接口契约，梳理比较引擎与 PostgreSQL 模块的职责。
++  2. 分析 SQL NULL、空字符串、重复行、大整数精度及浮点容差等边界情况。
++  3. 对照电影数据包的查询契约、golden 标准结果和质量规则，明确抽样库验收范围。
++- **团队产出**
++  - 确定结果归一化、无序行匹配、浮点容差比较和字段级差异定位四项能力。
++  - 确定 PostgreSQL 的 11 条基准查询和 24 项质量规则。各引擎独立对照 golden 验收，跨引擎对照用于诊断。
++  - 将万行比较各场景的中位耗时目标定为 1,000 ms 以内。
++- **如何检查** 逐项核对任务卡、冻结接口和数据包契约，将边界情况转成可验证的测试用例。
++- **证据路径 + commit** [任务卡](../tasks/m2.md)（`61bb255`、`b98d3da`），[个人开发记录](m2.md)（`b2443b0`）。
++
++### 2. Design and planning（设计与规划）
++
++- **目标** 设计兼顾准确性和执行效率的结果比较方案，规划 PostgreSQL 查询执行、元数据探查和质量验收流程。
++- **让 AI 做的步骤**
++  1. 比较逐行、排序和行哈希匹配方案，设计数值归一化、空值编码和行指纹生成方式。
++  2. 分析重复行和多个容差候选之间的配对冲突，设计精确匹配与容差匹配流程。
++  3. 将 PostgreSQL 工作拆分为连接管理、查询执行、Schema 探查和规则验证，安排后续性能优化与交叉验证。
++- **团队产出**
++  - 采用 `BigDecimal` 归一化数值，按列序写入 UTF-8 长度前缀并生成 SHA-256 行指纹。SQL NULL 用长度 -1 编码，与空字符串和文本 `"null"` 区分。
++  - 优先匹配精确行，再用增广路重新分配容差候选。比较引擎与差异页共用 `ValueEquality.equal`。
++  - 将纯逻辑单元测试与依赖 PostgreSQL 抽样库的集成测试分开。
++- **如何检查** 用相邻大整数、浮点边界、重复行和候选冲突构造反例。哈希不同的行继续逐格复核，检查容差内的数值能否正确配对。
++- **证据路径 + commit** [Normalizer.java](../../backend/src/main/java/com/example/datatrust/compare/Normalizer.java) 和 [RowHasher.java](../../backend/src/main/java/com/example/datatrust/compare/RowHasher.java)（`a2ae025`），[ComparisonEngineImpl.java](../../backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java)（`19262bc`），[比较方案](../compare.md)（`7cb4345`）。
++
++### 3. Implementation（实现）
++
++- **目标** 基于 Java 21 和现有接口契约，实现一致性比较引擎、PostgreSQL 查询执行、基准查询与数据质量规则。
++- **让 AI 做的步骤**
++  1. 分阶段生成归一化、行哈希、字段判等和结果匹配代码及单元测试。
++  2. 实现 JDBC 连接管理、SQL 执行和 Schema 元数据探查。
++  3. 按契约编写 11 条基准查询并逐条核对 golden，配置 24 项规则的参数、严重级别和阈值。
++  4. 分析无指定键比较及 B09 慢查询的性能瓶颈，提出优化方案。
++- **团队产出**
++  - 完成 `Normalizer`、`RowHasher`、`ComparisonEngineImpl` 和 `KeyedComparisonEngine`，修正大整数舍入和无穷大转换问题。
++  - 打通 PostgreSQL 查询和规则验收流程。通过文本分桶与数值二分缩小候选集，保留逐格复核和重新配对。
++  - B09 在自连接前统计参演次数，提前过滤达不到最低合作次数的演员。
++- **如何检查** 分模块运行测试，人工核对接口兼容性、查询结果和异常处理，修正主键映射及阈值边界。
++- **证据路径 + commit**
++
++  | 实现内容 | 证据路径 | Commit |
++  |---|---|---|
++  | 归一化与行哈希 | [compare](../../backend/src/main/java/com/example/datatrust/compare/) | `a2ae025` |
++  | 一致性比较引擎 | [ComparisonEngineImpl.java](../../backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java) | `19262bc` |
++  | PostgreSQL 执行器 | 历史路径 `backend/src/main/java/com/example/datatrust/executor/postgres/` | `c5ef506` |
++  | 11 条基准查询 | [queries/postgres](../../packs/movie-dw/queries/postgres/) | `5f04ede` |
++  | 24 项质量规则 | [rules.yaml](../../packs/movie-dw/rules.yaml) | `be001d1` |
++  | 比较索引与 B09 优化 | [比较器](../../backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java)、[B09.sql](../../packs/movie-dw/queries/postgres/B09.sql) | `0bbd99e` |
++
++  P0 阶段由 M1 将 PostgreSQL 专用执行器泛化为[通用 JDBC 执行器](../../backend/src/main/java/com/example/datatrust/executor/jdbc/)（`dc840f2`）。
++
++### 4. Testing and review（测试与评审）
++
++- **目标** 验证比较结果、PostgreSQL 查询一致性及性能优化效果，检查 AI 生成代码对边界情况的处理。
++- **让 AI 做的步骤**
++  1. 补充归一化、行哈希、浮点容差、重复行和大整数精度测试。
++  2. 编写抽样库集成测试、golden 验证和规则包静态检查。
++  3. 构造不同规模和差异场景的性能测试，对比 B09 改写前后的执行计划。
++  4. 编写 Python 脚本，交叉核对 Java 与上游 Python Bench 的结果。
++- **团队产出** 2026-12-17 使用本机 `movie_dw_sample` 完成阶段验收。
++
++  | 验证项目 | 验证结果 |
++  |---|---|
++  | 后端测试 | 192 项通过 |
++  | PostgreSQL 基准查询 | 11 条通过 golden 校验 |
++  | 数据质量规则 | 24 项通过抽样库冒烟测试 |
++  | 万行无键比较，全部值变化 | 中位数 93.682 ms |
++  | 万行无键比较，容差内变化 | 中位数 88.674 ms |
++  | B09 查询优化 | 中位数从 193.083 ms 降至 141.974 ms，下降 26.5% |
++  | Python Bench 交叉验证 | 12 组共 336 行，统一哈希算法后哈希和逐行结果全部一致 |
++
++- **如何检查** 当时使用以下命令运行测试和静态校验。
++
++  ```powershell
++  mvn -B -f backend/pom.xml "-Dtest=Comparison*Test,ValueEqualityTest" test
++  mvn -B -f backend/pom.xml "-Dtest=ComparisonBenchmarkIT" test
++  mvn -B -f backend/pom.xml "-Dtest=*Test,*Tests,PostgresSampleIT" "-Dpostgres.benchmark=true" "-Dpostgres.explain=true" test
++  python -X utf8 scripts/validate_pack.py
++  ```
++
++  Java 与 Python 的原始哈希编码不同。复核时将 B14 明细按 DataTrust 契约汇总，再统一使用 Bench 的 `result_hash` 并逐行核对。每轮性能测试同时核对判定和差异数量。混合类型、低区分度和候选大量重叠时，重点检查组内扫描量。
++
++- **证据路径 + commit** [ComparisonEngineTest.java](../../backend/src/test/java/com/example/datatrust/compare/ComparisonEngineTest.java)（`19262bc`），[规则包](../../packs/movie-dw/rules.yaml)（`be001d1`），[交叉验证脚本](../../scripts/crosscheck_postgres.py)、[复现说明](../evidence/m2-stage6/README.md)、[比较耗时](../evidence/m2-stage6/comparison.csv)、[交叉验证表](../evidence/m2-stage6/crosscheck.csv)（`0bbd99e`）。
++
++### 5. Delivery（交付）
++
++- **目标** 将比较引擎和 PostgreSQL 模块的代码、测试、技术文档与验证证据交付到团队主分支，方便成员追溯实现并复核结果。
++- **让 AI 做的步骤**
++  1. 整理算法流程、判等规则和差异定位方式。
++  2. 补充 PostgreSQL 配置、基准查询、运行说明和性能优化建议。
++  3. 归档性能数据、执行计划与交叉验证结果，汇总 AI 参与方式和人工取舍。
++- **团队产出** 通过 PR #2 将 `feat/M2` 合并到 `main`，交付比较引擎、PostgreSQL 实现、配套测试、模块文档、验证证据与个人开发日志。
++- **如何检查** 对照 Git 历史和 PR 合并记录核验代码、测试及文档，按证据目录中的环境、样本和参数复核性能数据。
++- **证据路径 + commit** [比较引擎](../compare.md)与 [PostgreSQL 文档](../engine-postgres.md)（`7cb4345`），[测试证据](../evidence/m2-stage6/)（`0bbd99e`），[个人开发日志](m2.md)（`b2443b0`），PR #2 合并提交 `e44f638`。
++
++本轮补充了 [RunResultView](../../backend/src/main/java/com/example/datatrust/web/dto/RunResultView.java)、[CaseDiff](../../backend/src/main/java/com/example/datatrust/web/dto/CaseDiff.java) 和 [AssertionResultView](../../backend/src/main/java/com/example/datatrust/web/dto/AssertionResultView.java) 共 23 个字段的 OpenAPI 说明与示例（`bb4c6d1`，待合并）。在 Swagger UI 展开 `results`、`diff` 和 `assertions` 核对响应结构，并执行 `mvn -B -f backend/pom.xml test`，253 项测试全部通过。
++
+ ## 2026-12-17 · 一致性比较引擎核心实现（归一化、行哈希与容差匹配）
+ 
+ - 目标: 解决跨引擎查询结果因数值精度、类型表示及行序差异导致的误报问题，实现支持精确哈希匹配、浮点容差增广路匹配与字段级差异定位的一致性比较引擎。
+diff --git a/docs/compare.md b/docs/compare.md
+index 2f849ef..0f78165 100644
+--- a/docs/compare.md
++++ b/docs/compare.md
+@@ -1,10 +1,12 @@
+ # 一致性判定与差异定位
+ 
+-每个引擎独立与同一版本的 golden 比较。两个引擎可能同时漏掉同一行，所以引擎间的横向对照只帮助定位问题。验收使用 `movie_dw_sample` 和 `20261202-sample`。抽样库的 24 项质量规则仅作冒烟测试，不能推断全量质量。例如 `entity.year` 空值率在抽样库约为 1%，全量库约为 61.78%。
++各引擎以同一版本的 golden 为验收标准，分别判定查询结果。跨引擎对照用于定位差异。例如两个引擎都漏掉同一年份时，横向对照会显示一致，逐一对照 golden 则能定位缺失行。
++
++验收库 `movie_dw_sample` 与 `20261202-sample` golden 来自同一份抽样数据。PostgreSQL 通过[通用 JDBC 执行器](../backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcQueryExecutor.java)读取样本。[24 项规则](../packs/movie-dw/rules.yaml)用于抽样库冒烟测试，断言证据以 `scope=sample` 标明范围。
+ 
+ ## 接入流程
+ 
+-1. `CaseRunner` 调用 `ResultAlignment.align`，按 golden 列名重排列，忽略列名的大小写和首尾空白。缺列、多列或返回列重名会报错。直接调用比较器时，调用方须先对齐两侧列，因为 `ComparisonInput` 只携带一份列名。当前运行路径固定按名对齐，未根据 `mapByColumnName` 切换。
++1. `CaseRunner` 调用 `ResultAlignment.align`，按 golden 列名重排列，忽略列名的大小写和首尾空白。缺列、多列或返回列重名会报错。直接调用比较器时，调用方须先对齐两侧列，因为 `ComparisonInput` 共用一份列名。当前运行路径对 `mapByColumnName` 的两种取值都按名对齐。
+ 2. 有 [套件](../packs/movie-dw/suite.yaml) 行键时，通过 `KeyedComparisonEngine.compare(input, keyColumns)` 传入。复合键按分量精确匹配，数值去除末尾多余的零，文本去首尾空白并保留大小写。键不使用浮点容差，避免不同 ID 被合并。
+ 3. [比较器](../backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java) 返回 `pass`、实际结果摘要 `resultHash`、差异 `diff` 和比较耗时 `elapsedMs`。以 `pass` 判定，容差内相等的值可能有不同摘要。
+ 
+@@ -20,10 +22,12 @@
+ 
+ 无序模式先按键和 SHA-256 行摘要排序，用哈希桶查找精确候选，复核后每行只配对一次。剩余行在同键组内通过增广路重新分配。例如容差为 0.1、无键时，期望值为 0 和 0.09，实际值为 0 和 -0.09。若固定第一对 0，剩下两值相差 0.18。调整为 0 对 -0.09、0.09 对 0 后两对都合格。
+ 
+-排序耗时 O(n log n)，哈希建表平均 O(n)。至少 32 行且容差小于 1 的候选组尝试按区分度选列，用文本分桶或数值二分缩小范围。混合类型等情况可回退到组内扫描，大量歧义配对仍可能较慢。详见[基准数据](evidence/m2-stage6/README.md)。
++排序耗时 O(n log n)，哈希建表平均 O(n)。至少 32 行且容差小于 1 的候选组尝试按区分度选列，用文本分桶或数值二分缩小范围。混合类型可能触发组内扫描。列区分度低或候选大量重叠时，逐格复核和重新配对的开销随候选集扩大。详见[2026-12-17 抽样基准数据](evidence/m2-stage6/README.md)。
+ 
+ ## 读懂差异
+ 
+-以 B01 为例，若同一年期望 71 部、实际 70 部，内部 `Diff` 的 `missing` 和 `extra` 各记录一行，`mismatched` 再指出 `entity_count` 从 71 变成 70。三者描述同一处变化，不能相加。重复行按 `count` 计数。无序比较中 `rowIndex` 是排序后的期望行下标。无键多行在无序模式下只报告行差集。
++以 B01 为例，若同一年期望 71 部、实际 70 部，内部 `Diff` 的 `missing` 和 `extra` 各记录一行，`mismatched` 再指出 `entity_count` 从 71 变成 70。三者描述同一处变化，统计时计为一次字段差异。重复行按 `count` 计数。无序比较中 `rowIndex` 是排序后的期望行下标。无键多行在无序模式下只报告行差集。
++
++`GET /api/runs/{id}/diff` 返回存在差异的用例。[CaseDiffComposer](../backend/src/main/java/com/example/datatrust/suite/CaseDiffComposer.java) 在 `diff.summary` 中统计匹配、缺失、多出、字段差异和总行数，`diff.rows` 展示前 10 行差异。若引擎执行出错或跳过，可查看 `diff.unavailable` 中记录的原因。
+ 
+-差异页读取 `CaseDiffComposer` 生成的 `rows` 和 `summary.missing/extra/mismatch`。该视图按键只保留首行，无键多行按位置展示。新增用例应优先选唯一键。排查重复键或无键乱序时，应核对比较器的行差集和原始结果。
++该视图按键只保留首行，无键多行按位置展示。新增用例应优先选唯一键。排查重复键或无键乱序时，应核对比较器的行差集和原始结果。
+diff --git a/docs/engine-postgres.md b/docs/engine-postgres.md
+index d21c7c4..8c2ac4b 100644
+--- a/docs/engine-postgres.md
++++ b/docs/engine-postgres.md
+@@ -1,23 +1,23 @@
+ # PostgreSQL 引擎说明
+ 
+-> Owner：M2 ｜ 更新：2026-12-22 ｜ 状态：11 条 PostgreSQL 查询及 B14 多实体变体已通过抽样验收（P0 后由通用 `executor/jdbc/JdbcQueryExecutor` 执行，`type: JDBC`）
++PostgreSQL 使用 [postgres.yaml](../packs/movie-dw/engines/postgres.yaml) 中的 `type: JDBC` 配置。P0 起，[JdbcConnections](../backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcConnections.java) 管理连接，[JdbcQueryExecutor](../backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcQueryExecutor.java) 执行查询，[JdbcSchemaIntrospector](../backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcSchemaIntrospector.java) 读取表结构。
+ 
+ ## 连接
+ 
+-- 团队默认库：`movie_dw_sample`（只读，抽样库；全量 `movie_dw` 只作展示）
++- 验收库 `movie_dw_sample` 以只读方式访问，与 `20261202-sample` golden 同源。11 条查询分别以对应 golden 为验收标准，跨引擎对照用于诊断。全量库 `movie_dw` 用于展示。
+ - 元数据库：`datatrust`（可写，Flyway 管理）
+ - 驱动：`org.postgresql:postgresql`
+ - 连接串示例：`jdbc:postgresql://localhost:5432/movie_dw_sample`；连接配置来自 `packs/movie-dw/engines/postgres.yaml`（`type: JDBC`，`JdbcConnections` 按 `engine_profile` 懒创建只读连接池，并设置 `SET TRANSACTION READ ONLY` 与 `SET LOCAL statement_timeout`）。
+-- 数据库密码：`engines/postgres.yaml` 的 `password: ${POSTGRES_PASSWORD}` 占位符；优先取后端进程环境变量 `POSTGRES_PASSWORD`，未设置时回退到 `application.yml` 的 `datatrust.target.postgres-password`（默认 `datatrust`，与 compose 一致）。修改配置后重启后端。
+-- 团队独立建库见 `runbook.md` §2.1。装载脚本（`scripts/loaders/pg_load.py` / `scripts/load_sample_pg.py`，建表 SQL 在 `packs/movie-dw/bootstrap/schema.sql`）会重建目标库，请勿对已有 Amazon Movies 库执行。
++- 数据库密码：`engines/postgres.yaml` 的 `password: ${POSTGRES_PASSWORD}` 占位符；优先取后端进程环境变量 `POSTGRES_PASSWORD`，未设置时回退到 `application.yml` 的 `datatrust.target.postgres-password`。修改配置后重启后端。
++- 团队独立建库见[运行手册](runbook.md) §2.1。装载脚本（`scripts/loaders/pg_load.py` / `scripts/load_sample_pg.py`，建表 SQL 在 `packs/movie-dw/bootstrap/schema.sql`）会重建目标库，请勿对已有 Amazon Movies 库执行。
+ 
+ ### 只读验收默认抽样库
+ 
+-从仓库根目录运行。已装载数据时只需启动原容器，不要重复执行建库脚本。
++已有样本时，从仓库根目录启动原容器并运行以下命令。
+ 
+ ```powershell
+ docker start datatrust-postgres
+-# 在已设置 POSTGRES_PASSWORD 的终端中执行。密码不要写进 YAML 或 Git。
++# 通过终端环境变量 POSTGRES_PASSWORD 提供密码。
+ mvn -f backend/pom.xml "-Dtest=PostgresSampleIT" test
+ ```
+ 
+@@ -25,15 +25,15 @@ mvn -f backend/pom.xml "-Dtest=PostgresSampleIT" test
+ 
+ 需要执行计划时，加上 `"-Dpostgres.explain=true"`。此选项在每次核对通过后额外执行一次只读的 `EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)`，计划与结果哈希见 `backend/target/surefire-reports/TEST-com.example.datatrust.executor.postgres.PostgresSampleIT.xml`。记录的 JDBC 耗时不含这次额外执行。
+ 
+-### 抽样库的 24 项规则验收
++### 抽样库的 24 项规则冒烟测试
+ 
+-同一条 `PostgresSampleIT` 命令还会从 `packs/movie-dw/rules.yaml` 读取 24 项规则，每项仅查询一次。测试侧按 `scope=sample` 输出表行数和观测值，空值率分子为 SQL NULL 的行数。空表无法提供有效证据，验收测试会失败。该测试不写入 `assertion_result`，运行时断言与 Gate 接入由 M1 负责。
++同一条 `PostgresSampleIT` 命令还会从 `packs/movie-dw/rules.yaml` 读取 24 项规则，每项查询一次。测试侧按 `scope=sample` 输出表行数和观测值，空值率分子为 SQL NULL 的行数。测试要求目标表至少有一行。平台运行时由 [AssertionService](../backend/src/main/java/com/example/datatrust/assertion/AssertionService.java) 将断言结果写入 `assertion_result`。
+ 
+ 规则 ID 和 7 条外键关系以 Amazon Movies 的 `warehouse/relational/quality/quality_report.example.json` 为准，覆盖上游跨库检查清单中的关系。原样例中的 `PK_entity_product` 和 `range_review_rating` 已分别对齐为 `PK_entity_product_asin` 和 `rating_range`。
+ 
+-严重级别沿用主键 CRITICAL、年份空值率 MEDIUM、评分范围 HIGH。新增外键、零空值率和枚举规则默认设为 HIGH。按当前契约，只有 CRITICAL 断言失败会直接触发 BLOCK。
++严重级别沿用主键 CRITICAL、年份空值率 MEDIUM、评分范围 HIGH。新增外键、零空值率和枚举规则默认设为 HIGH。[GateEvaluator](../backend/src/main/java/com/example/datatrust/gate/GateEvaluator.java) 将 CRITICAL 级别的 FAIL 记为阻断原因，将其他级别的 FAIL 记为警告。
+ 
+-2026-12-17 抽样库实测 24 项均通过。5,000 部电影中有 50 部缺少年份（1%），全量数据的已知年份空值率约为 61.78%。抽样结果仅证明规则能在本样本上运行并满足阈值，不能推断全量数据质量。
++2026-12-17 抽样库实测 24 项均通过。5,000 部电影中有 50 部缺少年份（1%），全量数据的已知年份空值率约为 61.78%。复核空值率时，按对应数据集分别统计总行数和空值数。
+ 
+ ## 查询范围（11 条）
+ 
+@@ -55,17 +55,17 @@ B01、B02、B05–B09、B11–B14（共 11 条；B03/B04 按 ETL 契约只做 Hi
+ | 整数除法 | 整数相除会截断；比例计算先转 `numeric` |
+ | 大小写 | B05、B14 使用 `strpos(lower(...), lower(...))` 做字面子串匹配，百分号和下划线无通配含义 |
+ | 日期 | `review_date` 取年用 `EXTRACT(YEAR FROM ...)`；注意时区 |
+-| 空值 | 全量库 `entity.year` 空值率约 61.78%，抽样库约 1%，不要假设年份非空 |
++| 空值 | 全量库 `entity.year` 空值率约 61.78%，抽样库约 1%，按查询契约处理 NULL |
+ | 关联 | 评论统计先 `JOIN product` 过滤 `v8_class='movie'` |
+ | 复合键 | `entity_genre(entity_id, genre_id, source)`；`entity_product(asin)` 单列 |
+ 
+ ## 只读与保护
+ 
+ - HikariCP 使用独立连接池，最多 4 个连接。每次读取开启只读事务，完成或异常后均回滚。
+-- 仅支持受信任 pack 中的单条 SELECT 或 WITH 查询。SQL 正文只允许末尾出现分号。通过命名参数绑定用户值。
++- 执行受信任 pack 中的单条 SELECT 或 WITH 查询。分号可出现在语句末尾。通过命名参数绑定用户值。
+ - 事务内使用 `SET LOCAL statement_timeout` 设置毫秒超时。超时或 SQL 错误统一抛出 `QueryExecutionException`。
+-- JDBC 最多读取上限加一行，额外一行仅用于判断 `truncated`。请求未指定超时或行数时使用平台默认值。
+-- 结构读取使用 `current_schema()`，按声明顺序返回列、类型、可空性和主键。现有 TableSchema 接口不包含外键和行数。
++- JDBC 最多读取上限加一行，通过额外一行判断 `truncated`。请求未指定超时或行数时使用平台默认值。
++- 结构读取使用 `current_schema()`，按声明顺序返回列、类型、可空性和主键。外键关系和行数由规则测试核对。
+ 
+ ## 验证
+ 
+@@ -74,7 +74,7 @@ B01、B02、B05–B09、B11–B14（共 11 条；B03/B04 按 ETL 契约只做 Hi
+ mvn -f backend/pom.xml test -Dtest=PostgresExecutorTest
+ ```
+ 
+-### 2026-12-17 本机抽样验证（B09 优化前；`PostgresSampleIT` 的 `connections.read("postgres", ...)` 已适配 P0 通用连接层）
++### 2026-12-17 本机抽样验证（B09 优化前）
+ 
+ 以下为最后一轮单次 JDBC 耗时，包含结果读取。12 次查询按契约校验和按行顺序校验均通过，未发生截断。样本来自本机 Amazon Movies 的 SQLite 文件，文件 SHA-256 与 runbook 记录不同，10 张基础表行数和以下查询结果均已核对。
+ 
+@@ -99,13 +99,13 @@ B09 在严格模式下读取 42,894 条演员关系，自连接产生 187,703 
+ 
+ 先按来源筛选演员关系，再排除参演次数低于最低合作次数的演员。默认参数下，同片配对从 187,703 条降到 65,024 条。Java 端 7 轮中位耗时从 193.083 ms 降到 141.974 ms。详见[执行计划与多轮测量](evidence/m2-stage6/README.md)。
+ 
+-## 进度
++## 交叉验证
+ 
+-- [x] 与 Python Bench 交叉验证 11 条查询和 B14.series。
++Java 和 Python Bench 分别对照 golden 验收。将 B14 明细按契约汇总并统一使用 Bench 的 `result_hash` 后，11 条查询和 B14.series 共 [12 组、336 行](evidence/m2-stage6/crosscheck.csv)的哈希与逐行结果一致。
+ 
+ ## 索引建议
+ 
+-B09 默认参数读取 42,894 条演员关系，覆盖关系表的大部分行。抽样库保留顺序扫描。全量展示库若在窗口排序上耗时较多，可在独立副本评估以 `(person_id, entity_id)` 为键、仅包含严格来源演员的部分索引。它不能覆盖非严格模式。对比相同参数下的 `EXPLAIN (ANALYZE, BUFFERS)`、排序开销和多轮中位数后再决定是否采用。当前未新增数据库索引。
++B09 默认参数读取 42,894 条演员关系，覆盖关系表的大部分行。抽样库保留顺序扫描。全量展示库若在窗口排序上耗时较多，可在独立副本评估以 `(person_id, entity_id)` 为键、按严格来源筛选演员的部分索引。非严格模式需要单独评估扫描计划。对比相同参数下的 `EXPLAIN (ANALYZE, BUFFERS)`、排序开销和多轮中位数后再决定是否采用。当前 B09 优化通过 SQL 改写实现。
+ 
+ ## 相关
+ 
+diff --git a/packs/movie-dw/queries/postgres/README.md b/packs/movie-dw/queries/postgres/README.md
+index 7f0cfc0..d611aae 100644
+--- a/packs/movie-dw/queries/postgres/README.md
++++ b/packs/movie-dw/queries/postgres/README.md
+@@ -1,31 +1,35 @@
+ # queries/postgres — PostgreSQL 查询实现
+ 
+-> Owner：**M2** ｜ 数量：**11 条**
++[套件](../../suite.yaml) 为 PostgreSQL 分配 11 条查询。平台按 [postgres.yaml](../../engines/postgres.yaml) 的 `type: JDBC` 配置调用[通用 JDBC 执行器](../../../../backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcQueryExecutor.java)。验收库 `movie_dw_sample` 与 `20261202-sample` golden 同源。
+ 
+ ## 文件
+ 
+ | 文件 | 用例 | 说明 |
+ |---|---|---|
+-| `B01.sql` | 年度电影数 | 先做；`entity.year` 非空 |
++| `B01.sql` | 年度电影数 | 按年份分组，包含起止年份 |
+ | `B02.sql` | 年度评论量与均分 | 过滤 `v8_class='movie'` |
+ | `B05.sql` | 片名检索与版本数 | 标题大小写不敏感 |
+ | `B06.sql` | 导演作品数 | `strict` 口径 |
+ | `B07.sql` | 演员参演/主演作品数 | `ordering` 数字判断 |
+ | `B08.sql` | 类型电影数 | 按 entity 去重 |
+-| `B09.sql` | 演员—演员合作 TopN | 最重的一条 |
++| `B09.sql` | 演员—演员合作 TopN | 按最低合作次数预筛演员，再自连接 |
+ | `B11.sql` | 高分电影 TopN | 均分保留 3 位 |
+ | `B12.sql` | 类型 + 年代统计 | 左连接 |
+ | `B13.sql` | 非电影数据量 | 全表分组 |
+ | `B14.sql` | 系列溯源 | 多实体排序 |
+ 
++## 验收
++
++各查询以对应 golden 的列和行值为准。B14 还使用 [B14.series.json](../../golden/B14.series.json) 核对多实体汇总。跨引擎对照用于定位差异。[24 项质量规则](../../rules.yaml)在抽样库执行冒烟测试。运行命令见 [PostgreSQL 引擎说明](../../../../docs/engine-postgres.md)。
++
+ ## 约定
+ 
+ - 命名参数：`:year_from`、`:limit`，与 `suite.yaml` 的 `params` 同名。
+ - 文件头注释：用例、owner、golden 路径、已知限制。
+ - 结果列顺序必须与 `suite.yaml` 的 `output` 一致。
+-- 不在 SQL 中做展示格式化（保留原始值，交给归一化）。
+-- 只读：不写临时表，必要时用 CTE。
+-- `strict=true` 时人物边与类型只取 IMDb 来源，口径见 `docs/engine-postgres.md`。
++- 保留原始值，交由比较器归一化。
++- 查询以只读事务执行，复杂中间结果使用 CTE。
++- `strict=true` 时人物关系使用 `imdb` 或 `imdb,page` 来源，B08 统计有 IMDb 来源的影片。
+ 
+ ## 参考
+ 

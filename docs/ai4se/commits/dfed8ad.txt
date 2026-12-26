@@ -1,0 +1,125 @@
+commit dfed8ad0ffc37967883f7c06fc29e1e8e96da1a2
+Author:     huangmaojun666 <3487602092@qq.com>
+AuthorDate: Fri Dec 25 16:27:39 2026 +0800
+Commit:     huangmaojun666 <3487602092@qq.com>
+CommitDate: Fri Dec 25 16:27:39 2026 +0800
+
+    docs(ai4se): 补齐M2五阶段开发记录及验证证据
+---
+ docs/ai4se/m2.md | 104 +++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 104 insertions(+)
+
+diff --git a/docs/ai4se/m2.md b/docs/ai4se/m2.md
+index d4e8953..cbb6b44 100644
+--- a/docs/ai4se/m2.md
++++ b/docs/ai4se/m2.md
+@@ -1,5 +1,109 @@
+ # M2 · AI4SE 开发日志
+ 
++## 五阶段记录（Assignment B）
++
++以下按项目任务卡和 2026-12-17 的开发记录整理。原始提示摘要、方案取舍和验证命令见下方四条日志。
++
++### 1. Requirements（需求与选题）
++
++- **目标** 解决异构数据仓库执行相同业务查询时，由数据类型、浮点精度、空值表示和结果行序差异引起的一致性误判，为 PostgreSQL 提供自动化查询验收和数据质量检查。
++- **让 AI 做的步骤**
++  1. 根据项目任务卡和接口契约，梳理比较引擎与 PostgreSQL 模块的职责。
++  2. 分析 SQL NULL、空字符串、重复行、大整数精度及浮点容差等边界情况。
++  3. 对照电影数据包的查询契约、golden 标准结果和质量规则，明确抽样库验收范围。
++- **团队产出**
++  - 确定结果归一化、无序行匹配、浮点容差比较和字段级差异定位四项能力。
++  - 确定 PostgreSQL 的 11 条基准查询和 24 项质量规则。各引擎独立对照 golden 验收，跨引擎对照用于诊断。
++  - 将万行比较各场景的中位耗时目标定为 1,000 ms 以内。
++- **如何检查** 逐项核对任务卡、冻结接口和数据包契约，将边界情况转成可验证的测试用例。
++- **证据路径 + commit** [任务卡](../tasks/m2.md)（`61bb255`、`b98d3da`），[个人开发记录](m2.md)（`b2443b0`）。
++
++### 2. Design and planning（设计与规划）
++
++- **目标** 设计兼顾准确性和执行效率的结果比较方案，规划 PostgreSQL 查询执行、元数据探查和质量验收流程。
++- **让 AI 做的步骤**
++  1. 比较逐行、排序和行哈希匹配方案，设计数值归一化、空值编码和行指纹生成方式。
++  2. 分析重复行和多个容差候选之间的配对冲突，设计精确匹配与容差匹配流程。
++  3. 将 PostgreSQL 工作拆分为连接管理、查询执行、Schema 探查和规则验证，安排后续性能优化与交叉验证。
++- **团队产出**
++  - 采用 `BigDecimal` 归一化数值，按列序写入 UTF-8 长度前缀并生成 SHA-256 行指纹。SQL NULL 用长度 -1 编码，与空字符串和文本 `"null"` 区分。
++  - 优先匹配精确行，再用增广路重新分配容差候选。比较引擎与差异页共用 `ValueEquality.equal`。
++  - 将纯逻辑单元测试与依赖 PostgreSQL 抽样库的集成测试分开。
++- **如何检查** 用相邻大整数、浮点边界、重复行和候选冲突构造反例。哈希不同的行继续逐格复核，检查容差内的数值能否正确配对。
++- **证据路径 + commit** [Normalizer.java](../../backend/src/main/java/com/example/datatrust/compare/Normalizer.java) 和 [RowHasher.java](../../backend/src/main/java/com/example/datatrust/compare/RowHasher.java)（`a2ae025`），[ComparisonEngineImpl.java](../../backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java)（`19262bc`），[比较方案](../compare.md)（`7cb4345`）。
++
++### 3. Implementation（实现）
++
++- **目标** 基于 Java 21 和现有接口契约，实现一致性比较引擎、PostgreSQL 查询执行、基准查询与数据质量规则。
++- **让 AI 做的步骤**
++  1. 分阶段生成归一化、行哈希、字段判等和结果匹配代码及单元测试。
++  2. 实现 JDBC 连接管理、SQL 执行和 Schema 元数据探查。
++  3. 按契约编写 11 条基准查询并逐条核对 golden，配置 24 项规则的参数、严重级别和阈值。
++  4. 分析无指定键比较及 B09 慢查询的性能瓶颈，提出优化方案。
++- **团队产出**
++  - 完成 `Normalizer`、`RowHasher`、`ComparisonEngineImpl` 和 `KeyedComparisonEngine`，修正大整数舍入和无穷大转换问题。
++  - 打通 PostgreSQL 查询和规则验收流程。通过文本分桶与数值二分缩小候选集，保留逐格复核和重新配对。
++  - B09 在自连接前统计参演次数，提前过滤达不到最低合作次数的演员。
++- **如何检查** 分模块运行测试，人工核对接口兼容性、查询结果和异常处理，修正主键映射及阈值边界。
++- **证据路径 + commit**
++
++  | 实现内容 | 证据路径 | Commit |
++  |---|---|---|
++  | 归一化与行哈希 | [compare](../../backend/src/main/java/com/example/datatrust/compare/) | `a2ae025` |
++  | 一致性比较引擎 | [ComparisonEngineImpl.java](../../backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java) | `19262bc` |
++  | PostgreSQL 执行器 | 历史路径 `backend/src/main/java/com/example/datatrust/executor/postgres/` | `c5ef506` |
++  | 11 条基准查询 | [queries/postgres](../../packs/movie-dw/queries/postgres/) | `5f04ede` |
++  | 24 项质量规则 | [rules.yaml](../../packs/movie-dw/rules.yaml) | `be001d1` |
++  | 比较索引与 B09 优化 | [比较器](../../backend/src/main/java/com/example/datatrust/compare/ComparisonEngineImpl.java)、[B09.sql](../../packs/movie-dw/queries/postgres/B09.sql) | `0bbd99e` |
++
++  P0 阶段由 M1 将 PostgreSQL 专用执行器泛化为[通用 JDBC 执行器](../../backend/src/main/java/com/example/datatrust/executor/jdbc/)（`dc840f2`）。
++
++### 4. Testing and review（测试与评审）
++
++- **目标** 验证比较结果、PostgreSQL 查询一致性及性能优化效果，检查 AI 生成代码对边界情况的处理。
++- **让 AI 做的步骤**
++  1. 补充归一化、行哈希、浮点容差、重复行和大整数精度测试。
++  2. 编写抽样库集成测试、golden 验证和规则包静态检查。
++  3. 构造不同规模和差异场景的性能测试，对比 B09 改写前后的执行计划。
++  4. 编写 Python 脚本，交叉核对 Java 与上游 Python Bench 的结果。
++- **团队产出** 2026-12-17 使用本机 `movie_dw_sample` 完成阶段验收。
++
++  | 验证项目 | 验证结果 |
++  |---|---|
++  | 后端测试 | 192 项通过 |
++  | PostgreSQL 基准查询 | 11 条通过 golden 校验 |
++  | 数据质量规则 | 24 项通过抽样库冒烟测试 |
++  | 万行无键比较，全部值变化 | 中位数 93.682 ms |
++  | 万行无键比较，容差内变化 | 中位数 88.674 ms |
++  | B09 查询优化 | 中位数从 193.083 ms 降至 141.974 ms，下降 26.5% |
++  | Python Bench 交叉验证 | 12 组共 336 行，统一哈希算法后哈希和逐行结果全部一致 |
++
++- **如何检查** 当时使用以下命令运行测试和静态校验。
++
++  ```powershell
++  mvn -B -f backend/pom.xml "-Dtest=Comparison*Test,ValueEqualityTest" test
++  mvn -B -f backend/pom.xml "-Dtest=ComparisonBenchmarkIT" test
++  mvn -B -f backend/pom.xml "-Dtest=*Test,*Tests,PostgresSampleIT" "-Dpostgres.benchmark=true" "-Dpostgres.explain=true" test
++  python -X utf8 scripts/validate_pack.py
++  ```
++
++  Java 与 Python 的原始哈希编码不同。复核时将 B14 明细按 DataTrust 契约汇总，再统一使用 Bench 的 `result_hash` 并逐行核对。每轮性能测试同时核对判定和差异数量。混合类型、低区分度和候选大量重叠时，重点检查组内扫描量。
++
++- **证据路径 + commit** [ComparisonEngineTest.java](../../backend/src/test/java/com/example/datatrust/compare/ComparisonEngineTest.java)（`19262bc`），[规则包](../../packs/movie-dw/rules.yaml)（`be001d1`），[交叉验证脚本](../../scripts/crosscheck_postgres.py)、[复现说明](../evidence/m2-stage6/README.md)、[比较耗时](../evidence/m2-stage6/comparison.csv)、[交叉验证表](../evidence/m2-stage6/crosscheck.csv)（`0bbd99e`）。
++
++### 5. Delivery（交付）
++
++- **目标** 将比较引擎和 PostgreSQL 模块的代码、测试、技术文档与验证证据交付到团队主分支，方便成员追溯实现并复核结果。
++- **让 AI 做的步骤**
++  1. 整理算法流程、判等规则和差异定位方式。
++  2. 补充 PostgreSQL 配置、基准查询、运行说明和性能优化建议。
++  3. 归档性能数据、执行计划与交叉验证结果，汇总 AI 参与方式和人工取舍。
++- **团队产出** 通过 PR #2 将 `feat/M2` 合并到 `main`，交付比较引擎、PostgreSQL 实现、配套测试、模块文档、验证证据与个人开发日志。
++- **如何检查** 对照 Git 历史和 PR 合并记录核验代码、测试及文档，按证据目录中的环境、样本和参数复核性能数据。
++- **证据路径 + commit** [比较引擎](../compare.md)与 [PostgreSQL 文档](../engine-postgres.md)（`7cb4345`），[测试证据](../evidence/m2-stage6/)（`0bbd99e`），[个人开发日志](m2.md)（`b2443b0`），PR #2 合并提交 `e44f638`。
++
++本轮补充了 [RunResultView](../../backend/src/main/java/com/example/datatrust/web/dto/RunResultView.java)、[CaseDiff](../../backend/src/main/java/com/example/datatrust/web/dto/CaseDiff.java) 和 [AssertionResultView](../../backend/src/main/java/com/example/datatrust/web/dto/AssertionResultView.java) 共 23 个字段的 OpenAPI 说明与示例（`bb4c6d1`，待合并）。在 Swagger UI 展开 `results`、`diff` 和 `assertions` 核对响应结构，并执行 `mvn -B -f backend/pom.xml test`，253 项测试全部通过。
++
+ ## 2026-12-17 · 一致性比较引擎核心实现（归一化、行哈希与容差匹配）
+ 
+ - 目标: 解决跨引擎查询结果因数值精度、类型表示及行序差异导致的误报问题，实现支持精确哈希匹配、浮点容差增广路匹配与字段级差异定位的一致性比较引擎。
