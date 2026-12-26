@@ -12,6 +12,7 @@ import com.example.datatrust.config.ExecutorProperties;
 import com.example.datatrust.executor.spi.QueryExecutionException;
 import com.example.datatrust.executor.spi.QueryRequest;
 import com.example.datatrust.suite.SuiteYamlParser;
+import com.example.datatrust.testsupport.PackFacts;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -133,6 +134,6 @@ class Neo4jExecutorTest {
                 executed++;
             }
         }
-        assertThat(executed).isEqualTo(12);
+        assertThat(executed).isEqualTo(PackFacts.movieDw().engineCount("neo4j"));
     }
 }

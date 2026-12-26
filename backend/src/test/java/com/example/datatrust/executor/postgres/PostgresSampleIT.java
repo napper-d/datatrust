@@ -24,6 +24,7 @@ import com.example.datatrust.suite.QueryCase;
 import com.example.datatrust.suite.SuiteDefinition;
 import com.example.datatrust.suite.SuiteYamlParser;
 import com.example.datatrust.suite.TestSuite;
+import com.example.datatrust.testsupport.PackFacts;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import java.nio.file.Files;
@@ -110,7 +111,7 @@ class PostgresSampleIT {
         suite.setDefinition(json.writeValueAsString(Map.of("source", "packs/movie-dw", "defaults", definition.defaults())));
         var queries = definition.cases().stream()
                 .filter(q -> q.implementations().stream().anyMatch(i -> "postgres".equals(i.engine()))).toList();
-        assertThat(queries).hasSize(11);
+        assertThat(queries).hasSize(PackFacts.movieDw().engineCount("postgres"));
         List<DynamicTest> tests = new ArrayList<>();
         for (var query : queries) {
             tests.add(DynamicTest.dynamicTest(query.queryId(), () -> verify(query, query.golden(), query.params())));

@@ -9,6 +9,7 @@ import com.example.datatrust.compare.ValueEquality;
 import com.example.datatrust.suite.CasePlanner;
 import com.example.datatrust.suite.QueryCaseRepository;
 import com.example.datatrust.suite.SuiteImportService;
+import com.example.datatrust.testsupport.PackFacts;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -111,7 +112,7 @@ class Neo4jSampleIT {
                 }
             }));
         }
-        assertThat(tests).hasSize(12);
+        assertThat(tests).hasSize(PackFacts.movieDw().engineCount("neo4j"));
         return tests;
     }
 }

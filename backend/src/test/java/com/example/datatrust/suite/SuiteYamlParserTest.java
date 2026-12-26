@@ -3,30 +3,32 @@ package com.example.datatrust.suite;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.example.datatrust.testsupport.PackFacts;
 import java.nio.file.Path;
-import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
  * {@code suite.yaml} 解析与校验。纯单元测试，不启动 Spring、不连数据库。
+ * 期望值来自 {@link PackFacts} 对原始 YAML 的独立读取，不写死 pack 当前计数。
  */
 class SuiteYamlParserTest {
 
     private final SuiteYamlParser parser = new SuiteYamlParser();
+    private final PackFacts facts = PackFacts.movieDw();
 
     @Test
     void parsesTheMovieDwPack() {
         SuiteDefinition definition = parser.parse(Path.of("../packs/movie-dw/suite.yaml"));
 
-        assertThat(definition.id()).isEqualTo("movie-dw");
-        assertThat(definition.dataset()).isEqualTo("movie_dw");
-        assertThat(definition.version()).isEqualTo("20261202");
-        assertThat(definition.cases()).hasSize(17);
-        assertThat(definition.implementationCount()).isEqualTo(33);
-        assertThat(definition.defaults().tolerance()).isEqualTo(1e-6);
-        assertThat(definition.defaults().severity()).isEqualTo("HIGH");
-        assertThat(definition.defaults().timeoutMs()).isEqualTo(60_000);
-        assertThat(definition.defaults().maxRows()).isEqualTo(10_000);
+        assertThat(definition.id()).isEqualTo(facts.id());
+        assertThat(definition.dataset()).isEqualTo(facts.dataset());
+        assertThat(definition.version()).isEqualTo(facts.version());
+        assertThat(definition.cases()).hasSize(facts.caseCount());
+        assertThat(definition.implementationCount()).isEqualTo(facts.implementationCount());
+        assertThat(definition.defaults().tolerance()).isEqualTo(facts.defaultTolerance());
+        assertThat(definition.defaults().severity()).isEqualTo(facts.defaultSeverity());
+        assertThat(definition.defaults().timeoutMs()).isEqualTo(facts.defaultTimeoutMs());
+        assertThat(definition.defaults().maxRows()).isEqualTo(facts.defaultMaxRows());
     }
 
     @Test
@@ -35,17 +37,17 @@ class SuiteYamlParserTest {
 
         SuiteDefinition.CaseDef b03 = caseOf(definition, "B03");
         assertThat(b03.implementations()).extracting(SuiteDefinition.Implementation::engine)
-                .containsExactly("hive");
-        assertThat(b03.goldenVariants()).containsKey("quarter");
+                .containsExactlyElementsOf(facts.enginesOf("B03"));
+        assertThat(b03.goldenVariants().keySet())
+                .containsExactlyInAnyOrderElementsOf(facts.goldenVariantKeys("B03"));
 
         SuiteDefinition.CaseDef b05 = caseOf(definition, "B05");
         assertThat(b05.implementations()).extracting(SuiteDefinition.Implementation::engine)
-                .containsExactly("postgres", "hive", "neo4j");
-        assertThat(b05.params()).containsEntry("keyword", "Harry");
-        assertThat(b05.output()).containsExactly(
-                "entity_id", "display_title", "year", "version_count", "product_count", "review_count");
-        assertThat(b05.key()).containsExactly("entity_id");
-        assertThat(b05.tables()).containsExactly("entity", "entity_product", "review");
+                .containsExactlyElementsOf(facts.enginesOf("B05"));
+        assertThat(b05.params()).containsEntry("keyword", facts.param("B05", "keyword").asText());
+        assertThat(b05.output()).containsExactlyElementsOf(facts.outputOf("B05"));
+        assertThat(b05.key()).containsExactlyElementsOf(facts.keyOf("B05"));
+        assertThat(b05.tables()).containsExactlyElementsOf(facts.tablesOf("B05"));
         assertThat(definition.cases()).allSatisfy(c -> assertThat(c.tables()).isNotEmpty());
     }
 
@@ -81,8 +83,10 @@ class SuiteYamlParserTest {
     void keepsCompositeKeysAndAllowsAnEmptyKeyForSingleRowCases() {
         SuiteDefinition definition = parser.parse(Path.of("../packs/movie-dw/suite.yaml"));
 
-        assertThat(caseOf(definition, "B10").key()).containsExactly("director_id", "actor_id");
+        assertThat(caseOf(definition, "B10").key()).containsExactlyElementsOf(facts.keyOf("B10"));
+        assertThat(facts.keyOf("B10")).hasSizeGreaterThan(1);
         assertThat(caseOf(definition, "B14").key()).isEmpty();
+        assertThat(facts.keyOf("B14")).isEmpty();
         assertThat(definition.cases()).allSatisfy(c ->
                 assertThat(c.key()).allSatisfy(column -> assertThat(c.output()).contains(column)));
     }

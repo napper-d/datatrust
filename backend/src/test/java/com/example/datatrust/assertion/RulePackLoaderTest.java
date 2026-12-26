@@ -5,12 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.example.datatrust.config.PackLocator;
 import com.example.datatrust.config.PackProperties;
+import com.example.datatrust.testsupport.PackFacts;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
@@ -21,18 +21,20 @@ class RulePackLoaderTest {
     private final RulePackLoader loader =
             new RulePackLoader(new PackLocator(new PackProperties("../packs")));
     private final ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
+    private final PackFacts facts = PackFacts.movieDw();
 
     @Test
-    void loadsTheTwentyFourMovieRules() {
+    void loadsEveryRuleDeclaredInThePack() {
         var rules = loader.load("movie-dw");
-        assertThat(rules).hasSize(24);
-        assertThat(rules).extracting(Rule::id).doesNotHaveDuplicates().doesNotContainNull();
+        assertThat(rules).hasSize(facts.ruleCount());
+        assertThat(rules).extracting(Rule::id).containsExactlyElementsOf(facts.ruleIds());
         var counts = rules.stream().collect(Collectors.groupingBy(Rule::type, Collectors.counting()));
-        assertThat(counts).isEqualTo(Map.of(
-                RuleType.UNIQUENESS, 10L,
-                RuleType.FOREIGN_KEY, 7L,
-                RuleType.NULL_RATE, 4L,
-                RuleType.VALUE_RANGE, 3L));
+        for (RuleType type : RuleType.values()) {
+            assertThat(counts.getOrDefault(type, 0L)).as("type %s", type)
+                    .isEqualTo(facts.ruleTypeCounts().getOrDefault(type.name(), 0L));
+        }
+        assertThat(java.util.Arrays.stream(RuleType.values()).map(Enum::name).toList())
+                .containsAll(facts.ruleTypeCounts().keySet());
         assertThat(rules).allSatisfy(rule ->
                 assertThat(rule.severity()).isIn("CRITICAL", "HIGH", "MEDIUM", "LOW"));
         assertThat(rules).filteredOn(rule -> rule.type() == RuleType.UNIQUENESS)

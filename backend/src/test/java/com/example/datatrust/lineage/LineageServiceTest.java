@@ -9,9 +9,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.example.datatrust.gate.AcceptanceService;
 import com.example.datatrust.suite.SuiteImportService;
+import com.example.datatrust.testsupport.PackFacts;
 import jakarta.persistence.EntityManager;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -97,16 +99,19 @@ class LineageServiceTest {
 
     @Test
     void coversRealSuiteAndIsolatesFailuresWithinOneRun() throws Exception {
+        PackFacts facts = PackFacts.movieDw();
         assertThat(lineage.impact("contract:B05", 6).nodes()).isEmpty();
         long suite = suites.importPack("movie-dw").suiteId();
         entities.flush();
         var matrix = lineage.coverage(suite);
-        assertThat(matrix.contracts()).hasSize(17);
-        assertThat(matrix.engines()).containsExactly("postgres", "hive", "neo4j");
+        assertThat(matrix.contracts()).hasSize(facts.caseCount());
+        assertThat(matrix.engines()).containsExactlyElementsOf(facts.engines());
         assertThat(matrix.cells().values().stream().flatMap(row -> row.values().stream())
-                .filter(CoverageCell::covered)).hasSize(33);
-        assertThat(matrix.cells().get("B03").get("neo4j")).isEqualTo(new CoverageCell(false, "MISSING", null));
-        assertThat(matrix.cells().get("B05").get("neo4j")).isEqualTo(new CoverageCell(true, "PENDING", null));
+                .filter(CoverageCell::covered)).hasSize(facts.implementationCount());
+        assertThat(matrix.cells().get("B03").get("neo4j"))
+                .isEqualTo(expectedCell(facts, "B03", "neo4j", "PENDING"));
+        assertThat(matrix.cells().get("B05").get("neo4j"))
+                .isEqualTo(expectedCell(facts, "B05", "neo4j", "PENDING"));
 
         long run = insertRun(suite);
         jdbc.sql("""
@@ -117,31 +122,40 @@ class LineageServiceTest {
                 """).params(run, suite).update();
         acceptance.onRunFinished(run);
         entities.flush();
+        int b05Engines = facts.enginesOf("B05").size();
+        int b05Failing = b05Engines - 1;
         var result = lineage.impact("contract:B05", 6);
-        assertThat(result.nodes()).extracting(LineageNodeView::kind).containsExactlyInAnyOrder(
-                "impl", "impl", "impl", "run", "run", "run", "diff", "diff", "finding", "finding", "gate");
-        assertThat(result.edges()).filteredOn(e -> e.kind().equals("BLOCKS")).hasSize(2);
+        assertThat(result.nodes()).extracting(LineageNodeView::kind)
+                .doesNotContain("contract", "table");
+        assertThat(countByKind(result, "impl")).isEqualTo(b05Engines);
+        assertThat(countByKind(result, "run")).isEqualTo(b05Engines);
+        assertThat(countByKind(result, "diff")).isEqualTo(b05Failing);
+        assertThat(countByKind(result, "finding")).isEqualTo(b05Failing);
+        assertThat(countByKind(result, "gate")).isEqualTo(1);
+        assertThat(result.edges()).filteredOn(e -> e.kind().equals("BLOCKS")).hasSize(b05Failing);
         assertThat(result.nodes()).noneMatch(n -> n.label().contains("B01"));
         assertThat(lineage.impact("table:product", 1).nodes()).extracting(LineageNodeView::key)
-                .containsExactly("contract:B02", "contract:B03", "contract:B04", "contract:B13");
+                .containsExactlyInAnyOrderElementsOf(contractsUsingTable(facts, "product"));
         assertThat(lineage.impact("table:entity_genre", 1).nodes()).extracting(LineageNodeView::key)
-                .contains("contract:B09", "contract:S02");
+                .containsExactlyInAnyOrderElementsOf(contractsUsingTable(facts, "entity_genre"));
         assertThat(lineage.coverage(suite).cells().get("B05").get("neo4j").status()).isEqualTo("PASS");
         mvc.perform(get("/api/lineage/contract:B05/impact").param("maxDepth", "1"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.nodes.length()").value(3))
                 .andExpect(jsonPath("$.truncated").value(true));
         mvc.perform(get("/api/lineage/contract:B05/impact").param("maxDepth", "-1"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
-        mvc.perform(get("/api/lineage/coverage/{suiteId}", suite))
+        var coverageResponse = mvc.perform(get("/api/lineage/coverage/{suiteId}", suite))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.contracts.length()").value(17))
-                .andExpect(jsonPath("$.engines[0]").value("postgres"))
-                .andExpect(jsonPath("$.engines[1]").value("hive"))
-                .andExpect(jsonPath("$.engines[2]").value("neo4j"))
-                .andExpect(jsonPath("$.cells.B05.neo4j.covered").value(true))
+                .andExpect(jsonPath("$.contracts.length()").value(facts.caseCount()))
+                .andExpect(jsonPath("$.engines.length()").value(facts.engines().size()))
+                .andExpect(jsonPath("$.cells.B05.neo4j.covered").value(facts.declares("B05", "neo4j")))
                 .andExpect(jsonPath("$.cells.B05.neo4j.status").value("PASS"))
-                .andExpect(jsonPath("$.cells.B03.neo4j.covered").value(false))
-                .andExpect(jsonPath("$.cells.B03.neo4j.status").value("MISSING"));
+                .andExpect(jsonPath("$.cells.B03.neo4j.covered").value(facts.declares("B03", "neo4j")))
+                .andExpect(jsonPath("$.cells.B03.neo4j.status")
+                        .value(facts.declares("B03", "neo4j") ? "PENDING" : "MISSING"));
+        for (int i = 0; i < facts.engines().size(); i++) {
+            coverageResponse.andExpect(jsonPath("$.engines[" + i + "]").value(facts.engines().get(i)));
+        }
         mvc.perform(get("/api/lineage/mermaid/{suiteId}", suite))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_PLAIN))
@@ -156,5 +170,19 @@ class LineageServiceTest {
         String mermaid = lineage.toMermaid(suite);
         assertThat(mermaid).contains("BLOCKS", "contract: B05", "gate:");
         Files.writeString(Path.of("target", "lineage-test.mmd"), mermaid);
+    }
+
+    private static CoverageCell expectedCell(PackFacts facts, String caseId, String engine, String declaredStatus) {
+        return facts.declares(caseId, engine)
+                ? new CoverageCell(true, declaredStatus, null)
+                : new CoverageCell(false, "MISSING", null);
+    }
+
+    private static long countByKind(ImpactResult result, String kind) {
+        return result.nodes().stream().filter(n -> n.kind().equals(kind)).count();
+    }
+
+    private static List<String> contractsUsingTable(PackFacts facts, String table) {
+        return facts.casesUsingTable(table).stream().map(id -> "contract:" + id).toList();
     }
 }

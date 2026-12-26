@@ -11,6 +11,7 @@ import com.example.datatrust.config.ExecutorProperties;
 import com.example.datatrust.config.PackLocator;
 import com.example.datatrust.config.PackProperties;
 import com.example.datatrust.executor.jdbc.JdbcConnections;
+import com.example.datatrust.testsupport.PackFacts;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import java.nio.file.Path;
@@ -62,14 +63,15 @@ class AssertionSampleIT {
     }
 
     @Test
-    void allTwentyFourRulesPassOnTheSampleDatabase() {
+    void allRulesPassOnTheSampleDatabase() {
+        int expectedRules = PackFacts.movieDw().ruleCount();
         var loader = new RulePackLoader(new PackLocator(new PackProperties(pack.getParent().toString())));
         var rules = loader.load("movie-dw");
-        assertThat(rules).hasSize(24);
+        assertThat(rules).hasSize(expectedRules);
         var executor = new AssertionExecutor(connections, new ExecutorProperties(60_000, 10_000));
         var outcomes = executor.execute(rules);
 
-        assertThat(outcomes).hasSize(24);
+        assertThat(outcomes).hasSize(expectedRules);
         for (var outcome : outcomes) {
             System.out.printf("scope=sample rule=%s status=%s rows=%d observed=%d threshold=%s%n",
                     outcome.rule().id(), outcome.status(), outcome.sampleSize(), outcome.observed(),

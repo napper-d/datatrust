@@ -21,6 +21,7 @@ import com.example.datatrust.suite.TestResultRepository;
 import com.example.datatrust.suite.TestRun;
 import com.example.datatrust.suite.TestRunRepository;
 import com.example.datatrust.suite.TestSuiteRepository;
+import com.example.datatrust.testsupport.PackFacts;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -89,24 +90,27 @@ class SuiteAndRunApiTest {
     @Autowired
     ReportRepository reports;
 
+    /** 期望值来自 pack 原始 YAML 的独立读取；pack 增删用例/实现/规则时本类无需改数字。 */
+    private final PackFacts facts = PackFacts.movieDw();
+
     @Test
     void importsPackThenCreatesAndReadsARun() throws Exception {
         mvc.perform(post("/api/suites/import"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.name").value("movie-dw"))
-                .andExpect(jsonPath("$.cases").value(17))
-                .andExpect(jsonPath("$.implementations").value(33));
+                .andExpect(jsonPath("$.name").value(facts.id()))
+                .andExpect(jsonPath("$.cases").value(facts.caseCount()))
+                .andExpect(jsonPath("$.implementations").value(facts.implementationCount()));
 
         mvc.perform(get("/api/suites"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].name").value("movie-dw"))
-                .andExpect(jsonPath("$[0].cases").value(17));
+                .andExpect(jsonPath("$[0].name").value(facts.id()))
+                .andExpect(jsonPath("$[0].cases").value(facts.caseCount()));
 
         MvcResult created = mvc.perform(post("/api/runs")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.totalCases").value(17))
+                .andExpect(jsonPath("$.totalCases").value(facts.caseCount()))
                 .andReturn();
 
         JsonNode body = json.readTree(created.getResponse().getContentAsString());
@@ -115,27 +119,29 @@ class SuiteAndRunApiTest {
 
         JsonNode detail = awaitTerminal(runId);
         assertThat(detail.path("run").path("status").asText()).isEqualTo("SUCCESS");
-        assertThat(detail.path("run").path("totalCases").asInt()).isEqualTo(17);
-        assertThat(detail.path("run").path("completedCases").asInt()).isEqualTo(17);
+        assertThat(detail.path("run").path("totalCases").asInt()).isEqualTo(facts.caseCount());
+        assertThat(detail.path("run").path("completedCases").asInt()).isEqualTo(facts.caseCount());
         assertThat(detail.path("progress").path("state").asText()).isEqualTo("SUCCESS");
-        assertThat(detail.path("progress").path("completed").asInt()).isEqualTo(17);
+        assertThat(detail.path("progress").path("completed").asInt()).isEqualTo(facts.caseCount());
 
         mvc.perform(get("/api/runs/" + runId + "/results"))
                 .andExpect(status().isOk())
-                // 17 个用例共 33 个实现项，CaseRunner 每项都落一条（当前分支可能是 ERROR，后续引擎交付后可变）
-                .andExpect(jsonPath("$.length()").value(33));
+                // CaseRunner 为每个声明的 (用例, 引擎) 实现各落一条结果。
+                .andExpect(jsonPath("$.length()").value(facts.implementationCount()));
 
         mvc.perform(get("/api/runs/" + runId + "/diff"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$").isArray());
 
         // 运行先落终态 SUCCESS，监听线程随后执行验收收尾（断言 → 问题台账 → Gate），所以这里等断言写入。
-        JsonNode assertions = awaitAssertions(runId, 24);
-        assertThat(assertions.size()).isEqualTo(24);
-        assertThat(assertions.get(0).path("ruleId").asText()).isEqualTo("PK_product_asin");
-        assertThat(assertions.get(0).path("ruleType").asText()).isEqualTo("UNIQUENESS");
+        int ruleCount = facts.ruleCount();
+        JsonNode assertions = awaitAssertions(runId, ruleCount);
+        assertThat(assertions.size()).isEqualTo(ruleCount);
+        assertThat(assertions.get(0).path("ruleId").asText()).isEqualTo(facts.ruleIds().get(0));
+        assertThat(assertions.get(0).path("ruleType").asText()).isEqualTo(facts.ruleTypes().get(0));
         assertThat(assertions.get(0).path("evidence").path("scope").asText()).isEqualTo("sample");
-        assertThat(assertions.get(23).path("ruleId").asText()).isEqualTo("role_enum");
+        assertThat(assertions.get(ruleCount - 1).path("ruleId").asText())
+                .isEqualTo(facts.ruleIds().get(ruleCount - 1));
     }
 
     @Test
@@ -148,10 +154,10 @@ class SuiteAndRunApiTest {
 
         mvc.perform(get("/api/suites/" + suiteId + "/cases"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(17))
-                .andExpect(jsonPath("$[0].queryId").value("B01"))
-                .andExpect(jsonPath("$[0].engines", hasItem("postgres")))
-                .andExpect(jsonPath("$[0].implementations").value(3));
+                .andExpect(jsonPath("$.length()").value(facts.caseCount()))
+                .andExpect(jsonPath("$[0].queryId").value(facts.caseIds().get(0)))
+                .andExpect(jsonPath("$[0].engines", hasItem(facts.enginesOf(facts.caseIds().get(0)).get(0))))
+                .andExpect(jsonPath("$[0].implementations").value(facts.enginesOf(facts.caseIds().get(0)).size()));
     }
 
     @Test
@@ -160,7 +166,7 @@ class SuiteAndRunApiTest {
         mvc.perform(post("/api/suites/import"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.created").value(false))
-                .andExpect(jsonPath("$.cases").value(17));
+                .andExpect(jsonPath("$.cases").value(facts.caseCount()));
 
         mvc.perform(get("/api/suites"))
                 .andExpect(status().isOk())
@@ -200,14 +206,14 @@ class SuiteAndRunApiTest {
 
     @Test
     void enginesAreRegisteredFromThePackOnStartup() throws Exception {
-        mvc.perform(get("/api/engines"))
+        var enginesResponse = mvc.perform(get("/api/engines"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(3))
-                .andExpect(jsonPath("$[*].name", hasItem("postgres")))
-                .andExpect(jsonPath("$[*].name", hasItem("hive")))
-                .andExpect(jsonPath("$[*].name", hasItem("neo4j")))
+                .andExpect(jsonPath("$.length()").value(facts.engineCount()))
                 .andExpect(jsonPath("$[*].type", hasItem("JDBC")))
                 .andExpect(jsonPath("$[*].enabled", hasItem(true)));
+        for (String engine : facts.engines()) {
+            enginesResponse.andExpect(jsonPath("$[*].name", hasItem(engine)));
+        }
     }
 
     @Test
@@ -217,7 +223,8 @@ class SuiteAndRunApiTest {
         Path pack = Path.of("../packs/movie-dw");
         var suite = new SuiteYamlParser().parse(pack.resolve("suite.yaml"));
         var queries = suite.cases().stream().flatMap(query -> query.implementations().stream()).toList();
-        assertThat(queries).filteredOn(impl -> impl.engine().equals("postgres")).hasSize(11)
+        assertThat(queries).filteredOn(impl -> impl.engine().equals("postgres"))
+                .hasSize(facts.engineCount("postgres"))
                 .allMatch(impl -> Files.isRegularFile(pack.resolve(impl.file())));
         var missing = queries.stream().map(impl -> impl.file())
                 .filter(file -> !Files.isRegularFile(pack.resolve(file))).toList();
@@ -226,9 +233,9 @@ class SuiteAndRunApiTest {
         mvc.perform(get("/api/packs"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].id").value("movie-dw"))
-                .andExpect(jsonPath("$[0].cases").value(17))
-                .andExpect(jsonPath("$[0].implementations").value(33))
+                .andExpect(jsonPath("$[0].id").value(facts.id()))
+                .andExpect(jsonPath("$[0].cases").value(facts.caseCount()))
+                .andExpect(jsonPath("$[0].implementations").value(facts.implementationCount()))
                 .andExpect(jsonPath("$[0].checks[?(@.label == 'golden')].status", hasItem("OK")))
                 .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem(expected)))
                 .andExpect(jsonPath("$[0].missing", equalTo(missing.stream().distinct().limit(12).toList())))
@@ -538,7 +545,7 @@ class SuiteAndRunApiTest {
     }
 
     /**
-     * 轮询 GET /api/runs/{id}/assertions，直到收尾写入的 24 条断言可见（最多 30 秒）。
+     * 轮询 GET /api/runs/{id}/assertions，直到收尾写入的断言可见（最多 30 秒）。
      * 规范库可达时全部 PASS，不可达时记 SKIPPED；断言在运行终态之后异步写入，不能立刻断言。
      */
     private JsonNode awaitAssertions(long runId, int expected) throws Exception {
@@ -563,8 +570,8 @@ class SuiteAndRunApiTest {
         run.setSuiteId(suiteId);
         run.setStatus("PENDING");
         run.setTriggeredBy("MANUAL");
-        run.setContractVersion("20261202");
-        run.setTotalCases(17);
+        run.setContractVersion(facts.version());
+        run.setTotalCases(facts.caseCount());
         run.setCompletedCases(0);
         run.setSummary("{}");
         return runs.save(run).getId();

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.datatrust.executor.jdbc.JdbcQueryExecutor;
 import com.example.datatrust.executor.spi.QueryRequest;
+import com.example.datatrust.testsupport.PackFacts;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import java.io.IOException;
@@ -101,7 +102,7 @@ class PostgresRulePackTest {
         var rules = rules();
         assertThat(rules).extracting(Rule::id).doesNotHaveDuplicates().doesNotContainNull();
         var counts = rules.stream().collect(Collectors.groupingBy(Rule::type, Collectors.counting()));
-        assertThat(counts).isEqualTo(Map.of("UNIQUENESS", 10L, "FOREIGN_KEY", 7L, "NULL_RATE", 4L, "VALUE_RANGE", 3L));
+        assertThat(counts).isEqualTo(PackFacts.movieDw().ruleTypeCounts());
         assertThat(rules).allSatisfy(rule -> assertThat(rule.severity()).isIn("CRITICAL", "HIGH", "MEDIUM", "LOW"));
     }
 
