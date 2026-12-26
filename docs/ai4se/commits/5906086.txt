@@ -1,0 +1,1511 @@
+commit 5906086f33a1db08020b4ec6b4364f9465eeacee
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Sun Dec 27 02:20:10 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Sun Dec 27 02:20:10 2026 +0800
+
+    feat(gate): 运行时读取 pack 的 gate.yaml（A5）
+    
+    新增 GatePolicyLoader 按运行所属 pack 加载 gate.yaml（缺失回落默认策略，非法内容报错）；GateEvaluator 按策略开关判定；GateService 写入含 source/exitCodes 的策略快照；补 22 个测试与文档同步（全量 275 tests）
+---
+ README.md                                          |   2 +-
+ .../com/example/datatrust/gate/GateEvaluator.java  |  82 ++++++---
+ .../com/example/datatrust/gate/GatePolicy.java     |  39 ++++-
+ .../example/datatrust/gate/GatePolicyLoader.java   | 189 ++++++++++++++++++++
+ .../com/example/datatrust/gate/GateService.java    |  79 ++++++++-
+ .../main/java/com/example/datatrust/gate/README.md |  48 ++++--
+ .../com/example/datatrust/web/GateController.java  |  12 +-
+ .../example/datatrust/web/ReportController.java    |   6 +-
+ .../example/datatrust/gate/GateEvaluatorTest.java  | 162 +++++++++++++++--
+ .../datatrust/gate/GatePolicyLoaderTest.java       | 186 ++++++++++++++++++++
+ .../example/datatrust/gate/GateServiceTest.java    | 191 +++++++++++++++++++++
+ docs/contracts.md                                  |  28 ++-
+ docs/extending.md                                  |   2 +-
+ docs/tasks/m1.md                                   |   4 +-
+ packs/_template/README.md                          |   2 +-
+ 15 files changed, 947 insertions(+), 85 deletions(-)
+
+diff --git a/README.md b/README.md
+index a06ff4a..b660541 100644
+--- a/README.md
++++ b/README.md
+@@ -175,6 +175,6 @@ datatrust/
+ - [x] 可复现的 Docker 抽样数据环境：`scripts/bootstrap_demo.ps1`（PG `movie_dw_sample` + Neo4j 抽样图 + Spark sample 表，全部由 compose 管理；`sparkdata` 保存 Parquet，`sparkcatalog` 保存 Derby 元数据）
+ - [x] **P0 可扩展性**：引擎类型/语言字符串化（无枚举白名单）+ 通用 `JdbcQueryExecutor`/`JdbcConnections`；`tables` 写入 `suite.yaml` 替代 `MovieTables`；`scripts/check_pack.py`、`packs/_template/`、`scripts/make_golden.py`；通用 loader + `bootstrap.yaml` + `run_bootstrap.py`；页面一键装载（现代文件夹选择框、异步日志轮询）
+ - [x] 报告导出（A2，`GET /api/reports/{runId}?format=json|md` + 运行抽屉 / 证据页导出按钮；粒度仅一次运行，每次渲染覆盖 `report` 表同一 `(run_id, format)` 行）
+-- [ ] `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）
++- [x] **Gate 策略文件加载（A5）**：`GatePolicyLoader` 运行时读取 `packs/<packId>/gate.yaml`（缺失回落内置默认策略），`GateService` 按运行所属 pack 加载策略并把 `source` / `exitCodes` 写入快照，`GateEvaluator` 按开关判定
+ 
+ 范围与“明确不做”清单见 `../DataTrust-项目设计.md`。
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GateEvaluator.java b/backend/src/main/java/com/example/datatrust/gate/GateEvaluator.java
+index 31bc014..04482f9 100644
+--- a/backend/src/main/java/com/example/datatrust/gate/GateEvaluator.java
++++ b/backend/src/main/java/com/example/datatrust/gate/GateEvaluator.java
+@@ -9,9 +9,9 @@ import java.util.Set;
+ import org.springframework.stereotype.Component;
+ 
+ /**
+- * 纯判定逻辑：输入一次运行的全部证据，输出 PASS / WARN / BLOCK。
++ * 纯判定逻辑：输入一次运行的全部证据与策略，输出 PASS / WARN / BLOCK。
+  *
+- * <p>口径（{@code docs/contracts.md} §6）：
++ * <p>默认口径（{@code docs/contracts.md} §6，对应随包的 {@code gate.yaml}）：
+  * <ul>
+  *   <li>任一用例 {@code FAIL} / {@code ERROR} 且未被 {@code ACCEPTED} 豁免 → {@code BLOCK}</li>
+  *   <li>任一 {@code CRITICAL} 断言失败 → {@code BLOCK}</li>
+@@ -20,16 +20,28 @@ import org.springframework.stereotype.Component;
+  *   <li>只有已接受豁免、或证据来自 {@code RECORDED} → {@code WARN}</li>
+  *   <li>其余 → {@code PASS}</li>
+  * </ul>
++ *
++ * <p>策略开关的语义（全部取自 {@link GatePolicy}）：
++ * <ul>
++ *   <li>{@code requireAllPass=false}：缺失的实现不再阻断（套件无用例仍阻断）</li>
++ *   <li>{@code blockOnCaseFailure=false}：未豁免的失败/执行错误降级为 {@code WARN}</li>
++ *   <li>{@code blockOnCriticalAssertion=false}：{@code CRITICAL} 断言失败降级为 {@code WARN}</li>
++ *   <li>{@code warnOnAcceptedOnly=false}：已接受豁免不再产生告警</li>
++ *   <li>{@code warnOnFixtureOnly=false}：{@code RECORDED} 证据不再产生告警</li>
++ *   <li>{@code ignoreSeverity}：列出的断言严重级别失败时完全忽略</li>
++ *   <li>{@code SYNTHETIC} 证据始终阻断，不受开关影响</li>
++ * </ul>
+  */
+ @Component
+ public class GateEvaluator {
+ 
+-    public GateOutcome evaluate(GateInput input) {
++    public GateOutcome evaluate(GateInput input, GatePolicy policy) {
++        GatePolicy effective = policy == null ? GatePolicy.defaults() : policy;
+         List<GateReason> reasons = new ArrayList<>();
+         boolean blocked = false;
+         boolean warned = false;
+ 
+-        // 1. 证据来源：SYNTHETIC 一律阻断，RECORDED 只降级为 WARN
++        // 1. 证据来源：SYNTHETIC 一律阻断，RECORDED 按 warnOnFixtureOnly 降级为 WARN
+         Set<String> syntheticEngines = new LinkedHashSet<>();
+         Set<String> recordedEngines = new LinkedHashSet<>();
+         for (GateInput.CaseResult result : input.results()) {
+@@ -45,17 +57,19 @@ public class GateEvaluator {
+                     "引擎 " + engine + " 使用了 SYNTHETIC 证据，不能作为验收依据",
+                     Map.of("engine", engine)));
+         }
+-        for (String engine : recordedEngines) {
+-            if (syntheticEngines.contains(engine)) {
+-                continue;
++        if (effective.warnOnFixtureOnly()) {
++            for (String engine : recordedEngines) {
++                if (syntheticEngines.contains(engine)) {
++                    continue;
++                }
++                warned = true;
++                reasons.add(GateReason.warning("EVIDENCE_RECORDED",
++                        "引擎 " + engine + " 的证据来自回放（RECORDED），非现场执行",
++                        Map.of("engine", engine)));
+             }
+-            warned = true;
+-            reasons.add(GateReason.warning("EVIDENCE_RECORDED",
+-                    "引擎 " + engine + " 的证据来自回放（RECORDED），非现场执行",
+-                    Map.of("engine", engine)));
+         }
+ 
+-        // 2. 用例结果：未豁免的失败一律阻断
++        // 2. 用例结果：未豁免的失败按 blockOnCaseFailure 阻断或降级；已接受豁免按 warnOnAcceptedOnly 告警
+         for (GateInput.CaseResult result : input.results()) {
+             if (!isFailure(result.status())) {
+                 continue;
+@@ -67,24 +81,28 @@ public class GateEvaluator {
+             details.put("resultId", result.resultId());
+ 
+             if (input.acceptedCaseEngines().contains(key)) {
+-                warned = true;
+-                reasons.add(GateReason.warning("ACCEPTED_EXEMPTION",
+-                        result.caseId() + " on " + result.engine() + " 未通过，已被 ACCEPTED 豁免",
+-                        details));
+-            } else if ("ERROR".equals(result.status())) {
++                if (effective.warnOnAcceptedOnly()) {
++                    warned = true;
++                    reasons.add(GateReason.warning("ACCEPTED_EXEMPTION",
++                            result.caseId() + " on " + result.engine() + " 未通过，已被 ACCEPTED 豁免",
++                            details));
++                }
++                continue;
++            }
++            String code = "ERROR".equals(result.status()) ? "CASE_ERROR" : "CASE_FAILED";
++            String message = "ERROR".equals(result.status())
++                    ? result.caseId() + " on " + result.engine() + " 执行失败，没有可比较的结果"
++                    : result.caseId() + " on " + result.engine() + " 结果与 golden 不一致";
++            if (effective.blockOnCaseFailure()) {
+                 blocked = true;
+-                reasons.add(GateReason.blocker("CASE_ERROR",
+-                        result.caseId() + " on " + result.engine() + " 执行失败，没有可比较的结果",
+-                        details));
++                reasons.add(GateReason.blocker(code, message, details));
+             } else {
+-                blocked = true;
+-                reasons.add(GateReason.blocker("CASE_FAILED",
+-                        result.caseId() + " on " + result.engine() + " 结果与 golden 不一致",
+-                        details));
++                warned = true;
++                reasons.add(GateReason.warning(code, message, details));
+             }
+         }
+ 
+-        // 3. 覆盖率：没有结果的实现视为未验证；SKIPPED 也不算证据
++        // 3. 覆盖率：没有结果的实现视为未验证；SKIPPED 也不算证据；requireAllPass=false 时不阻断
+         Set<String> executedUnits = new LinkedHashSet<>();
+         input.results().stream()
+                 .filter(result -> !"SKIPPED".equals(result.status()))
+@@ -92,7 +110,7 @@ public class GateEvaluator {
+         if (input.expectedUnits() <= 0) {
+             blocked = true;
+             reasons.add(GateReason.blocker("NO_EVIDENCE", "套件没有用例，无法评估", Map.of()));
+-        } else if (executedUnits.size() < input.expectedUnits()) {
++        } else if (effective.requireAllPass() && executedUnits.size() < input.expectedUnits()) {
+             blocked = true;
+             Map<String, Object> details = new LinkedHashMap<>();
+             details.put("executed", executedUnits.size());
+@@ -102,21 +120,29 @@ public class GateEvaluator {
+                     details));
+         }
+ 
+-        // 4. 断言层：CRITICAL 失败阻断，其余降级为 WARN
++        // 4. 断言层：忽略列出的严重级别；CRITICAL 按 blockOnCriticalAssertion 阻断或降级；其余降级为 WARN
+         for (GateInput.AssertionView assertion : input.assertions()) {
+             if (!"FAIL".equals(assertion.status())) {
+                 continue;
+             }
++            if (effective.ignores(assertion.severity())) {
++                continue;
++            }
+             Map<String, Object> details = new LinkedHashMap<>();
+             details.put("ruleId", assertion.ruleId());
+             details.put("ruleType", assertion.ruleType());
+             details.put("target", assertion.target());
+ 
+-            if ("CRITICAL".equals(assertion.severity())) {
++            if ("CRITICAL".equals(assertion.severity()) && effective.blockOnCriticalAssertion()) {
+                 blocked = true;
+                 reasons.add(GateReason.blocker("ASSERTION_CRITICAL_FAILED",
+                         "关键断言 " + assertion.ruleId() + " 未通过（" + assertion.target() + "）",
+                         details));
++            } else if ("CRITICAL".equals(assertion.severity())) {
++                warned = true;
++                reasons.add(GateReason.warning("ASSERTION_CRITICAL_FAILED",
++                        "关键断言 " + assertion.ruleId() + " 未通过（" + assertion.target() + "）",
++                        details));
+             } else {
+                 warned = true;
+                 reasons.add(GateReason.warning("ASSERTION_FAILED",
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GatePolicy.java b/backend/src/main/java/com/example/datatrust/gate/GatePolicy.java
+index f9b0ecd..5f09efd 100644
+--- a/backend/src/main/java/com/example/datatrust/gate/GatePolicy.java
++++ b/backend/src/main/java/com/example/datatrust/gate/GatePolicy.java
+@@ -1,31 +1,62 @@
+ package com.example.datatrust.gate;
+ 
++import java.util.Collections;
++import java.util.LinkedHashMap;
+ import java.util.List;
++import java.util.Map;
+ 
+ /**
+  * Gate 策略，对应 {@code docs/contracts.md} §6 的 {@code gate.yaml}。
+  *
+- * <p>当前使用默认值；pack 里的 {@code gate.yaml} 由后续版本加载覆盖。
+- * 判定只使用前四个开关与 {@code warnOnFixtureOnly}，性能回归暂不参与（没有观测数据）。
++ * <p>运行时由 {@link GatePolicyLoader} 从 {@code packs/<packId>/gate.yaml} 读取；
++ * 文件缺失或无法定位 pack 时回落到 {@link #defaults()}（与随包的 gate.yaml 一致）。
++ *
++ * <p>参与判定的开关：{@code requireAllPass}、{@code blockOnCaseFailure}、
++ * {@code blockOnCriticalAssertion}、{@code warnOnAcceptedOnly}、{@code warnOnFixtureOnly}、
++ * {@code ignoreSeverity}。{@code blockOnCoreQueryFailure} 与 {@code warnPerformanceRegression}
++ * 只解析并写入策略快照，暂不参与判定：用例没有 core/optional 分级，也没有性能观测数据。
+  */
+ public record GatePolicy(
++        boolean requireAllPass,
+         boolean blockOnCaseFailure,
+         boolean blockOnCriticalAssertion,
+         boolean blockOnCoreQueryFailure,
+         boolean warnOnAcceptedOnly,
+         boolean warnOnFixtureOnly,
+         double warnPerformanceRegression,
+-        List<String> ignoreSeverity
++        List<String> ignoreSeverity,
++        Map<String, Integer> exitCodes
+ ) {
+ 
++    /** 没有 gate.yaml 可读时，策略快照里记录的来源。 */
++    public static final String SOURCE_DEFAULTS = "built-in defaults";
++
++    public GatePolicy {
++        ignoreSeverity = ignoreSeverity == null ? List.of() : List.copyOf(ignoreSeverity);
++        exitCodes = exitCodes == null
++                ? Map.of()
++                : Collections.unmodifiableMap(new LinkedHashMap<>(exitCodes));
++    }
++
+     public static GatePolicy defaults() {
++        Map<String, Integer> exitCodes = new LinkedHashMap<>();
++        exitCodes.put("PASS", 0);
++        exitCodes.put("WARN", 0);
++        exitCodes.put("BLOCK", 1);
+         return new GatePolicy(
+                 true,
+                 true,
+                 true,
+                 true,
+                 true,
++                true,
+                 0.20,
+-                List.of("LOW"));
++                List.of("LOW"),
++                exitCodes);
++    }
++
++    /** 断言严重级别是否被策略忽略：不产生判定理由，也不影响 PASS / WARN / BLOCK。 */
++    public boolean ignores(String severity) {
++        return severity != null && ignoreSeverity.contains(severity);
+     }
+ }
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GatePolicyLoader.java b/backend/src/main/java/com/example/datatrust/gate/GatePolicyLoader.java
+new file mode 100644
+index 0000000..9d15587
+--- /dev/null
++++ b/backend/src/main/java/com/example/datatrust/gate/GatePolicyLoader.java
+@@ -0,0 +1,189 @@
++package com.example.datatrust.gate;
++
++import com.example.datatrust.config.PackLocator;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.Set;
++import org.springframework.stereotype.Component;
++
++/**
++ * 读取 {@code packs/{packId}/gate.yaml} 并做结构校验。
++ *
++ * <p>和 {@code RulePackLoader} 一样，校验放在加载阶段：策略文件写错应该在运行时立刻暴露，
++ * 而不是悄悄回落到默认值。只有「文件不存在」或「定位不到 pack」才由调用方回落内置默认策略。
++ */
++@Component
++public class GatePolicyLoader {
++
++    private static final Set<String> GATE_KEYS = Set.of("policy", "exitCodes");
++    private static final Set<String> POLICY_KEYS = Set.of(
++            "requireAllPass",
++            "blockOnCaseFailure",
++            "blockOnCriticalAssertion",
++            "blockOnCoreQueryFailure",
++            "warnOnAcceptedOnly",
++            "warnOnFixtureOnly",
++            "warnPerformanceRegression",
++            "ignoreSeverity");
++    private static final Set<String> EXIT_KEYS = Set.of("PASS", "WARN", "BLOCK");
++    private static final Set<String> SEVERITIES = Set.of("CRITICAL", "HIGH", "MEDIUM", "LOW");
++
++    private final PackLocator packs;
++    private final ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
++
++    public GatePolicyLoader(PackLocator packs) {
++        this.packs = packs;
++    }
++
++    /** 一次加载的结果：策略本身 + 来源（{@code packs/<id>/gate.yaml} 或内置默认值）。 */
++    public record Loaded(GatePolicy policy, String source) {
++    }
++
++    /** 读取指定 pack 的 gate.yaml；文件不存在时返回内置默认策略。 */
++    public Loaded load(String packId) {
++        Path dir = packs.packDir(packId);
++        Path file = dir.resolve("gate.yaml");
++        if (!Files.isRegularFile(file)) {
++            return new Loaded(GatePolicy.defaults(), GatePolicy.SOURCE_DEFAULTS);
++        }
++        try {
++            return new Loaded(parse(yaml.readTree(file.toFile())),
++                    "packs/" + dir.getFileName() + "/gate.yaml");
++        } catch (IOException ex) {
++            throw new IllegalStateException("读取 gate.yaml 失败：" + file + "：" + ex.getMessage(), ex);
++        }
++    }
++
++    /** 解析并校验已读入的 YAML 树，便于测试直接构造输入。 */
++    public GatePolicy parse(JsonNode root) {
++        GatePolicy defaults = GatePolicy.defaults();
++        if (root == null || !root.path("gate").isObject()) {
++            throw new IllegalStateException("gate.yaml 缺少 gate 对象");
++        }
++        JsonNode gate = root.path("gate");
++        gate.fieldNames().forEachRemaining(name -> {
++            if (!GATE_KEYS.contains(name)) {
++                throw new IllegalStateException("gate.yaml 的 gate 含未知字段：" + name);
++            }
++        });
++        JsonNode policy = gate.path("policy");
++        if (!policy.isObject()) {
++            throw new IllegalStateException("gate.yaml 缺少 gate.policy 对象");
++        }
++        policy.fieldNames().forEachRemaining(name -> {
++            if (!POLICY_KEYS.contains(name)) {
++                throw new IllegalStateException("gate.yaml 的 gate.policy 含未知字段：" + name);
++            }
++        });
++
++        boolean requireAllPass = bool(policy, "requireAllPass", defaults.requireAllPass());
++        boolean blockOnCaseFailure = bool(policy, "blockOnCaseFailure", defaults.blockOnCaseFailure());
++        boolean blockOnCriticalAssertion = bool(policy, "blockOnCriticalAssertion",
++                defaults.blockOnCriticalAssertion());
++        boolean blockOnCoreQueryFailure = bool(policy, "blockOnCoreQueryFailure",
++                defaults.blockOnCoreQueryFailure());
++        boolean warnOnAcceptedOnly = bool(policy, "warnOnAcceptedOnly", defaults.warnOnAcceptedOnly());
++        boolean warnOnFixtureOnly = bool(policy, "warnOnFixtureOnly", defaults.warnOnFixtureOnly());
++        double warnPerformanceRegression = number(policy, "warnPerformanceRegression",
++                defaults.warnPerformanceRegression());
++        if (!Double.isFinite(warnPerformanceRegression) || warnPerformanceRegression < 0) {
++            throw new IllegalStateException("gate.yaml 的 gate.policy.warnPerformanceRegression 必须是非负数");
++        }
++        List<String> ignoreSeverity = severities(policy, "ignoreSeverity", defaults.ignoreSeverity());
++        Map<String, Integer> exitCodes = exitCodes(gate, defaults.exitCodes());
++
++        return new GatePolicy(
++                requireAllPass,
++                blockOnCaseFailure,
++                blockOnCriticalAssertion,
++                blockOnCoreQueryFailure,
++                warnOnAcceptedOnly,
++                warnOnFixtureOnly,
++                warnPerformanceRegression,
++                ignoreSeverity,
++                exitCodes);
++    }
++
++    private static boolean bool(JsonNode policy, String key, boolean fallback) {
++        JsonNode node = policy.path(key);
++        if (node.isMissingNode() || node.isNull()) {
++            return fallback;
++        }
++        if (!node.isBoolean()) {
++            throw new IllegalStateException("gate.yaml 的 gate.policy." + key + " 必须是布尔值");
++        }
++        return node.booleanValue();
++    }
++
++    private static double number(JsonNode policy, String key, double fallback) {
++        JsonNode node = policy.path(key);
++        if (node.isMissingNode() || node.isNull()) {
++            return fallback;
++        }
++        if (!node.isNumber()) {
++            throw new IllegalStateException("gate.yaml 的 gate.policy." + key + " 必须是数字");
++        }
++        return node.doubleValue();
++    }
++
++    private static List<String> severities(JsonNode policy, String key, List<String> fallback) {
++        JsonNode node = policy.path(key);
++        if (node.isMissingNode() || node.isNull()) {
++            return fallback;
++        }
++        if (!node.isArray()) {
++            throw new IllegalStateException("gate.yaml 的 gate.policy." + key + " 必须是数组");
++        }
++        List<String> values = new ArrayList<>();
++        for (JsonNode item : node) {
++            if (!item.isTextual()) {
++                throw new IllegalStateException("gate.yaml 的 gate.policy." + key + " 只能包含字符串");
++            }
++            String severity = item.asText().trim().toUpperCase(Locale.ROOT);
++            if (!SEVERITIES.contains(severity)) {
++                throw new IllegalStateException("gate.yaml 的 gate.policy." + key
++                        + " 含未知严重级别：" + item.asText());
++            }
++            if (!values.contains(severity)) {
++                values.add(severity);
++            }
++        }
++        return List.copyOf(values);
++    }
++
++    private static Map<String, Integer> exitCodes(JsonNode gate, Map<String, Integer> fallback) {
++        JsonNode node = gate.path("exitCodes");
++        if (node.isMissingNode() || node.isNull()) {
++            return fallback;
++        }
++        if (!node.isObject()) {
++            throw new IllegalStateException("gate.yaml 的 gate.exitCodes 必须是对象");
++        }
++        node.fieldNames().forEachRemaining(name -> {
++            if (!EXIT_KEYS.contains(name)) {
++                throw new IllegalStateException("gate.yaml 的 gate.exitCodes 含未知字段：" + name);
++            }
++        });
++        Map<String, Integer> codes = new LinkedHashMap<>(fallback);
++        for (String key : EXIT_KEYS) {
++            JsonNode value = node.path(key);
++            if (value.isMissingNode() || value.isNull()) {
++                continue;
++            }
++            if (!value.isIntegralNumber()) {
++                throw new IllegalStateException("gate.yaml 的 gate.exitCodes." + key + " 必须是整数");
++            }
++            codes.put(key, value.intValue());
++        }
++        return codes;
++    }
++}
+diff --git a/backend/src/main/java/com/example/datatrust/gate/GateService.java b/backend/src/main/java/com/example/datatrust/gate/GateService.java
+index d516f36..5a449e1 100644
+--- a/backend/src/main/java/com/example/datatrust/gate/GateService.java
++++ b/backend/src/main/java/com/example/datatrust/gate/GateService.java
+@@ -4,6 +4,7 @@ import com.example.datatrust.assertion.AssertionResult;
+ import com.example.datatrust.assertion.AssertionResultRepository;
+ import com.example.datatrust.catalog.EngineProfile;
+ import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.PackNotFoundException;
+ import com.example.datatrust.issue.Issue;
+ import com.example.datatrust.issue.IssueRepository;
+ import com.example.datatrust.issue.IssueStatus;
+@@ -13,6 +14,8 @@ import com.example.datatrust.suite.TestResult;
+ import com.example.datatrust.suite.TestResultRepository;
+ import com.example.datatrust.suite.TestRun;
+ import com.example.datatrust.suite.TestRunRepository;
++import com.example.datatrust.suite.TestSuite;
++import com.example.datatrust.suite.TestSuiteRepository;
+ import com.example.datatrust.web.ApiException;
+ import com.example.datatrust.web.ErrorCode;
+ import com.example.datatrust.web.dto.GateView;
+@@ -47,7 +50,9 @@ public class GateService {
+     private final EngineProfileRepository engines;
+     private final IssueRepository issues;
+     private final GateResultRepository gates;
++    private final TestSuiteRepository suites;
+     private final GateEvaluator evaluator;
++    private final GatePolicyLoader policies;
+     private final ObjectMapper json;
+ 
+     public GateService(
+@@ -58,7 +63,9 @@ public class GateService {
+             EngineProfileRepository engines,
+             IssueRepository issues,
+             GateResultRepository gates,
++            TestSuiteRepository suites,
+             GateEvaluator evaluator,
++            GatePolicyLoader policies,
+             ObjectMapper json) {
+         this.runs = runs;
+         this.cases = cases;
+@@ -67,27 +74,31 @@ public class GateService {
+         this.engines = engines;
+         this.issues = issues;
+         this.gates = gates;
++        this.suites = suites;
+         this.evaluator = evaluator;
++        this.policies = policies;
+         this.json = json;
+     }
+ 
+     @Transactional
+     public GateView evaluate(long runId) {
+         TestRun run = requireRun(runId);
+-        GateOutcome outcome = evaluator.evaluate(input(run));
++        GatePolicyLoader.Loaded loaded = policyFor(run);
++        GateOutcome outcome = evaluator.evaluate(input(run), loaded.policy());
++        Map<String, Object> policySnapshot = policyMap(loaded);
+ 
+         GateResult entity = gates.findTopByRunIdOrderByCreatedAtDesc(runId).orElseGet(GateResult::new);
+         entity.setRunId(runId);
+         entity.setDecision(outcome.decision().name());
+         entity.setScore(outcome.score());
+         entity.setLabel(outcome.label());
+-        entity.setPolicy(writeJson(policyMap()));
++        entity.setPolicy(writeJson(policySnapshot));
+         entity.setReasons(writeJson(outcome.reasons()));
+         entity.setCreatedAt(Instant.now());
+         gates.save(entity);
+ 
+         return view(run, outcome.decision().name(), outcome.score(), outcome.label(),
+-                entity.getCreatedAt(), outcome.reasons());
++                entity.getCreatedAt(), outcome.reasons(), policySnapshot);
+     }
+ 
+     @Transactional(readOnly = true)
+@@ -95,7 +106,8 @@ public class GateService {
+         TestRun run = requireRun(runId);
+         return gates.findTopByRunIdOrderByCreatedAtDesc(runId).map(stored ->
+                 view(run, stored.getDecision(), stored.getScore(), stored.getLabel(),
+-                        stored.getCreatedAt(), readReasons(stored.getReasons())));
++                        stored.getCreatedAt(), readReasons(stored.getReasons()),
++                        readPolicy(stored.getPolicy())));
+     }
+ 
+     // ------------------------------------------------------------------
+@@ -153,7 +165,8 @@ public class GateService {
+             int score,
+             String label,
+             Instant decidedAt,
+-            List<GateReason> reasons) {
++            List<GateReason> reasons,
++            Map<String, Object> policy) {
+         Map<String, Integer> counts = new LinkedHashMap<>();
+         counts.put(GateReason.BLOCKER, 0);
+         counts.put(GateReason.WARNING, 0);
+@@ -189,7 +202,7 @@ public class GateService {
+                 label,
+                 decidedAt,
+                 reasons,
+-                policyMap(),
++                policy,
+                 counts,
+                 new GateView.LayerScore(conformancePassed, conformanceTotal),
+                 new GateView.LayerScore(reliabilityPassed, reliabilityTotal));
+@@ -216,9 +229,47 @@ public class GateService {
+         }
+     }
+ 
+-    private static Map<String, Object> policyMap() {
+-        GatePolicy policy = GatePolicy.defaults();
++    /**
++     * 按本次运行所属套件的 pack 读取 {@code gate.yaml}；套件快照里没有 pack 或目录缺失时回落内置默认策略。
++     * 文件存在但内容非法时由 {@link GatePolicyLoader} 抛出异常，不静默掩盖。
++     */
++    private GatePolicyLoader.Loaded policyFor(TestRun run) {
++        try {
++            return policies.load(packId(run.getSuiteId()));
++        } catch (PackNotFoundException | IllegalArgumentException ex) {
++            return new GatePolicyLoader.Loaded(GatePolicy.defaults(), GatePolicy.SOURCE_DEFAULTS);
++        }
++    }
++
++    /** 从套件快照的 {@code source}（形如 {@code packs/movie-dw}）恢复 packId。 */
++    private String packId(Long suiteId) {
++        if (suiteId == null) {
++            return null;
++        }
++        TestSuite suite = suites.findById(suiteId).orElse(null);
++        if (suite == null) {
++            return null;
++        }
++        try {
++            JsonNode definition = json.readTree(suite.getDefinition());
++            String source = definition.path("source").asText("");
++            if (source.startsWith("packs/")) {
++                String candidate = source.substring("packs/".length()).trim();
++                if (!candidate.isEmpty() && !"null".equals(candidate)) {
++                    return candidate;
++                }
++            }
++        } catch (JsonProcessingException ignored) {
++            // 快照损坏时按未指定 pack 处理，由 PackLocator 决定或回落默认策略。
++        }
++        return null;
++    }
++
++    private static Map<String, Object> policyMap(GatePolicyLoader.Loaded loaded) {
++        GatePolicy policy = loaded.policy();
+         Map<String, Object> map = new LinkedHashMap<>();
++        map.put("source", loaded.source());
++        map.put("requireAllPass", policy.requireAllPass());
+         map.put("blockOnCaseFailure", policy.blockOnCaseFailure());
+         map.put("blockOnCriticalAssertion", policy.blockOnCriticalAssertion());
+         map.put("blockOnCoreQueryFailure", policy.blockOnCoreQueryFailure());
+@@ -226,9 +277,21 @@ public class GateService {
+         map.put("warnOnFixtureOnly", policy.warnOnFixtureOnly());
+         map.put("warnPerformanceRegression", policy.warnPerformanceRegression());
+         map.put("ignoreSeverity", policy.ignoreSeverity());
++        map.put("exitCodes", policy.exitCodes());
+         return map;
+     }
+ 
++    private Map<String, Object> readPolicy(String raw) {
++        if (raw == null || raw.isBlank()) {
++            return Map.of();
++        }
++        try {
++            return json.readValue(raw, new TypeReference<LinkedHashMap<String, Object>>() { });
++        } catch (JsonProcessingException ex) {
++            return Map.of();
++        }
++    }
++
+     private String writeJson(Object value) {
+         try {
+             return json.writeValueAsString(value);
+diff --git a/backend/src/main/java/com/example/datatrust/gate/README.md b/backend/src/main/java/com/example/datatrust/gate/README.md
+index 7584782..1fa8aa3 100644
+--- a/backend/src/main/java/com/example/datatrust/gate/README.md
++++ b/backend/src/main/java/com/example/datatrust/gate/README.md
+@@ -5,43 +5,55 @@
+ ## 职责
+ 
+ - 根据一次运行的结果评估 `PASS` / `WARN` / `BLOCK`。
+-- 策略来自 `packs/*/gate.yaml` 或请求体，不硬编码。
+-- 输出原因列表，供报告与 UI 展示。
++- 策略运行时从 `packs/<packId>/gate.yaml` 读取（`GatePolicyLoader`），不硬编码；缺失时回落内置默认策略。
++- 输出原因列表与实际使用的策略快照，供报告与 UI 展示。
+ - 提供 `POST /api/gates/evaluate`。
+-- 可被 CI 调用：`BLOCK` 对应非零退出码。
++- 可被 CI 调用：`BLOCK` 对应非零退出码（`exitCodes` 随策略快照保存）。
+ 
+-## 默认策略（可在 pack 中覆盖）
++## 策略加载
++
++- `GateService` 按本次运行所属套件快照的 `source`（形如 `packs/movie-dw`）定位 pack，读取其中的 `gate.yaml`；
++  每次评估（运行收尾或 `POST /api/gates/evaluate`）都会重新读取。
++- 实际使用的策略连同 `source` 写入 `gate_result.policy`，`GET /api/gates/{runId}` 返回同一份快照。
++- 文件缺失或定位不到 pack：回落 `GatePolicy.defaults()`（`source: "built-in defaults"`，取值与 `packs/movie-dw/gate.yaml` 一致）。
++- 文件存在但含未知字段、类型错误或取值非法：加载失败并报错，不静默忽略。
++
++## 默认策略（`packs/movie-dw/gate.yaml` 与内置默认值一致）
+ 
+ | 条件 | 决策 |
+ |---|---|
+-| 任一契约用例 `FAIL`（未被豁免） | `BLOCK` |
++| 任一契约用例 `FAIL` / `ERROR`（未被豁免） | `BLOCK` |
+ | 任一 `CRITICAL` 断言失败 | `BLOCK` |
+-| 全部用例通过，但存在已接受告警/豁免 | `WARN` |
++| 有实现没有执行结果（`SKIPPED` 不算） | `BLOCK` |
++| `SYNTHETIC` 证据 | `BLOCK`（任何开关都不能放开） |
++| 全部用例通过，但存在已接受豁免 | `WARN` |
+ | 仅 `RECORDED` 覆盖的引擎 | `WARN`（报告标注） |
+-| 性能回归 > 20% | `WARN` |
+ | 其余 | `PASS` |
+ 
+ > 查询验收按 **100% 用例通过** 判定；`WARN` 只记录已接受（`ACCEPTED`）的告警或显式豁免，不能掩盖失败。
+ 
++## 策略开关
++
++| 开关 | `true`（默认） | `false` |
++|---|---|---|
++| `requireAllPass` | 缺失实现 → `BLOCK` | 缺失实现不阻断（套件无用例仍 `BLOCK`） |
++| `blockOnCaseFailure` | 未豁免失败/错误 → `BLOCK` | 降级为 `WARN` |
++| `blockOnCriticalAssertion` | `CRITICAL` 断言失败 → `BLOCK` | 降级为 `WARN` |
++| `warnOnAcceptedOnly` | 已接受豁免 → `WARN` | 视为通过，不产生理由 |
++| `warnOnFixtureOnly` | `RECORDED` 证据 → `WARN` | 不产生告警 |
++| `ignoreSeverity` | 列出的严重级别失败时忽略（默认 `[LOW]`） | — |
++| `blockOnCoreQueryFailure` / `warnPerformanceRegression` | 保留字段：解析并写入快照，暂不参与判定 | — |
++
+ ## 退出码
+ 
+-| 决策 | 退出码 |
++| 决策 | 默认退出码 |
+ |---|---|
+ | `PASS` | 0 |
+ | `WARN` | 0（CI 可配置为失败） |
+ | `BLOCK` | 1 |
+ 
+-## 第一周
+-
+-- D5：策略模型 + 评估骨架。
+-
+-## DoD
+-
+-- 策略可配置、可测试。
+-- 评估结果写入 `gate_result`。
+-- 报告与 UI 使用同一结论。
+-
+ ## 相关
+ 
++- [契约 §6](../../../../../../../../docs/contracts.md)
+ - [报告](../report/README.md)
+ - [测试策略](../../../../../../../../docs/testing.md)
+diff --git a/backend/src/main/java/com/example/datatrust/web/GateController.java b/backend/src/main/java/com/example/datatrust/web/GateController.java
+index d061908..f61d46b 100644
+--- a/backend/src/main/java/com/example/datatrust/web/GateController.java
++++ b/backend/src/main/java/com/example/datatrust/web/GateController.java
+@@ -32,9 +32,11 @@ public class GateController {
+     private static final String GATE_PASS_EXAMPLE =
+             "{\"runId\":15,\"decision\":\"PASS\",\"score\":100,\"label\":\"通过\","
+                     + "\"decidedAt\":\"2026-12-23T09:00:20Z\",\"reasons\":[],"
+-                    + "\"policy\":{\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
++                    + "\"policy\":{\"source\":\"packs/movie-dw/gate.yaml\",\"requireAllPass\":true,"
++                    + "\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
+                     + "\"blockOnCoreQueryFailure\":true,\"warnOnAcceptedOnly\":true,\"warnOnFixtureOnly\":true,"
+-                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"]},"
++                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"],"
++                    + "\"exitCodes\":{\"PASS\":0,\"WARN\":0,\"BLOCK\":1}},"
+                     + "\"counts\":{\"BLOCKER\":0,\"WARNING\":0},"
+                     + "\"conformance\":{\"passed\":33,\"total\":33},"
+                     + "\"reliability\":{\"passed\":24,\"total\":24}}";
+@@ -45,9 +47,11 @@ public class GateController {
+                     + "\"reasons\":[{\"code\":\"CASE_FAILED\",\"severity\":\"BLOCKER\","
+                     + "\"message\":\"B01 on hive 结果与 golden 不一致\","
+                     + "\"details\":{\"caseId\":\"B01\",\"engine\":\"hive\",\"resultId\":101}}],"
+-                    + "\"policy\":{\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
++                    + "\"policy\":{\"source\":\"packs/movie-dw/gate.yaml\",\"requireAllPass\":true,"
++                    + "\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
+                     + "\"blockOnCoreQueryFailure\":true,\"warnOnAcceptedOnly\":true,\"warnOnFixtureOnly\":true,"
+-                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"]},"
++                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"],"
++                    + "\"exitCodes\":{\"PASS\":0,\"WARN\":0,\"BLOCK\":1}},"
+                     + "\"counts\":{\"BLOCKER\":1,\"WARNING\":0},"
+                     + "\"conformance\":{\"passed\":32,\"total\":33},"
+                     + "\"reliability\":{\"passed\":24,\"total\":24}}";
+diff --git a/backend/src/main/java/com/example/datatrust/web/ReportController.java b/backend/src/main/java/com/example/datatrust/web/ReportController.java
+index 1b72f54..6695b84 100644
+--- a/backend/src/main/java/com/example/datatrust/web/ReportController.java
++++ b/backend/src/main/java/com/example/datatrust/web/ReportController.java
+@@ -39,9 +39,11 @@ public class ReportController {
+                     + "\"startedAt\":\"2026-12-23T09:00:01Z\",\"finishedAt\":\"2026-12-23T09:00:20Z\"},"
+                     + "\"gate\":{\"runId\":15,\"decision\":\"PASS\",\"score\":100,\"label\":\"通过\","
+                     + "\"decidedAt\":\"2026-12-23T09:00:20Z\",\"reasons\":[],"
+-                    + "\"policy\":{\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
++                    + "\"policy\":{\"source\":\"packs/movie-dw/gate.yaml\",\"requireAllPass\":true,"
++                    + "\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
+                     + "\"blockOnCoreQueryFailure\":true,\"warnOnAcceptedOnly\":true,\"warnOnFixtureOnly\":true,"
+-                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"]},"
++                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"],"
++                    + "\"exitCodes\":{\"PASS\":0,\"WARN\":0,\"BLOCK\":1}},"
+                     + "\"counts\":{\"BLOCKER\":0,\"WARNING\":0},\"conformance\":{\"passed\":33,\"total\":33},"
+                     + "\"reliability\":{\"passed\":24,\"total\":24}},"
+                     + "\"summary\":{\"conformancePassed\":33,\"conformanceTotal\":33,"
+diff --git a/backend/src/test/java/com/example/datatrust/gate/GateEvaluatorTest.java b/backend/src/test/java/com/example/datatrust/gate/GateEvaluatorTest.java
+index a5ef828..9bc3f07 100644
+--- a/backend/src/test/java/com/example/datatrust/gate/GateEvaluatorTest.java
++++ b/backend/src/test/java/com/example/datatrust/gate/GateEvaluatorTest.java
+@@ -3,11 +3,12 @@ package com.example.datatrust.gate;
+ import static org.assertj.core.api.Assertions.assertThat;
+ 
+ import java.util.List;
++import java.util.Map;
+ import java.util.Set;
+ import org.junit.jupiter.api.Test;
+ 
+ /**
+- * Gate 判定口径。纯逻辑，不启动 Spring、不连数据库。
++ * Gate 判定口径与策略开关。纯逻辑，不启动 Spring、不连数据库。
+  */
+ class GateEvaluatorTest {
+ 
+@@ -20,7 +21,7 @@ class GateEvaluatorTest {
+                         caseResult(2, "B02", "postgres", "PASS", "LIVE")),
+                 List.of(), Set.of());
+ 
+-        GateOutcome outcome = evaluator.evaluate(input);
++        GateOutcome outcome = evaluator.evaluate(input, GatePolicy.defaults());
+ 
+         assertThat(outcome.decision()).isEqualTo(GateDecision.PASS);
+         assertThat(outcome.score()).isEqualTo(100);
+@@ -31,7 +32,7 @@ class GateEvaluatorTest {
+     void blocksOnAnyUnwaivedFailure() {
+         GateOutcome outcome = evaluator.evaluate(input(1,
+                 List.of(caseResult(1, "B05", "postgres", "FAIL", "LIVE")),
+-                List.of(), Set.of()));
++                List.of(), Set.of()), GatePolicy.defaults());
+ 
+         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
+         assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_FAILED");
+@@ -41,7 +42,7 @@ class GateEvaluatorTest {
+     void distinguishesExecutionErrorFromResultMismatch() {
+         GateOutcome outcome = evaluator.evaluate(input(1,
+                 List.of(caseResult(1, "B05", "hive", "ERROR", "LIVE")),
+-                List.of(), Set.of()));
++                List.of(), Set.of()), GatePolicy.defaults());
+ 
+         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
+         assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_ERROR");
+@@ -51,7 +52,7 @@ class GateEvaluatorTest {
+     void acceptedExemptionDowngradesToWarn() {
+         GateOutcome outcome = evaluator.evaluate(input(1,
+                 List.of(caseResult(1, "B05", "neo4j", "FAIL", "LIVE")),
+-                List.of(), Set.of("B05|neo4j")));
++                List.of(), Set.of("B05|neo4j")), GatePolicy.defaults());
+ 
+         assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
+         assertThat(outcome.reasons()).extracting(GateReason::code).contains("ACCEPTED_EXEMPTION");
+@@ -61,7 +62,7 @@ class GateEvaluatorTest {
+     void blocksWhenSomeCasesHaveNoResult() {
+         GateOutcome outcome = evaluator.evaluate(input(3,
+                 List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
+-                List.of(), Set.of()));
++                List.of(), Set.of()), GatePolicy.defaults());
+ 
+         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
+         assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_NOT_EXECUTED");
+@@ -71,7 +72,7 @@ class GateEvaluatorTest {
+     void blocksOnSyntheticEvidence() {
+         GateOutcome outcome = evaluator.evaluate(input(1,
+                 List.of(caseResult(1, "B01", "postgres", "PASS", "SYNTHETIC")),
+-                List.of(), Set.of()));
++                List.of(), Set.of()), GatePolicy.defaults());
+ 
+         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
+         assertThat(outcome.reasons()).extracting(GateReason::code).contains("EVIDENCE_SYNTHETIC");
+@@ -81,7 +82,7 @@ class GateEvaluatorTest {
+     void recordedEvidenceOnlyWarns() {
+         GateOutcome outcome = evaluator.evaluate(input(1,
+                 List.of(caseResult(1, "B01", "hive", "PASS", "RECORDED")),
+-                List.of(), Set.of()));
++                List.of(), Set.of()), GatePolicy.defaults());
+ 
+         assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
+         assertThat(outcome.reasons()).extracting(GateReason::code).contains("EVIDENCE_RECORDED");
+@@ -91,7 +92,7 @@ class GateEvaluatorTest {
+     void criticalAssertionFailureBlocks() {
+         GateOutcome outcome = evaluator.evaluate(input(1,
+                 List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
+-                List.of(assertion("D-01", "CRITICAL", "FAIL")), Set.of()));
++                List.of(assertion("D-01", "CRITICAL", "FAIL")), Set.of()), GatePolicy.defaults());
+ 
+         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
+         assertThat(outcome.reasons()).extracting(GateReason::code).contains("ASSERTION_CRITICAL_FAILED");
+@@ -101,7 +102,7 @@ class GateEvaluatorTest {
+     void nonCriticalAssertionFailureOnlyWarns() {
+         GateOutcome outcome = evaluator.evaluate(input(1,
+                 List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
+-                List.of(assertion("D-03", "MEDIUM", "FAIL")), Set.of()));
++                List.of(assertion("D-03", "MEDIUM", "FAIL")), Set.of()), GatePolicy.defaults());
+ 
+         assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
+         assertThat(outcome.reasons()).extracting(GateReason::code).contains("ASSERTION_FAILED");
+@@ -112,7 +113,7 @@ class GateEvaluatorTest {
+         GateOutcome outcome = evaluator.evaluate(input(2,
+                 List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE"),
+                         caseResult(2, "B02", "hive", "SKIPPED", "LIVE")),
+-                List.of(), Set.of()));
++                List.of(), Set.of()), GatePolicy.defaults());
+ 
+         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
+         assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_NOT_EXECUTED");
+@@ -120,12 +121,149 @@ class GateEvaluatorTest {
+ 
+     @Test
+     void blocksWhenTheSuiteHasNoCases() {
+-        GateOutcome outcome = evaluator.evaluate(input(0, List.of(), List.of(), Set.of()));
++        GateOutcome outcome = evaluator.evaluate(input(0, List.of(), List.of(), Set.of()),
++                GatePolicy.defaults());
+ 
+         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
+         assertThat(outcome.reasons()).extracting(GateReason::code).contains("NO_EVIDENCE");
+     }
+ 
++    // ------------------------------------------------------------------
++    // 策略开关：默认值以外，gate.yaml 改开关应当真正改变判定
++    // ------------------------------------------------------------------
++
++    @Test
++    void requireAllPassFalseDoesNotBlockOnMissingCases() {
++        GatePolicy policy = policy(false, true, true, true, true, List.of("LOW"));
++
++        GateOutcome outcome = evaluator.evaluate(input(3,
++                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
++                List.of(), Set.of()), policy);
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.PASS);
++        assertThat(outcome.reasons()).isEmpty();
++    }
++
++    @Test
++    void blockOnCaseFailureFalseDowngradesFailureToWarn() {
++        GatePolicy policy = policy(true, false, true, true, true, List.of("LOW"));
++
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B05", "postgres", "FAIL", "LIVE")),
++                List.of(), Set.of()), policy);
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
++        assertThat(outcome.reasons()).singleElement().satisfies(reason -> {
++            assertThat(reason.code()).isEqualTo("CASE_FAILED");
++            assertThat(reason.severity()).isEqualTo(GateReason.WARNING);
++        });
++    }
++
++    @Test
++    void blockOnCriticalAssertionFalseDowngradesCriticalFailureToWarn() {
++        GatePolicy policy = policy(true, true, false, true, true, List.of("LOW"));
++
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
++                List.of(assertion("D-01", "CRITICAL", "FAIL")), Set.of()), policy);
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
++        assertThat(outcome.reasons()).singleElement().satisfies(reason -> {
++            assertThat(reason.code()).isEqualTo("ASSERTION_CRITICAL_FAILED");
++            assertThat(reason.severity()).isEqualTo(GateReason.WARNING);
++        });
++    }
++
++    @Test
++    void warnOnAcceptedOnlyFalseTreatsAcceptedExemptionAsPass() {
++        GatePolicy policy = policy(true, true, true, false, true, List.of("LOW"));
++
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B05", "neo4j", "FAIL", "LIVE")),
++                List.of(), Set.of("B05|neo4j")), policy);
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.PASS);
++        assertThat(outcome.reasons()).isEmpty();
++    }
++
++    @Test
++    void warnOnFixtureOnlyFalseIgnoresRecordedEvidence() {
++        GatePolicy policy = policy(true, true, true, true, false, List.of("LOW"));
++
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B01", "hive", "PASS", "RECORDED")),
++                List.of(), Set.of()), policy);
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.PASS);
++        assertThat(outcome.reasons()).isEmpty();
++    }
++
++    @Test
++    void ignoreSeveritySkipsListedAssertionFailures() {
++        GatePolicy policy = policy(true, true, true, true, true, List.of("LOW"));
++
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
++                List.of(assertion("D-09", "LOW", "FAIL")), Set.of()), policy);
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.PASS);
++        assertThat(outcome.reasons()).isEmpty();
++    }
++
++    @Test
++    void ignoreSeverityDoesNotSkipHigherSeverities() {
++        GatePolicy policy = policy(true, true, true, true, true, List.of("LOW"));
++
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
++                List.of(assertion("D-02", "HIGH", "FAIL")), Set.of()), policy);
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("ASSERTION_FAILED");
++    }
++
++    @Test
++    void syntheticEvidenceStillBlocksWhenEverySwitchIsOff() {
++        GatePolicy policy = policy(false, false, false, false, false,
++                List.of("CRITICAL", "HIGH", "MEDIUM", "LOW"));
++
++        GateOutcome outcome = evaluator.evaluate(input(1,
++                List.of(caseResult(1, "B01", "postgres", "PASS", "SYNTHETIC")),
++                List.of(), Set.of()), policy);
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("EVIDENCE_SYNTHETIC");
++    }
++
++    @Test
++    void emptySuiteStillBlocksWhenRequireAllPassIsOff() {
++        GatePolicy policy = policy(false, true, true, true, true, List.of("LOW"));
++
++        GateOutcome outcome = evaluator.evaluate(input(0, List.of(), List.of(), Set.of()), policy);
++
++        assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
++        assertThat(outcome.reasons()).extracting(GateReason::code).contains("NO_EVIDENCE");
++    }
++
++    private static GatePolicy policy(
++            boolean requireAllPass,
++            boolean blockOnCaseFailure,
++            boolean blockOnCriticalAssertion,
++            boolean warnOnAcceptedOnly,
++            boolean warnOnFixtureOnly,
++            List<String> ignoreSeverity) {
++        return new GatePolicy(
++                requireAllPass,
++                blockOnCaseFailure,
++                blockOnCriticalAssertion,
++                true,
++                warnOnAcceptedOnly,
++                warnOnFixtureOnly,
++                0.20,
++                ignoreSeverity,
++                Map.of("PASS", 0, "WARN", 0, "BLOCK", 1));
++    }
++
+     private static GateInput input(
+             int totalCases,
+             List<GateInput.CaseResult> results,
+diff --git a/backend/src/test/java/com/example/datatrust/gate/GatePolicyLoaderTest.java b/backend/src/test/java/com/example/datatrust/gate/GatePolicyLoaderTest.java
+new file mode 100644
+index 0000000..27cbc7f
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/gate/GatePolicyLoaderTest.java
+@@ -0,0 +1,186 @@
++package com.example.datatrust.gate;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.config.PackProperties;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.Map;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.io.TempDir;
++
++/**
++ * gate.yaml 加载与校验。纯文件解析，不启动 Spring、不连数据库。
++ */
++class GatePolicyLoaderTest {
++
++    private final ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
++
++    @TempDir
++    Path packsRoot;
++
++    @Test
++    void loadsPolicyAndExitCodesFromPackGateYaml() throws IOException {
++        writePack("demo", """
++                gate:
++                  policy:
++                    requireAllPass: false
++                    blockOnCaseFailure: false
++                    blockOnCriticalAssertion: false
++                    blockOnCoreQueryFailure: true
++                    warnOnAcceptedOnly: false
++                    warnOnFixtureOnly: false
++                    warnPerformanceRegression: 0.5
++                    ignoreSeverity: [LOW, MEDIUM]
++                  exitCodes:
++                    PASS: 0
++                    WARN: 2
++                    BLOCK: 3
++                """);
++
++        GatePolicyLoader.Loaded loaded = loader().load("demo");
++
++        assertThat(loaded.source()).isEqualTo("packs/demo/gate.yaml");
++        GatePolicy policy = loaded.policy();
++        assertThat(policy.requireAllPass()).isFalse();
++        assertThat(policy.blockOnCaseFailure()).isFalse();
++        assertThat(policy.blockOnCriticalAssertion()).isFalse();
++        assertThat(policy.blockOnCoreQueryFailure()).isTrue();
++        assertThat(policy.warnOnAcceptedOnly()).isFalse();
++        assertThat(policy.warnOnFixtureOnly()).isFalse();
++        assertThat(policy.warnPerformanceRegression()).isEqualTo(0.5);
++        assertThat(policy.ignoreSeverity()).containsExactly("LOW", "MEDIUM");
++        assertThat(policy.exitCodes()).containsExactly(
++                Map.entry("PASS", 0), Map.entry("WARN", 2), Map.entry("BLOCK", 3));
++    }
++
++    @Test
++    void missingGateYamlFallsBackToBuiltInDefaults() throws IOException {
++        writePack("demo", null);
++
++        GatePolicyLoader.Loaded loaded = loader().load("demo");
++
++        assertThat(loaded.source()).isEqualTo(GatePolicy.SOURCE_DEFAULTS);
++        assertThat(loaded.policy()).isEqualTo(GatePolicy.defaults());
++    }
++
++    @Test
++    void partialPolicyKeepsDefaultsForMissingKeys() throws IOException {
++        writePack("demo", """
++                gate:
++                  policy:
++                    blockOnCaseFailure: false
++                """);
++
++        GatePolicy policy = loader().load("demo").policy();
++
++        assertThat(policy.blockOnCaseFailure()).isFalse();
++        assertThat(policy.requireAllPass()).isTrue();
++        assertThat(policy.blockOnCriticalAssertion()).isTrue();
++        assertThat(policy.ignoreSeverity()).containsExactly("LOW");
++        assertThat(policy.exitCodes()).containsEntry("BLOCK", 1);
++    }
++
++    @Test
++    void shippedMovieDwGateYamlMatchesBuiltInDefaults() {
++        GatePolicyLoader.Loaded loaded =
++                new GatePolicyLoader(new PackLocator(new PackProperties("../packs"))).load("movie-dw");
++
++        assertThat(loaded.source()).isEqualTo("packs/movie-dw/gate.yaml");
++        assertThat(loaded.policy()).isEqualTo(GatePolicy.defaults());
++    }
++
++    @Test
++    void rejectsUnknownPolicyKey() {
++        assertThatThrownBy(() -> parse("""
++                gate:
++                  policy:
++                    blockOnCaseFailur: false
++                """))
++                .isInstanceOf(IllegalStateException.class)
++                .hasMessageContaining("未知字段");
++    }
++
++    @Test
++    void rejectsNonBooleanSwitch() {
++        assertThatThrownBy(() -> parse("""
++                gate:
++                  policy:
++                    requireAllPass: "yes"
++                """))
++                .isInstanceOf(IllegalStateException.class)
++                .hasMessageContaining("必须是布尔值");
++    }
++
++    @Test
++    void rejectsUnknownSeverityInIgnoreList() {
++        assertThatThrownBy(() -> parse("""
++                gate:
++                  policy:
++                    ignoreSeverity: [LOW, LOWE]
++                """))
++                .isInstanceOf(IllegalStateException.class)
++                .hasMessageContaining("未知严重级别");
++    }
++
++    @Test
++    void rejectsNegativePerformanceThreshold() {
++        assertThatThrownBy(() -> parse("""
++                gate:
++                  policy:
++                    warnPerformanceRegression: -0.1
++                """))
++                .isInstanceOf(IllegalStateException.class)
++                .hasMessageContaining("非负数");
++    }
++
++    @Test
++    void rejectsMissingGateObject() {
++        assertThatThrownBy(() -> parse("policy: {}"))
++                .isInstanceOf(IllegalStateException.class)
++                .hasMessageContaining("缺少 gate 对象");
++    }
++
++    @Test
++    void rejectsUnknownOrNonIntegerExitCode() {
++        assertThatThrownBy(() -> parse("""
++                gate:
++                  policy: {}
++                  exitCodes:
++                    SKIP: 2
++                """))
++                .isInstanceOf(IllegalStateException.class)
++                .hasMessageContaining("未知字段");
++        assertThatThrownBy(() -> parse("""
++                gate:
++                  policy: {}
++                  exitCodes:
++                    BLOCK: "1"
++                """))
++                .isInstanceOf(IllegalStateException.class)
++                .hasMessageContaining("必须是整数");
++    }
++
++    private GatePolicyLoader loader() {
++        return new GatePolicyLoader(new PackLocator(new PackProperties(packsRoot.toString())));
++    }
++
++    private GatePolicy parse(String content) throws IOException {
++        return new GatePolicyLoader(new PackLocator(new PackProperties(packsRoot.toString())))
++                .parse(yaml.readTree(content));
++    }
++
++    private void writePack(String packId, String gateYaml) throws IOException {
++        Path dir = packsRoot.resolve(packId);
++        Files.createDirectories(dir);
++        Files.writeString(dir.resolve("suite.yaml"), "suite: {}\n");
++        if (gateYaml != null) {
++            Files.writeString(dir.resolve("gate.yaml"), gateYaml);
++        }
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/gate/GateServiceTest.java b/backend/src/test/java/com/example/datatrust/gate/GateServiceTest.java
+new file mode 100644
+index 0000000..e621b52
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/gate/GateServiceTest.java
+@@ -0,0 +1,191 @@
++package com.example.datatrust.gate;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++import com.example.datatrust.assertion.AssertionResultRepository;
++import com.example.datatrust.catalog.EngineProfile;
++import com.example.datatrust.catalog.EngineProfileRepository;
++import com.example.datatrust.config.PackLocator;
++import com.example.datatrust.config.PackProperties;
++import com.example.datatrust.issue.IssueRepository;
++import com.example.datatrust.suite.QueryCase;
++import com.example.datatrust.suite.QueryCaseRepository;
++import com.example.datatrust.suite.TestResult;
++import com.example.datatrust.suite.TestResultRepository;
++import com.example.datatrust.suite.TestRun;
++import com.example.datatrust.suite.TestRunRepository;
++import com.example.datatrust.suite.TestSuite;
++import com.example.datatrust.suite.TestSuiteRepository;
++import com.example.datatrust.web.dto.GateView;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.List;
++import java.util.Map;
++import java.util.Optional;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.io.TempDir;
++
++/**
++ * GateService 的 pack 策略接线：按运行所属套件读 gate.yaml，并把实际使用的策略写进快照。
++ */
++class GateServiceTest {
++
++    @TempDir
++    Path packsRoot;
++
++    @Test
++    void evaluateUsesGateYamlFromRunPackAndStoresSnapshot() throws IOException {
++        Path demo = packsRoot.resolve("demo");
++        Files.createDirectories(demo);
++        Files.writeString(demo.resolve("suite.yaml"), "suite: {}\n");
++        Files.writeString(demo.resolve("gate.yaml"), """
++                gate:
++                  policy:
++                    requireAllPass: false
++                    blockOnCaseFailure: false
++                    ignoreSeverity: [LOW, MEDIUM]
++                  exitCodes:
++                    PASS: 0
++                    WARN: 2
++                    BLOCK: 3
++                """);
++
++        Fixture fixture = new Fixture(packsRoot);
++
++        GateView view = fixture.service.evaluate(7L);
++
++        // blockOnCaseFailure=false 让单条未豁免失败降级为 WARN，requireAllPass=false 不再因缺失实现阻断
++        assertThat(view.decision()).isEqualTo("WARN");
++        assertThat(view.reasons()).extracting(GateReason::code).containsExactly("CASE_FAILED");
++        assertThat(view.policy()).containsEntry("source", "packs/demo/gate.yaml");
++        assertThat(view.policy()).containsEntry("requireAllPass", false);
++        assertThat(view.policy()).containsEntry("blockOnCaseFailure", false);
++        assertThat(view.policy()).containsEntry("ignoreSeverity", List.of("LOW", "MEDIUM"));
++        assertThat(view.policy()).containsEntry("exitCodes", Map.of("PASS", 0, "WARN", 2, "BLOCK", 3));
++
++        GateResult saved = fixture.saved;
++        assertThat(saved.getDecision()).isEqualTo("WARN");
++        assertThat(saved.getPolicy()).contains("\"source\":\"packs/demo/gate.yaml\"");
++        assertThat(saved.getPolicy()).contains("\"blockOnCaseFailure\":false");
++        assertThat(saved.getPolicy()).contains("\"exitCodes\":{\"PASS\":0,\"WARN\":2,\"BLOCK\":3}");
++    }
++
++    @Test
++    void missingGateYamlFallsBackToBuiltInDefaultsAndBlocksFailure() throws IOException {
++        Path demo = packsRoot.resolve("demo");
++        Files.createDirectories(demo);
++        Files.writeString(demo.resolve("suite.yaml"), "suite: {}\n");
++
++        Fixture fixture = new Fixture(packsRoot);
++
++        GateView view = fixture.service.evaluate(7L);
++
++        assertThat(view.decision()).isEqualTo("BLOCK");
++        assertThat(view.policy()).containsEntry("source", GatePolicy.SOURCE_DEFAULTS);
++        assertThat(view.policy()).containsEntry("blockOnCaseFailure", true);
++        assertThat(view.policy()).containsEntry("exitCodes", Map.of("PASS", 0, "WARN", 0, "BLOCK", 1));
++    }
++
++    @Test
++    void latestReturnsStoredPolicySnapshot() {
++        TestRun run = run();
++        GateResult stored = new GateResult();
++        stored.setRunId(7L);
++        stored.setDecision("PASS");
++        stored.setScore(100);
++        stored.setLabel("通过");
++        stored.setPolicy("{\"source\":\"packs/demo/gate.yaml\",\"requireAllPass\":true}");
++        stored.setReasons("[]");
++
++        TestRunRepository runs = mock(TestRunRepository.class);
++        when(runs.findById(7L)).thenReturn(Optional.of(run));
++        TestResultRepository results = mock(TestResultRepository.class);
++        when(results.findByRunIdOrderByIdAsc(7L)).thenReturn(List.of());
++        AssertionResultRepository assertions = mock(AssertionResultRepository.class);
++        when(assertions.findByRunId(7L)).thenReturn(List.of());
++        GateResultRepository gates = mock(GateResultRepository.class);
++        when(gates.findTopByRunIdOrderByCreatedAtDesc(7L)).thenReturn(Optional.of(stored));
++
++        GateService service = new GateService(
++                runs, mock(QueryCaseRepository.class), results, assertions,
++                mock(EngineProfileRepository.class), mock(IssueRepository.class), gates,
++                mock(TestSuiteRepository.class), new GateEvaluator(),
++                new GatePolicyLoader(new PackLocator(new PackProperties(packsRoot.toString()))),
++                new ObjectMapper());
++
++        GateView view = service.latest(7L).orElseThrow();
++
++        assertThat(view.policy()).containsEntry("source", "packs/demo/gate.yaml");
++        assertThat(view.policy()).containsEntry("requireAllPass", true);
++    }
++
++    private static TestRun run() {
++        TestRun run = new TestRun();
++        run.setId(7L);
++        run.setSuiteId(3L);
++        run.setContractVersion("v1");
++        return run;
++    }
++
++    private static final class Fixture {
++        final GateService service;
++        GateResult saved;
++
++        Fixture(Path packsRoot) {
++            TestRunRepository runs = mock(TestRunRepository.class);
++            QueryCaseRepository cases = mock(QueryCaseRepository.class);
++            TestResultRepository results = mock(TestResultRepository.class);
++            AssertionResultRepository assertions = mock(AssertionResultRepository.class);
++            EngineProfileRepository engines = mock(EngineProfileRepository.class);
++            IssueRepository issues = mock(IssueRepository.class);
++            GateResultRepository gates = mock(GateResultRepository.class);
++            TestSuiteRepository suites = mock(TestSuiteRepository.class);
++
++            TestRun run = run();
++            TestSuite suite = new TestSuite();
++            suite.setId(3L);
++            suite.setDefinition("{\"source\":\"packs/demo\"}");
++            QueryCase queryCase = new QueryCase();
++            queryCase.setId(11L);
++            queryCase.setSuiteId(3L);
++            queryCase.setQueryId("B01");
++            queryCase.setSeverity("HIGH");
++            queryCase.setDefinition("{\"implementations\":[{\"engine\":\"postgres\"}]}");
++            EngineProfile engine = new EngineProfile();
++            engine.setId(21L);
++            engine.setName("postgres");
++            TestResult result = new TestResult();
++            result.setId(101L);
++            result.setRunId(7L);
++            result.setQueryCaseId(11L);
++            result.setEngineProfileId(21L);
++            result.setStatus("FAIL");
++            result.setLayer("CONFORMANCE");
++            result.setEvidenceSource("LIVE");
++
++            when(runs.findById(7L)).thenReturn(Optional.of(run));
++            when(suites.findById(3L)).thenReturn(Optional.of(suite));
++            when(cases.findBySuiteIdOrderByQueryIdAsc(3L)).thenReturn(List.of(queryCase));
++            when(engines.findAll()).thenReturn(List.of(engine));
++            when(results.findByRunIdOrderByIdAsc(7L)).thenReturn(List.of(result));
++            when(assertions.findByRunId(7L)).thenReturn(List.of());
++            when(issues.findAllByOrderByUpdatedAtDesc()).thenReturn(List.of());
++            when(gates.findTopByRunIdOrderByCreatedAtDesc(7L)).thenReturn(Optional.empty());
++            when(gates.save(any(GateResult.class))).thenAnswer(invocation -> {
++                saved = invocation.getArgument(0);
++                return saved;
++            });
++
++            this.service = new GateService(
++                    runs, cases, results, assertions, engines, issues, gates, suites,
++                    new GateEvaluator(),
++                    new GatePolicyLoader(new PackLocator(new PackProperties(packsRoot.toString()))),
++                    new ObjectMapper());
++        }
++    }
++}
+diff --git a/docs/contracts.md b/docs/contracts.md
+index 7616770..bcc710a 100644
+--- a/docs/contracts.md
++++ b/docs/contracts.md
+@@ -191,18 +191,36 @@ rules:
+ ```yaml
+ gate:
+   policy:
+-    blockOnCaseFailure: true        # 100% 验收口径：任一未豁免失败 → BLOCK
++    requireAllPass: true             # 全部实现都有执行结果才允许 PASS
++    blockOnCaseFailure: true         # 100% 验收口径：任一未豁免失败 → BLOCK
+     blockOnCriticalAssertion: true
+-    blockOnCoreQueryFailure: true
+-    warnOnAcceptedOnly: true        # 只有已接受豁免才允许 WARN
++    blockOnCoreQueryFailure: true    # 保留字段：当前用例没有 core/optional 分级，不参与判定
++    warnOnAcceptedOnly: true         # 只有已接受豁免才允许 WARN
+     warnOnFixtureOnly: true
+-    warnPerformanceRegression: 0.20
++    warnPerformanceRegression: 0.20  # 保留字段：当前没有性能观测数据，不参与判定
+     ignoreSeverity: [LOW]
+   exitCodes: { PASS: 0, WARN: 0, BLOCK: 1 }
+ ```
+ 
+-> `WARN` 不能掩盖失败，只记录已接受（`ACCEPTED`）的告警或显式豁免。
++运行时由 `GatePolicyLoader` 读取 `packs/<packId>/gate.yaml`（packId 来自本次运行所属套件的快照 `source`），
++每次 `POST /api/gates/evaluate` 或运行收尾判定都会重新加载；实际使用的策略连同 `source`
++写入 `gate_result.policy` 并在 `GateView.policy` 返回。文件缺失或定位不到 pack 时回落内置默认策略
++（`source: "built-in defaults"`，取值与上表一致）；文件存在但字段未知、类型错误或取值非法时判定直接报错，
++不会静默忽略。
++
++| 开关 | 生效方式 |
++|---|---|
++| `requireAllPass` | `true`：有实现没有执行结果（`SKIPPED` 不算）→ `BLOCK`；`false`：不再因此阻断（套件无用例仍 `BLOCK`） |
++| `blockOnCaseFailure` | `true`：未豁免的 `FAIL` / `ERROR` → `BLOCK`；`false`：降级为 `WARN` |
++| `blockOnCriticalAssertion` | `true`：`CRITICAL` 断言失败 → `BLOCK`；`false`：降级为 `WARN` |
++| `warnOnAcceptedOnly` | `true`：已 `ACCEPTED` 豁免的失败 → `WARN`；`false`：视为通过，不产生理由 |
++| `warnOnFixtureOnly` | `true`：`RECORDED` 证据 → `WARN`；`false`：不产生告警 |
++| `ignoreSeverity` | 列出的断言严重级别失败时完全忽略（不产生理由，不影响判定） |
++| `blockOnCoreQueryFailure` / `warnPerformanceRegression` | 只解析并写入策略快照，暂不参与判定 |
++
++> `WARN` 不能掩盖失败，只记录已接受（`ACCEPTED`）的告警或显式豁免；`SYNTHETIC` 证据始终 `BLOCK`，不受任何开关影响。
+ > `gate_result` 另存 `score`（0–100 质量分）与 `label`（展示文案），只用于 UI/报告展示，不参与 `PASS/WARN/BLOCK` 判定。
++> `exitCodes` 随策略快照保存，供 CI 按判定结果取退出码（`PASS` / `WARN` / `BLOCK`）。
+ 
+ `warnOnFixtureOnly` 的判定依据是 `test_result.evidence_source`：
+ 
+diff --git a/docs/extending.md b/docs/extending.md
+index f2f602d..0b9a8d4 100644
+--- a/docs/extending.md
++++ b/docs/extending.md
+@@ -235,7 +235,7 @@ Copy-Item -Recurse packs/_template packs/my-pack
+ | `queries/<engine>/*` | 各引擎查询正文（SQL `:name` / Cypher `$name`；可选参数缺失自动补 NULL） |
+ | `golden/<CASE>.json` | 标准答案，用 `make_golden.py` 从可信来源生成（见 3.2） |
+ | `rules.yaml` | 数据断言（`UNIQUENESS` / `FOREIGN_KEY` / `NULL_RATE` / `VALUE_RANGE`）；可选 `engine`（默认 `postgres`）；缺失则该 pack 没有断言 |
+-| `gate.yaml` | Gate 策略（默认 100% 验收口径）；缺失用后端默认策略 |
++| `gate.yaml` | Gate 策略（默认 100% 验收口径）；运行时由 `GatePolicyLoader` 读取；缺失用后端默认策略，内容非法报错 |
+ | `bootstrap.yaml` | 一键装载步骤（`pg` / `hive` / `neo4j` / `script`）；缺失时页面提示手工装载 |
+ | `bootstrap/*` | 建表 SQL、派生表 SQL、DDL、自定义脚本 |
+ 
+diff --git a/docs/tasks/m1.md b/docs/tasks/m1.md
+index bc5b4bf..fc20ed2 100644
+--- a/docs/tasks/m1.md
++++ b/docs/tasks/m1.md
+@@ -49,6 +49,7 @@ docs/                # 全部文档与 AI4SE 汇总
+ | 引擎注册（从 pack 读，密码只存 `${ENV}`） | ✅ | `EngineRegistry`、`GET /api/engines` |
+ | 契约包多 pack 支持（不写死名字） | ✅ | `PackLocator`、`PackLocatorTest` |
+ | 报告导出（A2，JSON + Markdown，2026-12-22） | ✅ | `report/ReportService`、`ReportController`、`GET /api/reports/{runId}?format=json\|md` |
++| Gate 策略文件加载（A5，2026-12-27） | ✅ | `GatePolicyLoader` 读取 `packs/<packId>/gate.yaml`；`GateService` 按运行所属 pack 加载并写入快照（含 `source` / `exitCodes`），见 `contracts.md` §6 |
+ 
+ ## 4. 剩余（按优先级）
+ 
+@@ -61,9 +62,10 @@ docs/                # 全部文档与 AI4SE 汇总
+ 
+ **已拍板延后**（不做，除非时间富余）：
+ 
+-- `GateService` 读取 `gate.yaml`（现在 Gate 口径写在代码里）
+ - 用例与 SQL 的在线编辑器（契约走 git + YAML，不做表单）
+ 
++> 2026-12-27：原延后项「`GateService` 读取 `gate.yaml`」（A5）已完成，见上表。
++
+ ## 5. 必须回答的 4 个问题
+ 
+ 答辩时会被问到，先想清楚：
+diff --git a/packs/_template/README.md b/packs/_template/README.md
+index f56d227..1bfcb1c 100644
+--- a/packs/_template/README.md
++++ b/packs/_template/README.md
+@@ -43,6 +43,6 @@
+ | `queries/<engine>/*` | 各引擎查询正文 | 是（缺失时导入不阻断，运行得 ERROR） |
+ | `golden/*.json` | 标准答案（`make_golden.py` 生成或从可信来源转换） | 是 |
+ | `rules.yaml` | 数据断言（24 项规则同构，可自由增减） | 否（缺失时无断言） |
+-| `gate.yaml` | Gate 策略（默认 100% 口径） | 否（缺失用后端默认策略） |
++| `gate.yaml` | Gate 策略（默认 100% 口径） | 否（运行时读取；缺失用后端默认策略） |
+ | `bootstrap.yaml` | 页面/脚本一键装载步骤 | 否（缺失时手工装载） |
+ | `fixtures/recorded/*.json` | 离线回放 fixture（`demoMode: fixture` 时使用） | 否 |

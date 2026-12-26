@@ -1,0 +1,813 @@
+commit cfc74993963a9941b4a36cf2d991d121639199df
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Sat Dec 26 19:49:15 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Sat Dec 26 19:49:15 2026 +0800
+
+    test: 从 pack 元数据派生测试期望值
+    
+    - 新增 PackFacts，直接读取 suite.yaml/rules.yaml（不经过生产解析器）
+    - 9 个测试文件去掉写死的 17/33/24/11/12 计数、B03/neo4j=MISSING 缺口与表影响列表
+    - 覆盖矩阵、断言数、结果数、规则类型分布全部按配置声明校验
+    - mvn test 253 全过；PostgresSampleIT/AssertionSampleIT 44 全过；Neo4jSampleIT 17 全过
+---
+ .../datatrust/assertion/AssertionSampleIT.java     |   8 +-
+ .../datatrust/assertion/RulePackLoaderTest.java    |  20 +-
+ .../executor/neo4j/Neo4jExecutorTest.java          |   3 +-
+ .../datatrust/executor/neo4j/Neo4jSampleIT.java    |   3 +-
+ .../executor/postgres/PostgresRulePackTest.java    |   3 +-
+ .../executor/postgres/PostgresSampleIT.java        |   3 +-
+ .../datatrust/lineage/LineageServiceTest.java      |  64 ++++--
+ .../datatrust/suite/SuiteYamlParserTest.java       |  42 ++--
+ .../example/datatrust/testsupport/PackFacts.java   | 249 +++++++++++++++++++++
+ .../example/datatrust/web/SuiteAndRunApiTest.java  |  73 +++---
+ 10 files changed, 382 insertions(+), 86 deletions(-)
+
+diff --git a/backend/src/test/java/com/example/datatrust/assertion/AssertionSampleIT.java b/backend/src/test/java/com/example/datatrust/assertion/AssertionSampleIT.java
+index 7f9bb1e..201e075 100644
+--- a/backend/src/test/java/com/example/datatrust/assertion/AssertionSampleIT.java
++++ b/backend/src/test/java/com/example/datatrust/assertion/AssertionSampleIT.java
+@@ -11,6 +11,7 @@ import com.example.datatrust.config.ExecutorProperties;
+ import com.example.datatrust.config.PackLocator;
+ import com.example.datatrust.config.PackProperties;
+ import com.example.datatrust.executor.jdbc.JdbcConnections;
++import com.example.datatrust.testsupport.PackFacts;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+ import java.nio.file.Path;
+@@ -62,14 +63,15 @@ class AssertionSampleIT {
+     }
+ 
+     @Test
+-    void allTwentyFourRulesPassOnTheSampleDatabase() {
++    void allRulesPassOnTheSampleDatabase() {
++        int expectedRules = PackFacts.movieDw().ruleCount();
+         var loader = new RulePackLoader(new PackLocator(new PackProperties(pack.getParent().toString())));
+         var rules = loader.load("movie-dw");
+-        assertThat(rules).hasSize(24);
++        assertThat(rules).hasSize(expectedRules);
+         var executor = new AssertionExecutor(connections, new ExecutorProperties(60_000, 10_000));
+         var outcomes = executor.execute(rules);
+ 
+-        assertThat(outcomes).hasSize(24);
++        assertThat(outcomes).hasSize(expectedRules);
+         for (var outcome : outcomes) {
+             System.out.printf("scope=sample rule=%s status=%s rows=%d observed=%d threshold=%s%n",
+                     outcome.rule().id(), outcome.status(), outcome.sampleSize(), outcome.observed(),
+diff --git a/backend/src/test/java/com/example/datatrust/assertion/RulePackLoaderTest.java b/backend/src/test/java/com/example/datatrust/assertion/RulePackLoaderTest.java
+index 1a2b1e6..c1c51a7 100644
+--- a/backend/src/test/java/com/example/datatrust/assertion/RulePackLoaderTest.java
++++ b/backend/src/test/java/com/example/datatrust/assertion/RulePackLoaderTest.java
+@@ -5,12 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
+ 
+ import com.example.datatrust.config.PackLocator;
+ import com.example.datatrust.config.PackProperties;
++import com.example.datatrust.testsupport.PackFacts;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+ import java.math.BigDecimal;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
+-import java.util.Map;
+ import java.util.function.Function;
+ import java.util.stream.Collectors;
+ import org.junit.jupiter.api.Test;
+@@ -21,18 +21,20 @@ class RulePackLoaderTest {
+     private final RulePackLoader loader =
+             new RulePackLoader(new PackLocator(new PackProperties("../packs")));
+     private final ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
++    private final PackFacts facts = PackFacts.movieDw();
+ 
+     @Test
+-    void loadsTheTwentyFourMovieRules() {
++    void loadsEveryRuleDeclaredInThePack() {
+         var rules = loader.load("movie-dw");
+-        assertThat(rules).hasSize(24);
+-        assertThat(rules).extracting(Rule::id).doesNotHaveDuplicates().doesNotContainNull();
++        assertThat(rules).hasSize(facts.ruleCount());
++        assertThat(rules).extracting(Rule::id).containsExactlyElementsOf(facts.ruleIds());
+         var counts = rules.stream().collect(Collectors.groupingBy(Rule::type, Collectors.counting()));
+-        assertThat(counts).isEqualTo(Map.of(
+-                RuleType.UNIQUENESS, 10L,
+-                RuleType.FOREIGN_KEY, 7L,
+-                RuleType.NULL_RATE, 4L,
+-                RuleType.VALUE_RANGE, 3L));
++        for (RuleType type : RuleType.values()) {
++            assertThat(counts.getOrDefault(type, 0L)).as("type %s", type)
++                    .isEqualTo(facts.ruleTypeCounts().getOrDefault(type.name(), 0L));
++        }
++        assertThat(java.util.Arrays.stream(RuleType.values()).map(Enum::name).toList())
++                .containsAll(facts.ruleTypeCounts().keySet());
+         assertThat(rules).allSatisfy(rule ->
+                 assertThat(rule.severity()).isIn("CRITICAL", "HIGH", "MEDIUM", "LOW"));
+         assertThat(rules).filteredOn(rule -> rule.type() == RuleType.UNIQUENESS)
+diff --git a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java
+index 7d66b51..0aca70e 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java
++++ b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jExecutorTest.java
+@@ -12,6 +12,7 @@ import com.example.datatrust.config.ExecutorProperties;
+ import com.example.datatrust.executor.spi.QueryExecutionException;
+ import com.example.datatrust.executor.spi.QueryRequest;
+ import com.example.datatrust.suite.SuiteYamlParser;
++import com.example.datatrust.testsupport.PackFacts;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
+@@ -133,6 +134,6 @@ class Neo4jExecutorTest {
+                 executed++;
+             }
+         }
+-        assertThat(executed).isEqualTo(12);
++        assertThat(executed).isEqualTo(PackFacts.movieDw().engineCount("neo4j"));
+     }
+ }
+diff --git a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java
+index dcf1222..1f78c44 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java
++++ b/backend/src/test/java/com/example/datatrust/executor/neo4j/Neo4jSampleIT.java
+@@ -9,6 +9,7 @@ import com.example.datatrust.compare.ValueEquality;
+ import com.example.datatrust.suite.CasePlanner;
+ import com.example.datatrust.suite.QueryCaseRepository;
+ import com.example.datatrust.suite.SuiteImportService;
++import com.example.datatrust.testsupport.PackFacts;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
+@@ -111,7 +112,7 @@ class Neo4jSampleIT {
+                 }
+             }));
+         }
+-        assertThat(tests).hasSize(12);
++        assertThat(tests).hasSize(PackFacts.movieDw().engineCount("neo4j"));
+         return tests;
+     }
+ }
+diff --git a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresRulePackTest.java b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresRulePackTest.java
+index e9c4853..de8c041 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresRulePackTest.java
++++ b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresRulePackTest.java
+@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
+ 
+ import com.example.datatrust.executor.jdbc.JdbcQueryExecutor;
+ import com.example.datatrust.executor.spi.QueryRequest;
++import com.example.datatrust.testsupport.PackFacts;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+ import java.io.IOException;
+@@ -101,7 +102,7 @@ class PostgresRulePackTest {
+         var rules = rules();
+         assertThat(rules).extracting(Rule::id).doesNotHaveDuplicates().doesNotContainNull();
+         var counts = rules.stream().collect(Collectors.groupingBy(Rule::type, Collectors.counting()));
+-        assertThat(counts).isEqualTo(Map.of("UNIQUENESS", 10L, "FOREIGN_KEY", 7L, "NULL_RATE", 4L, "VALUE_RANGE", 3L));
++        assertThat(counts).isEqualTo(PackFacts.movieDw().ruleTypeCounts());
+         assertThat(rules).allSatisfy(rule -> assertThat(rule.severity()).isIn("CRITICAL", "HIGH", "MEDIUM", "LOW"));
+     }
+ 
+diff --git a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java
+index 694f0bb..1139444 100644
+--- a/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java
++++ b/backend/src/test/java/com/example/datatrust/executor/postgres/PostgresSampleIT.java
+@@ -24,6 +24,7 @@ import com.example.datatrust.suite.QueryCase;
+ import com.example.datatrust.suite.SuiteDefinition;
+ import com.example.datatrust.suite.SuiteYamlParser;
+ import com.example.datatrust.suite.TestSuite;
++import com.example.datatrust.testsupport.PackFacts;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+ import java.nio.file.Files;
+@@ -110,7 +111,7 @@ class PostgresSampleIT {
+         suite.setDefinition(json.writeValueAsString(Map.of("source", "packs/movie-dw", "defaults", definition.defaults())));
+         var queries = definition.cases().stream()
+                 .filter(q -> q.implementations().stream().anyMatch(i -> "postgres".equals(i.engine()))).toList();
+-        assertThat(queries).hasSize(11);
++        assertThat(queries).hasSize(PackFacts.movieDw().engineCount("postgres"));
+         List<DynamicTest> tests = new ArrayList<>();
+         for (var query : queries) {
+             tests.add(DynamicTest.dynamicTest(query.queryId(), () -> verify(query, query.golden(), query.params())));
+diff --git a/backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java b/backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java
+index 441f592..0428d7c 100644
+--- a/backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java
++++ b/backend/src/test/java/com/example/datatrust/lineage/LineageServiceTest.java
+@@ -9,9 +9,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
+ 
+ import com.example.datatrust.gate.AcceptanceService;
+ import com.example.datatrust.suite.SuiteImportService;
++import com.example.datatrust.testsupport.PackFacts;
+ import jakarta.persistence.EntityManager;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
++import java.util.List;
+ import org.junit.jupiter.api.Test;
+ import org.springframework.beans.factory.annotation.Autowired;
+ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+@@ -97,16 +99,19 @@ class LineageServiceTest {
+ 
+     @Test
+     void coversRealSuiteAndIsolatesFailuresWithinOneRun() throws Exception {
++        PackFacts facts = PackFacts.movieDw();
+         assertThat(lineage.impact("contract:B05", 6).nodes()).isEmpty();
+         long suite = suites.importPack("movie-dw").suiteId();
+         entities.flush();
+         var matrix = lineage.coverage(suite);
+-        assertThat(matrix.contracts()).hasSize(17);
+-        assertThat(matrix.engines()).containsExactly("postgres", "hive", "neo4j");
++        assertThat(matrix.contracts()).hasSize(facts.caseCount());
++        assertThat(matrix.engines()).containsExactlyElementsOf(facts.engines());
+         assertThat(matrix.cells().values().stream().flatMap(row -> row.values().stream())
+-                .filter(CoverageCell::covered)).hasSize(33);
+-        assertThat(matrix.cells().get("B03").get("neo4j")).isEqualTo(new CoverageCell(false, "MISSING", null));
+-        assertThat(matrix.cells().get("B05").get("neo4j")).isEqualTo(new CoverageCell(true, "PENDING", null));
++                .filter(CoverageCell::covered)).hasSize(facts.implementationCount());
++        assertThat(matrix.cells().get("B03").get("neo4j"))
++                .isEqualTo(expectedCell(facts, "B03", "neo4j", "PENDING"));
++        assertThat(matrix.cells().get("B05").get("neo4j"))
++                .isEqualTo(expectedCell(facts, "B05", "neo4j", "PENDING"));
+ 
+         long run = insertRun(suite);
+         jdbc.sql("""
+@@ -117,31 +122,40 @@ class LineageServiceTest {
+                 """).params(run, suite).update();
+         acceptance.onRunFinished(run);
+         entities.flush();
++        int b05Engines = facts.enginesOf("B05").size();
++        int b05Failing = b05Engines - 1;
+         var result = lineage.impact("contract:B05", 6);
+-        assertThat(result.nodes()).extracting(LineageNodeView::kind).containsExactlyInAnyOrder(
+-                "impl", "impl", "impl", "run", "run", "run", "diff", "diff", "finding", "finding", "gate");
+-        assertThat(result.edges()).filteredOn(e -> e.kind().equals("BLOCKS")).hasSize(2);
++        assertThat(result.nodes()).extracting(LineageNodeView::kind)
++                .doesNotContain("contract", "table");
++        assertThat(countByKind(result, "impl")).isEqualTo(b05Engines);
++        assertThat(countByKind(result, "run")).isEqualTo(b05Engines);
++        assertThat(countByKind(result, "diff")).isEqualTo(b05Failing);
++        assertThat(countByKind(result, "finding")).isEqualTo(b05Failing);
++        assertThat(countByKind(result, "gate")).isEqualTo(1);
++        assertThat(result.edges()).filteredOn(e -> e.kind().equals("BLOCKS")).hasSize(b05Failing);
+         assertThat(result.nodes()).noneMatch(n -> n.label().contains("B01"));
+         assertThat(lineage.impact("table:product", 1).nodes()).extracting(LineageNodeView::key)
+-                .containsExactly("contract:B02", "contract:B03", "contract:B04", "contract:B13");
++                .containsExactlyInAnyOrderElementsOf(contractsUsingTable(facts, "product"));
+         assertThat(lineage.impact("table:entity_genre", 1).nodes()).extracting(LineageNodeView::key)
+-                .contains("contract:B09", "contract:S02");
++                .containsExactlyInAnyOrderElementsOf(contractsUsingTable(facts, "entity_genre"));
+         assertThat(lineage.coverage(suite).cells().get("B05").get("neo4j").status()).isEqualTo("PASS");
+         mvc.perform(get("/api/lineage/contract:B05/impact").param("maxDepth", "1"))
+                 .andExpect(status().isOk()).andExpect(jsonPath("$.nodes.length()").value(3))
+                 .andExpect(jsonPath("$.truncated").value(true));
+         mvc.perform(get("/api/lineage/contract:B05/impact").param("maxDepth", "-1"))
+                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+-        mvc.perform(get("/api/lineage/coverage/{suiteId}", suite))
++        var coverageResponse = mvc.perform(get("/api/lineage/coverage/{suiteId}", suite))
+                 .andExpect(status().isOk())
+-                .andExpect(jsonPath("$.contracts.length()").value(17))
+-                .andExpect(jsonPath("$.engines[0]").value("postgres"))
+-                .andExpect(jsonPath("$.engines[1]").value("hive"))
+-                .andExpect(jsonPath("$.engines[2]").value("neo4j"))
+-                .andExpect(jsonPath("$.cells.B05.neo4j.covered").value(true))
++                .andExpect(jsonPath("$.contracts.length()").value(facts.caseCount()))
++                .andExpect(jsonPath("$.engines.length()").value(facts.engines().size()))
++                .andExpect(jsonPath("$.cells.B05.neo4j.covered").value(facts.declares("B05", "neo4j")))
+                 .andExpect(jsonPath("$.cells.B05.neo4j.status").value("PASS"))
+-                .andExpect(jsonPath("$.cells.B03.neo4j.covered").value(false))
+-                .andExpect(jsonPath("$.cells.B03.neo4j.status").value("MISSING"));
++                .andExpect(jsonPath("$.cells.B03.neo4j.covered").value(facts.declares("B03", "neo4j")))
++                .andExpect(jsonPath("$.cells.B03.neo4j.status")
++                        .value(facts.declares("B03", "neo4j") ? "PENDING" : "MISSING"));
++        for (int i = 0; i < facts.engines().size(); i++) {
++            coverageResponse.andExpect(jsonPath("$.engines[" + i + "]").value(facts.engines().get(i)));
++        }
+         mvc.perform(get("/api/lineage/mermaid/{suiteId}", suite))
+                 .andExpect(status().isOk())
+                 .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_PLAIN))
+@@ -157,4 +171,18 @@ class LineageServiceTest {
+         assertThat(mermaid).contains("BLOCKS", "contract: B05", "gate:");
+         Files.writeString(Path.of("target", "lineage-test.mmd"), mermaid);
+     }
++
++    private static CoverageCell expectedCell(PackFacts facts, String caseId, String engine, String declaredStatus) {
++        return facts.declares(caseId, engine)
++                ? new CoverageCell(true, declaredStatus, null)
++                : new CoverageCell(false, "MISSING", null);
++    }
++
++    private static long countByKind(ImpactResult result, String kind) {
++        return result.nodes().stream().filter(n -> n.kind().equals(kind)).count();
++    }
++
++    private static List<String> contractsUsingTable(PackFacts facts, String table) {
++        return facts.casesUsingTable(table).stream().map(id -> "contract:" + id).toList();
++    }
+ }
+diff --git a/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java b/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java
+index db00e0d..c6cfe86 100644
+--- a/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java
++++ b/backend/src/test/java/com/example/datatrust/suite/SuiteYamlParserTest.java
+@@ -3,30 +3,32 @@ package com.example.datatrust.suite;
+ import static org.assertj.core.api.Assertions.assertThat;
+ import static org.assertj.core.api.Assertions.assertThatThrownBy;
+ 
++import com.example.datatrust.testsupport.PackFacts;
+ import java.nio.file.Path;
+-import java.util.List;
+ import org.junit.jupiter.api.Test;
+ 
+ /**
+  * {@code suite.yaml} 解析与校验。纯单元测试，不启动 Spring、不连数据库。
++ * 期望值来自 {@link PackFacts} 对原始 YAML 的独立读取，不写死 pack 当前计数。
+  */
+ class SuiteYamlParserTest {
+ 
+     private final SuiteYamlParser parser = new SuiteYamlParser();
++    private final PackFacts facts = PackFacts.movieDw();
+ 
+     @Test
+     void parsesTheMovieDwPack() {
+         SuiteDefinition definition = parser.parse(Path.of("../packs/movie-dw/suite.yaml"));
+ 
+-        assertThat(definition.id()).isEqualTo("movie-dw");
+-        assertThat(definition.dataset()).isEqualTo("movie_dw");
+-        assertThat(definition.version()).isEqualTo("20261202");
+-        assertThat(definition.cases()).hasSize(17);
+-        assertThat(definition.implementationCount()).isEqualTo(33);
+-        assertThat(definition.defaults().tolerance()).isEqualTo(1e-6);
+-        assertThat(definition.defaults().severity()).isEqualTo("HIGH");
+-        assertThat(definition.defaults().timeoutMs()).isEqualTo(60_000);
+-        assertThat(definition.defaults().maxRows()).isEqualTo(10_000);
++        assertThat(definition.id()).isEqualTo(facts.id());
++        assertThat(definition.dataset()).isEqualTo(facts.dataset());
++        assertThat(definition.version()).isEqualTo(facts.version());
++        assertThat(definition.cases()).hasSize(facts.caseCount());
++        assertThat(definition.implementationCount()).isEqualTo(facts.implementationCount());
++        assertThat(definition.defaults().tolerance()).isEqualTo(facts.defaultTolerance());
++        assertThat(definition.defaults().severity()).isEqualTo(facts.defaultSeverity());
++        assertThat(definition.defaults().timeoutMs()).isEqualTo(facts.defaultTimeoutMs());
++        assertThat(definition.defaults().maxRows()).isEqualTo(facts.defaultMaxRows());
+     }
+ 
+     @Test
+@@ -35,17 +37,17 @@ class SuiteYamlParserTest {
+ 
+         SuiteDefinition.CaseDef b03 = caseOf(definition, "B03");
+         assertThat(b03.implementations()).extracting(SuiteDefinition.Implementation::engine)
+-                .containsExactly("hive");
+-        assertThat(b03.goldenVariants()).containsKey("quarter");
++                .containsExactlyElementsOf(facts.enginesOf("B03"));
++        assertThat(b03.goldenVariants().keySet())
++                .containsExactlyInAnyOrderElementsOf(facts.goldenVariantKeys("B03"));
+ 
+         SuiteDefinition.CaseDef b05 = caseOf(definition, "B05");
+         assertThat(b05.implementations()).extracting(SuiteDefinition.Implementation::engine)
+-                .containsExactly("postgres", "hive", "neo4j");
+-        assertThat(b05.params()).containsEntry("keyword", "Harry");
+-        assertThat(b05.output()).containsExactly(
+-                "entity_id", "display_title", "year", "version_count", "product_count", "review_count");
+-        assertThat(b05.key()).containsExactly("entity_id");
+-        assertThat(b05.tables()).containsExactly("entity", "entity_product", "review");
++                .containsExactlyElementsOf(facts.enginesOf("B05"));
++        assertThat(b05.params()).containsEntry("keyword", facts.param("B05", "keyword").asText());
++        assertThat(b05.output()).containsExactlyElementsOf(facts.outputOf("B05"));
++        assertThat(b05.key()).containsExactlyElementsOf(facts.keyOf("B05"));
++        assertThat(b05.tables()).containsExactlyElementsOf(facts.tablesOf("B05"));
+         assertThat(definition.cases()).allSatisfy(c -> assertThat(c.tables()).isNotEmpty());
+     }
+ 
+@@ -81,8 +83,10 @@ class SuiteYamlParserTest {
+     void keepsCompositeKeysAndAllowsAnEmptyKeyForSingleRowCases() {
+         SuiteDefinition definition = parser.parse(Path.of("../packs/movie-dw/suite.yaml"));
+ 
+-        assertThat(caseOf(definition, "B10").key()).containsExactly("director_id", "actor_id");
++        assertThat(caseOf(definition, "B10").key()).containsExactlyElementsOf(facts.keyOf("B10"));
++        assertThat(facts.keyOf("B10")).hasSizeGreaterThan(1);
+         assertThat(caseOf(definition, "B14").key()).isEmpty();
++        assertThat(facts.keyOf("B14")).isEmpty();
+         assertThat(definition.cases()).allSatisfy(c ->
+                 assertThat(c.key()).allSatisfy(column -> assertThat(c.output()).contains(column)));
+     }
+diff --git a/backend/src/test/java/com/example/datatrust/testsupport/PackFacts.java b/backend/src/test/java/com/example/datatrust/testsupport/PackFacts.java
+new file mode 100644
+index 0000000..45682c9
+--- /dev/null
++++ b/backend/src/test/java/com/example/datatrust/testsupport/PackFacts.java
+@@ -0,0 +1,249 @@
++package com.example.datatrust.testsupport;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
++import java.io.IOException;
++import java.io.UncheckedIOException;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.LinkedHashMap;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * 直接读取 pack 原始 YAML 得到的元数据事实，供测试作为期望值。
++ *
++ * <p>刻意不使用生产解析器 {@code SuiteYamlParser} / {@code RulePackLoader}：
++ * 若解析器读错配置，测试的期望值不应跟着一起错。测试只断言
++ * “平台行为 == 配置声明”，因此 pack 增删用例、实现或规则时测试无需改数字。
++ */
++public final class PackFacts {
++
++    public static final Path MOVIE_DW_PACK = Path.of("../packs/movie-dw");
++
++    private static final PackFacts MOVIE_DW = new PackFacts(MOVIE_DW_PACK);
++
++    private final Path packDir;
++    private final JsonNode suite;
++    private final List<CaseFact> cases;
++    private final Map<String, CaseFact> casesById;
++    private final List<String> engines;
++    private final List<String> ruleIds;
++    private final List<String> ruleTypes;
++    private final Map<String, Long> ruleTypeCounts;
++
++    public static PackFacts movieDw() {
++        return MOVIE_DW;
++    }
++
++    public PackFacts(Path packDir) {
++        this.packDir = packDir.toAbsolutePath().normalize();
++        JsonNode suiteRoot = readYaml(this.packDir.resolve("suite.yaml"));
++        this.suite = suiteRoot.required("suite");
++
++        List<CaseFact> parsed = new ArrayList<>();
++        for (JsonNode node : suite.required("cases")) {
++            List<String> implEngines = new ArrayList<>();
++            for (JsonNode impl : node.path("implementations")) {
++                if (impl.hasNonNull("engine")) {
++                    implEngines.add(impl.get("engine").asText());
++                }
++            }
++            parsed.add(new CaseFact(
++                    node.required("queryId").asText(),
++                    List.copyOf(implEngines),
++                    textList(node, "tables"),
++                    textList(node, "output"),
++                    textList(node, "key"),
++                    node.path("golden").asText(null),
++                    variantKeys(node),
++                    node.path("params")));
++        }
++        this.cases = List.copyOf(parsed);
++        Map<String, CaseFact> byId = new LinkedHashMap<>();
++        for (CaseFact fact : this.cases) {
++            byId.put(fact.queryId(), fact);
++        }
++        this.casesById = Map.copyOf(byId);
++
++        // 与覆盖矩阵一致：按 queryId 升序、每个用例内按 implementations 声明顺序去重。
++        LinkedHashSet<String> declaredEngines = new LinkedHashSet<>();
++        this.cases.stream()
++                .sorted(Comparator.comparing(CaseFact::queryId))
++                .forEach(fact -> declaredEngines.addAll(fact.engines()));
++        this.engines = List.copyOf(declaredEngines);
++
++        JsonNode rulesRoot = readYaml(this.packDir.resolve("rules.yaml"));
++        List<String> ids = new ArrayList<>();
++        List<String> types = new ArrayList<>();
++        Map<String, Long> typeCounts = new LinkedHashMap<>();
++        for (JsonNode rule : rulesRoot.path("rules")) {
++            ids.add(rule.required("id").asText());
++            String type = rule.required("type").asText();
++            types.add(type);
++            typeCounts.merge(type, 1L, Long::sum);
++        }
++        this.ruleIds = List.copyOf(ids);
++        this.ruleTypes = List.copyOf(types);
++        this.ruleTypeCounts = Map.copyOf(typeCounts);
++    }
++
++    public Path packDir() {
++        return packDir;
++    }
++
++    public String id() {
++        return suite.required("id").asText();
++    }
++
++    public String dataset() {
++        return suite.required("dataset").asText();
++    }
++
++    public String version() {
++        return suite.required("version").asText();
++    }
++
++    public double defaultTolerance() {
++        return suite.path("defaults").path("tolerance").asDouble();
++    }
++
++    public String defaultSeverity() {
++        return suite.path("defaults").path("severity").asText();
++    }
++
++    public int defaultTimeoutMs() {
++        return suite.path("defaults").path("timeoutMs").asInt();
++    }
++
++    public int defaultMaxRows() {
++        return suite.path("defaults").path("maxRows").asInt();
++    }
++
++    public List<CaseFact> cases() {
++        return cases;
++    }
++
++    public List<String> caseIds() {
++        return cases.stream().map(CaseFact::queryId).toList();
++    }
++
++    public int caseCount() {
++        return cases.size();
++    }
++
++    /** 配置中声明的实现总数，即所有用例 {@code implementations} 条目数之和。 */
++    public int implementationCount() {
++        return cases.stream().mapToInt(fact -> fact.engines().size()).sum();
++    }
++
++    /** 配置中出现过的引擎，按首次声明顺序去重。 */
++    public List<String> engines() {
++        return engines;
++    }
++
++    public int engineCount() {
++        return engines.size();
++    }
++
++    public int engineCount(String engine) {
++        return (int) cases.stream().flatMap(fact -> fact.engines().stream())
++                .filter(engine::equals).count();
++    }
++
++    public List<String> enginesOf(String queryId) {
++        return caseOf(queryId).engines();
++    }
++
++    public boolean declares(String queryId, String engine) {
++        return caseOf(queryId).engines().contains(engine);
++    }
++
++    public List<String> tablesOf(String queryId) {
++        return caseOf(queryId).tables();
++    }
++
++    public List<String> outputOf(String queryId) {
++        return caseOf(queryId).output();
++    }
++
++    public List<String> keyOf(String queryId) {
++        return caseOf(queryId).key();
++    }
++
++    public JsonNode param(String queryId, String name) {
++        return caseOf(queryId).params().path(name);
++    }
++
++    public List<String> goldenVariantKeys(String queryId) {
++        return caseOf(queryId).goldenVariantKeys();
++    }
++
++    public List<String> casesUsingTable(String table) {
++        return cases.stream()
++                .filter(fact -> fact.tables().contains(table))
++                .map(CaseFact::queryId)
++                .toList();
++    }
++
++    public int ruleCount() {
++        return ruleIds.size();
++    }
++
++    public List<String> ruleIds() {
++        return ruleIds;
++    }
++
++    public List<String> ruleTypes() {
++        return ruleTypes;
++    }
++
++    /** 按规则类型名（如 {@code UNIQUENESS}）统计条数。 */
++    public Map<String, Long> ruleTypeCounts() {
++        return ruleTypeCounts;
++    }
++
++    private CaseFact caseOf(String queryId) {
++        CaseFact fact = casesById.get(queryId);
++        if (fact == null) {
++            throw new IllegalArgumentException("suite.yaml 未声明用例 " + queryId);
++        }
++        return fact;
++    }
++
++    private static List<String> textList(JsonNode node, String field) {
++        List<String> values = new ArrayList<>();
++        for (JsonNode item : node.path(field)) {
++            values.add(item.asText());
++        }
++        return List.copyOf(values);
++    }
++
++    private static List<String> variantKeys(JsonNode node) {
++        List<String> keys = new ArrayList<>();
++        node.path("goldenVariants").fieldNames().forEachRemaining(keys::add);
++        return List.copyOf(keys);
++    }
++
++    private static JsonNode readYaml(Path file) {
++        try {
++            return new ObjectMapper(new YAMLFactory()).readTree(file.toFile());
++        } catch (IOException e) {
++            throw new UncheckedIOException("无法读取 pack 元数据：" + file, e);
++        }
++    }
++
++    public record CaseFact(
++            String queryId,
++            List<String> engines,
++            List<String> tables,
++            List<String> output,
++            List<String> key,
++            String golden,
++            List<String> goldenVariantKeys,
++            JsonNode params) {
++    }
++}
+diff --git a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+index c28466f..083216a 100644
+--- a/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
++++ b/backend/src/test/java/com/example/datatrust/web/SuiteAndRunApiTest.java
+@@ -21,6 +21,7 @@ import com.example.datatrust.suite.TestResultRepository;
+ import com.example.datatrust.suite.TestRun;
+ import com.example.datatrust.suite.TestRunRepository;
+ import com.example.datatrust.suite.TestSuiteRepository;
++import com.example.datatrust.testsupport.PackFacts;
+ import com.fasterxml.jackson.core.type.TypeReference;
+ import com.fasterxml.jackson.databind.JsonNode;
+ import com.fasterxml.jackson.databind.ObjectMapper;
+@@ -89,24 +90,27 @@ class SuiteAndRunApiTest {
+     @Autowired
+     ReportRepository reports;
+ 
++    /** 期望值来自 pack 原始 YAML 的独立读取；pack 增删用例/实现/规则时本类无需改数字。 */
++    private final PackFacts facts = PackFacts.movieDw();
++
+     @Test
+     void importsPackThenCreatesAndReadsARun() throws Exception {
+         mvc.perform(post("/api/suites/import"))
+                 .andExpect(status().isOk())
+-                .andExpect(jsonPath("$.name").value("movie-dw"))
+-                .andExpect(jsonPath("$.cases").value(17))
+-                .andExpect(jsonPath("$.implementations").value(33));
++                .andExpect(jsonPath("$.name").value(facts.id()))
++                .andExpect(jsonPath("$.cases").value(facts.caseCount()))
++                .andExpect(jsonPath("$.implementations").value(facts.implementationCount()));
+ 
+         mvc.perform(get("/api/suites"))
+                 .andExpect(status().isOk())
+-                .andExpect(jsonPath("$[0].name").value("movie-dw"))
+-                .andExpect(jsonPath("$[0].cases").value(17));
++                .andExpect(jsonPath("$[0].name").value(facts.id()))
++                .andExpect(jsonPath("$[0].cases").value(facts.caseCount()));
+ 
+         MvcResult created = mvc.perform(post("/api/runs")
+                         .contentType(MediaType.APPLICATION_JSON)
+                         .content("{}"))
+                 .andExpect(status().isAccepted())
+-                .andExpect(jsonPath("$.totalCases").value(17))
++                .andExpect(jsonPath("$.totalCases").value(facts.caseCount()))
+                 .andReturn();
+ 
+         JsonNode body = json.readTree(created.getResponse().getContentAsString());
+@@ -115,27 +119,29 @@ class SuiteAndRunApiTest {
+ 
+         JsonNode detail = awaitTerminal(runId);
+         assertThat(detail.path("run").path("status").asText()).isEqualTo("SUCCESS");
+-        assertThat(detail.path("run").path("totalCases").asInt()).isEqualTo(17);
+-        assertThat(detail.path("run").path("completedCases").asInt()).isEqualTo(17);
++        assertThat(detail.path("run").path("totalCases").asInt()).isEqualTo(facts.caseCount());
++        assertThat(detail.path("run").path("completedCases").asInt()).isEqualTo(facts.caseCount());
+         assertThat(detail.path("progress").path("state").asText()).isEqualTo("SUCCESS");
+-        assertThat(detail.path("progress").path("completed").asInt()).isEqualTo(17);
++        assertThat(detail.path("progress").path("completed").asInt()).isEqualTo(facts.caseCount());
+ 
+         mvc.perform(get("/api/runs/" + runId + "/results"))
+                 .andExpect(status().isOk())
+-                // 17 个用例共 33 个实现项，CaseRunner 每项都落一条（当前分支可能是 ERROR，后续引擎交付后可变）
+-                .andExpect(jsonPath("$.length()").value(33));
++                // CaseRunner 为每个声明的 (用例, 引擎) 实现各落一条结果。
++                .andExpect(jsonPath("$.length()").value(facts.implementationCount()));
+ 
+         mvc.perform(get("/api/runs/" + runId + "/diff"))
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$").isArray());
+ 
+         // 运行先落终态 SUCCESS，监听线程随后执行验收收尾（断言 → 问题台账 → Gate），所以这里等断言写入。
+-        JsonNode assertions = awaitAssertions(runId, 24);
+-        assertThat(assertions.size()).isEqualTo(24);
+-        assertThat(assertions.get(0).path("ruleId").asText()).isEqualTo("PK_product_asin");
+-        assertThat(assertions.get(0).path("ruleType").asText()).isEqualTo("UNIQUENESS");
++        int ruleCount = facts.ruleCount();
++        JsonNode assertions = awaitAssertions(runId, ruleCount);
++        assertThat(assertions.size()).isEqualTo(ruleCount);
++        assertThat(assertions.get(0).path("ruleId").asText()).isEqualTo(facts.ruleIds().get(0));
++        assertThat(assertions.get(0).path("ruleType").asText()).isEqualTo(facts.ruleTypes().get(0));
+         assertThat(assertions.get(0).path("evidence").path("scope").asText()).isEqualTo("sample");
+-        assertThat(assertions.get(23).path("ruleId").asText()).isEqualTo("role_enum");
++        assertThat(assertions.get(ruleCount - 1).path("ruleId").asText())
++                .isEqualTo(facts.ruleIds().get(ruleCount - 1));
+     }
+ 
+     @Test
+@@ -148,10 +154,10 @@ class SuiteAndRunApiTest {
+ 
+         mvc.perform(get("/api/suites/" + suiteId + "/cases"))
+                 .andExpect(status().isOk())
+-                .andExpect(jsonPath("$.length()").value(17))
+-                .andExpect(jsonPath("$[0].queryId").value("B01"))
+-                .andExpect(jsonPath("$[0].engines", hasItem("postgres")))
+-                .andExpect(jsonPath("$[0].implementations").value(3));
++                .andExpect(jsonPath("$.length()").value(facts.caseCount()))
++                .andExpect(jsonPath("$[0].queryId").value(facts.caseIds().get(0)))
++                .andExpect(jsonPath("$[0].engines", hasItem(facts.enginesOf(facts.caseIds().get(0)).get(0))))
++                .andExpect(jsonPath("$[0].implementations").value(facts.enginesOf(facts.caseIds().get(0)).size()));
+     }
+ 
+     @Test
+@@ -160,7 +166,7 @@ class SuiteAndRunApiTest {
+         mvc.perform(post("/api/suites/import"))
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$.created").value(false))
+-                .andExpect(jsonPath("$.cases").value(17));
++                .andExpect(jsonPath("$.cases").value(facts.caseCount()));
+ 
+         mvc.perform(get("/api/suites"))
+                 .andExpect(status().isOk())
+@@ -200,14 +206,14 @@ class SuiteAndRunApiTest {
+ 
+     @Test
+     void enginesAreRegisteredFromThePackOnStartup() throws Exception {
+-        mvc.perform(get("/api/engines"))
++        var enginesResponse = mvc.perform(get("/api/engines"))
+                 .andExpect(status().isOk())
+-                .andExpect(jsonPath("$.length()").value(3))
+-                .andExpect(jsonPath("$[*].name", hasItem("postgres")))
+-                .andExpect(jsonPath("$[*].name", hasItem("hive")))
+-                .andExpect(jsonPath("$[*].name", hasItem("neo4j")))
++                .andExpect(jsonPath("$.length()").value(facts.engineCount()))
+                 .andExpect(jsonPath("$[*].type", hasItem("JDBC")))
+                 .andExpect(jsonPath("$[*].enabled", hasItem(true)));
++        for (String engine : facts.engines()) {
++            enginesResponse.andExpect(jsonPath("$[*].name", hasItem(engine)));
++        }
+     }
+ 
+     @Test
+@@ -217,7 +223,8 @@ class SuiteAndRunApiTest {
+         Path pack = Path.of("../packs/movie-dw");
+         var suite = new SuiteYamlParser().parse(pack.resolve("suite.yaml"));
+         var queries = suite.cases().stream().flatMap(query -> query.implementations().stream()).toList();
+-        assertThat(queries).filteredOn(impl -> impl.engine().equals("postgres")).hasSize(11)
++        assertThat(queries).filteredOn(impl -> impl.engine().equals("postgres"))
++                .hasSize(facts.engineCount("postgres"))
+                 .allMatch(impl -> Files.isRegularFile(pack.resolve(impl.file())));
+         var missing = queries.stream().map(impl -> impl.file())
+                 .filter(file -> !Files.isRegularFile(pack.resolve(file))).toList();
+@@ -226,9 +233,9 @@ class SuiteAndRunApiTest {
+         mvc.perform(get("/api/packs"))
+                 .andExpect(status().isOk())
+                 .andExpect(jsonPath("$.length()").value(1))
+-                .andExpect(jsonPath("$[0].id").value("movie-dw"))
+-                .andExpect(jsonPath("$[0].cases").value(17))
+-                .andExpect(jsonPath("$[0].implementations").value(33))
++                .andExpect(jsonPath("$[0].id").value(facts.id()))
++                .andExpect(jsonPath("$[0].cases").value(facts.caseCount()))
++                .andExpect(jsonPath("$[0].implementations").value(facts.implementationCount()))
+                 .andExpect(jsonPath("$[0].checks[?(@.label == 'golden')].status", hasItem("OK")))
+                 .andExpect(jsonPath("$[0].checks[?(@.label == '查询实现')].status", hasItem(expected)))
+                 .andExpect(jsonPath("$[0].missing", equalTo(missing.stream().distinct().limit(12).toList())))
+@@ -538,7 +545,7 @@ class SuiteAndRunApiTest {
+     }
+ 
+     /**
+-     * 轮询 GET /api/runs/{id}/assertions，直到收尾写入的 24 条断言可见（最多 30 秒）。
++     * 轮询 GET /api/runs/{id}/assertions，直到收尾写入的断言可见（最多 30 秒）。
+      * 规范库可达时全部 PASS，不可达时记 SKIPPED；断言在运行终态之后异步写入，不能立刻断言。
+      */
+     private JsonNode awaitAssertions(long runId, int expected) throws Exception {
+@@ -563,8 +570,8 @@ class SuiteAndRunApiTest {
+         run.setSuiteId(suiteId);
+         run.setStatus("PENDING");
+         run.setTriggeredBy("MANUAL");
+-        run.setContractVersion("20261202");
+-        run.setTotalCases(17);
++        run.setContractVersion(facts.version());
++        run.setTotalCases(facts.caseCount());
+         run.setCompletedCases(0);
+         run.setSummary("{}");
+         return runs.save(run).getId();

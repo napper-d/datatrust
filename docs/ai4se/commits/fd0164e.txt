@@ -1,0 +1,918 @@
+commit fd0164e7f626128a06cf4cb59fcb3b8cdf70a58b
+Author:     napper-d <duby060808@126.com>
+AuthorDate: Sat Dec 26 19:49:10 2026 +0800
+Commit:     napper-d <duby060808@126.com>
+CommitDate: Sat Dec 26 19:49:10 2026 +0800
+
+    feat(pack): 补齐 movie-dw 三引擎实现至 51 个
+    
+    - 新增 PG 6 / Hive 7 / Neo4j 5 个查询文件，17 条契约均覆盖 postgres、hive、neo4j
+    - S01 增加 tconst: null、S03 增加 genre_id: null；B14 保持现有 9 列汇总契约
+    - 同步 pack 与各引擎查询 README 的计数与文件说明
+    - 未改动任何 DataTrust 生产实现代码；运行 #17 验证 51/51 PASS、24/24 规则 PASS、Gate PASS
+---
+ packs/movie-dw/README.md                  | 11 ++--
+ packs/movie-dw/queries/hive/B10.sql       | 26 +++++++++
+ packs/movie-dw/queries/hive/B12.sql       | 20 +++++++
+ packs/movie-dw/queries/hive/B13.sql       | 10 ++++
+ packs/movie-dw/queries/hive/B14.sql       | 49 +++++++++++++++++
+ packs/movie-dw/queries/hive/README.md     | 15 +++--
+ packs/movie-dw/queries/hive/S01.sql       | 91 +++++++++++++++++++++++++++++++
+ packs/movie-dw/queries/hive/S02.sql       | 53 ++++++++++++++++++
+ packs/movie-dw/queries/hive/S03.sql       | 33 +++++++++++
+ packs/movie-dw/queries/neo4j/B03.cypher   | 11 ++++
+ packs/movie-dw/queries/neo4j/B04.cypher   | 10 ++++
+ packs/movie-dw/queries/neo4j/B12.cypher   |  9 +++
+ packs/movie-dw/queries/neo4j/B13.cypher   |  9 +++
+ packs/movie-dw/queries/neo4j/B14.cypher   | 31 +++++++++++
+ packs/movie-dw/queries/neo4j/README.md    |  9 ++-
+ packs/movie-dw/queries/postgres/B03.sql   | 19 +++++++
+ packs/movie-dw/queries/postgres/B04.sql   | 14 +++++
+ packs/movie-dw/queries/postgres/B10.sql   | 17 ++++++
+ packs/movie-dw/queries/postgres/README.md | 10 +++-
+ packs/movie-dw/queries/postgres/S01.sql   | 60 ++++++++++++++++++++
+ packs/movie-dw/queries/postgres/S02.sql   | 33 +++++++++++
+ packs/movie-dw/queries/postgres/S03.sql   | 21 +++++++
+ packs/movie-dw/suite.yaml                 | 40 ++++++++++----
+ 23 files changed, 577 insertions(+), 24 deletions(-)
+
+diff --git a/packs/movie-dw/README.md b/packs/movie-dw/README.md
+index 464f465..ac1b453 100644
+--- a/packs/movie-dw/README.md
++++ b/packs/movie-dw/README.md
+@@ -7,7 +7,7 @@
+ 
+ ```text
+ packs/movie-dw/
+-├─ suite.yaml              17 条契约 / 33 个引擎实现
++├─ suite.yaml              17 条契约 / 51 个引擎实现（PG / Hive / Neo4j 各 17）
+ ├─ rules.yaml              数据质量规则（24 项断言的子集 + 导入说明）
+ ├─ gate.yaml               Gate 策略（100% 口径）
+ ├─ engines/
+@@ -15,9 +15,9 @@ packs/movie-dw/
+ │  ├─ hive.yaml            M3
+ │  └─ neo4j.yaml           M4
+ ├─ queries/
+-│  ├─ postgres/            M2：B01、B02、B05–B09、B11–B14
+-│  ├─ hive/                M3：B01–B09、B11
+-│  └─ neo4j/               M4：B01、B02、B05–B11、S01–S03
++│  ├─ postgres/            M2：B01–B14、S01–S03（17 条）
++│  ├─ hive/                M3：B01–B14、S01–S03（17 条）
++│  └─ neo4j/               M4：B01–B14、S01–S03（17 条）
+ ├─ golden/                 19 个 golden（17 条契约 + B03/B14 变体）
+ └─ fixtures/                回放数据（当前为空，由 M3 录制后产生）
+    ├─ recorded/             真实执行后录制，可用于验收
+@@ -27,7 +27,8 @@ packs/movie-dw/
+ ## 契约与实现
+ 
+ - **17 条契约**：B01–B14（业务）、S01–S03（展示）。
+-- **33 个实现**：同一契约在不同引擎上的查询实现；分配见 [`../../docs/roles.md`](../../docs/roles.md) §5。
++- **51 个实现**：同一契约在 PostgreSQL、Hive、Neo4j 三个引擎上的查询实现，每个用例三条；分配见 [`../../docs/roles.md`](../../docs/roles.md) §5。
++- 9 条 ETL 扩展查询（`E*`）没有 golden，不纳入本套件。
+ - `suite.yaml` 只引用文件，不内联 SQL/Cypher；查询正文在 `queries/{engine}/`。
+ - 参数、输出列、排序与 golden 的对应关系以 `suite.yaml` 为准。
+ 
+diff --git a/packs/movie-dw/queries/hive/B10.sql b/packs/movie-dw/queries/hive/B10.sql
+new file mode 100644
+index 0000000..e34ddcd
+--- /dev/null
++++ b/packs/movie-dw/queries/hive/B10.sql
+@@ -0,0 +1,26 @@
++-- DataTrust · M3 Hive 查询实现（Spark SQL；{name} 为参数占位符，由 HiveQueryExecutor 按类型渲染）
++-- B10 导演—演员合作 TopN
++-- 口径：同一实体下 role='director' 与 role='actor' 组成一对（排除同一人）；
++--       strict=true 时双方都只取 IMDb 支撑的边；
++--       按合作数降序，同数按 director_id、actor_id 升序。
++SELECT
++  d.person_id AS director_id,
++  p.name AS director_name,
++  a.person_id AS actor_id,
++  b.name AS actor_name,
++  COUNT(*) AS collaboration_count
++FROM movie_dw.entity_person AS d
++JOIN movie_dw.entity_person AS a
++  ON d.entity_id = a.entity_id
++ AND d.person_id <> a.person_id
++JOIN movie_dw.person AS p
++  ON p.person_id = d.person_id
++JOIN movie_dw.person AS b
++  ON b.person_id = a.person_id
++WHERE d.role = 'director'
++  AND a.role = 'actor'
++  AND (NOT {strict} OR (d.sources IN ('imdb', 'imdb,page') AND a.sources IN ('imdb', 'imdb,page')))
++GROUP BY d.person_id, p.name, a.person_id, b.name
++HAVING COUNT(*) >= {min_collaborations}
++ORDER BY collaboration_count DESC, director_id ASC, actor_id ASC
++LIMIT {top_n}
+diff --git a/packs/movie-dw/queries/hive/B12.sql b/packs/movie-dw/queries/hive/B12.sql
+new file mode 100644
+index 0000000..4fd1d7e
+--- /dev/null
++++ b/packs/movie-dw/queries/hive/B12.sql
+@@ -0,0 +1,20 @@
++-- DataTrust · M3 Hive 查询实现（Spark SQL；{name} 为参数占位符，由 HiveQueryExecutor 按类型渲染）
++-- B12 类型 + 年代统计
++-- 口径：仅 IMDb 类型；左连接保留没有评论的电影，均分按评论而非电影加权；按年份升序。
++SELECT
++  e.year AS year,
++  COUNT(DISTINCT e.entity_id) AS entity_count,
++  COUNT(r.review_id) AS review_count,
++  ROUND(AVG(r.rating), 3) AS avg_rating
++FROM movie_dw.entity AS e
++JOIN movie_dw.entity_genre AS g
++  ON e.entity_id = g.entity_id
++LEFT JOIN movie_dw.entity_product AS ep
++  ON e.entity_id = ep.entity_id
++LEFT JOIN movie_dw.review AS r
++  ON ep.asin = r.asin
++WHERE g.genre_id = {genre_id}
++  AND g.source = 'imdb'
++  AND e.year BETWEEN {year_from} AND {year_to}
++GROUP BY e.year
++ORDER BY e.year
+diff --git a/packs/movie-dw/queries/hive/B13.sql b/packs/movie-dw/queries/hive/B13.sql
+new file mode 100644
+index 0000000..6db2cee
+--- /dev/null
++++ b/packs/movie-dw/queries/hive/B13.sql
+@@ -0,0 +1,10 @@
++-- DataTrust · M3 Hive 查询实现（Spark SQL；{name} 为参数占位符，由 HiveQueryExecutor 按类型渲染）
++-- B13 非电影数据量
++-- 口径：分母是全部商品，保留 movie 组；占比保留四位小数；按商品数降序、类别升序。
++SELECT
++  v8_class,
++  COUNT(*) AS product_count,
++  ROUND(COUNT(*) / SUM(COUNT(*)) OVER (), 4) AS share
++FROM movie_dw.product
++GROUP BY v8_class
++ORDER BY product_count DESC, v8_class ASC
+diff --git a/packs/movie-dw/queries/hive/B14.sql b/packs/movie-dw/queries/hive/B14.sql
+new file mode 100644
+index 0000000..15ced4d
+--- /dev/null
++++ b/packs/movie-dw/queries/hive/B14.sql
+@@ -0,0 +1,49 @@
++-- DataTrust · M3 Hive 查询实现（Spark SQL；{name} 为参数占位符，由 HiveQueryExecutor 按类型渲染）
++-- B14 系列溯源（汇总契约：单行 9 个标量列；另验 golden/B14.series.json）
++-- 口径：标题按大小写不敏感的子串匹配（与 DataTrust 的 B14 汇总契约一致）；
++--       entity_count/product_count/review_count 为全部命中影片的合计；
++--       first_* 为首部影片（年份未知排最后，按年份、标题、entity_id 升序）；
++--       version_count 取 entity.size。
++WITH films AS (
++  SELECT
++    e.entity_id AS entity_id,
++    e.display_title AS display_title,
++    e.year AS year,
++    e.size AS version_count,
++    COUNT(DISTINCT ep.asin) AS product_count,
++    COUNT(r.review_id) AS review_count
++  FROM movie_dw.entity AS e
++  LEFT JOIN movie_dw.entity_product AS ep
++    ON ep.entity_id = e.entity_id
++  LEFT JOIN movie_dw.review AS r
++    ON r.asin = ep.asin
++  WHERE e.display_title IS NOT NULL
++    AND instr(lower(e.display_title), lower({keyword})) > 0
++  GROUP BY e.entity_id, e.display_title, e.year, e.size
++),
++totals AS (
++  SELECT
++    COUNT(*) AS entity_count,
++    COALESCE(SUM(product_count), 0) AS product_count,
++    COALESCE(SUM(review_count), 0) AS review_count
++  FROM films
++),
++first_film AS (
++  SELECT *
++  FROM films
++  ORDER BY year ASC NULLS LAST, display_title ASC, entity_id ASC
++  LIMIT 1
++)
++SELECT
++  t.entity_count,
++  t.product_count,
++  t.review_count,
++  f.entity_id AS first_entity_id,
++  f.display_title AS first_title,
++  f.year AS first_year,
++  f.version_count AS first_version_count,
++  f.product_count AS first_product_count,
++  f.review_count AS first_review_count
++FROM totals AS t
++LEFT JOIN first_film AS f
++  ON 1 = 1
+diff --git a/packs/movie-dw/queries/hive/README.md b/packs/movie-dw/queries/hive/README.md
+index 5243905..eac4bf0 100644
+--- a/packs/movie-dw/queries/hive/README.md
++++ b/packs/movie-dw/queries/hive/README.md
+@@ -1,10 +1,10 @@
+ # queries/hive — Hive / Spark 查询实现
+ 
+-> Owner：**M3** ｜ 数量：**10 条**
++> Owner：**M3** ｜ 数量：**17 条**（B01–B14、S01–S03）
+ >
+-> 验证（2026-12-23 复核）：2026-12-22 Docker `datatrust-spark`（Spark 3.5.1）+ sample 装载后，运行 #13 的
+-> 10 条 Hive 查询全部 `LIVE` / `PASS`；2026-12-17/18 在真实 Spark 3.5.10 上录制（10/10 golden match，
+-> fixture 为 `RECORDED`）。实测边界、方言坑与未验证项见 [`docs/engine-hive.md`](../../../../docs/engine-hive.md)。
++> 验证（2026-12-26 复核）：Docker `datatrust-spark`（Spark 3.5.1）+ sample 装载后，运行 #17 的
++> 17 条 Hive 查询全部 `LIVE` / `PASS`；2026-12-17/18 在真实 Spark 3.5.10 上录制 10 条
++> （10/10 golden match，fixture 为 `RECORDED`）。实测边界、方言坑与未验证项见 [`docs/engine-hive.md`](../../../../docs/engine-hive.md)。
+ 
+ ## 文件
+ 
+@@ -19,7 +19,14 @@
+ | `B07.sql` | 演员参演/主演作品数 | `ordering` |
+ | `B08.sql` | 类型电影数 | 去重 |
+ | `B09.sql` | 演员—演员合作 TopN | 最重 |
++| `B10.sql` | 导演—演员合作 TopN | 与 PG 同口径 |
+ | `B11.sql` | 高分电影 TopN | 精度 |
++| `B12.sql` | 类型 + 年代统计 | 左连接 |
++| `B13.sql` | 非电影数据量 | 全表分组 |
++| `B14.sql` | 哈利波特系列溯源 | 旧汇总契约（9 个标量列） |
++| `S01.sql` | 实体全景 | 聚合为紧凑 JSON 字符串 |
++| `S02.sql` | 类型内演员组合 | 先按作品计评论，再按演员对汇总 |
++| `S03.sql` | 正面评价占比 | `genre_id` 可空过滤 |
+ 
+ ## 约定
+ 
+diff --git a/packs/movie-dw/queries/hive/S01.sql b/packs/movie-dw/queries/hive/S01.sql
+new file mode 100644
+index 0000000..c29121e
+--- /dev/null
++++ b/packs/movie-dw/queries/hive/S01.sql
+@@ -0,0 +1,91 @@
++-- DataTrust · M3 Hive 查询实现（Spark SQL；{name} 为参数占位符，由 HiveQueryExecutor 按类型渲染）
++-- S01 实体全景
++-- 口径：entity_id 或 tconst 二选一（tconst 为空时按 entity_id）；
++--       genres 只取 imdb 来源、按 genre_id 升序；directors 按 person_id 升序；
++--       cast 按 ordering 数字升序（空值排后）再按 person_id；
++--       三个数组输出紧凑 JSON 文本（to_json 无空格）。
++WITH target AS (
++  SELECT *
++  FROM movie_dw.entity
++  WHERE ({tconst} IS NOT NULL AND tconst = {tconst})
++     OR ({tconst} IS NULL AND entity_id = {entity_id})
++),
++reviews AS (
++  SELECT
++    ep.entity_id AS entity_id,
++    COUNT(*) AS review_count,
++    ROUND(AVG(r.rating), 3) AS avg_rating
++  FROM target AS t
++  JOIN movie_dw.entity_product AS ep
++    ON t.entity_id = ep.entity_id
++  JOIN movie_dw.review AS r
++    ON ep.asin = r.asin
++  GROUP BY ep.entity_id
++),
++genres AS (
++  SELECT
++    a.entity_id AS entity_id,
++    to_json(transform(
++      sort_array(collect_list(struct(g.genre_id, g.name_zh AS label))),
++      x -> x.label
++    )) AS names
++  FROM movie_dw.entity_genre AS a
++  JOIN movie_dw.genre_dim AS g
++    ON g.genre_id = a.genre_id
++  WHERE a.source = 'imdb'
++    AND a.entity_id IN (SELECT entity_id FROM target)
++  GROUP BY a.entity_id
++),
++directors AS (
++  SELECT
++    a.entity_id AS entity_id,
++    to_json(transform(
++      sort_array(collect_list(struct(p.person_id, p.name AS label))),
++      x -> x.label
++    )) AS names
++  FROM movie_dw.entity_person AS a
++  JOIN movie_dw.person AS p
++    ON p.person_id = a.person_id
++  WHERE a.role = 'director'
++    AND a.entity_id IN (SELECT entity_id FROM target)
++  GROUP BY a.entity_id
++),
++actors AS (
++  SELECT
++    a.entity_id AS entity_id,
++    to_json(transform(
++      sort_array(collect_list(struct(
++        coalesce(try_cast(a.ordering AS INT), 2147483647) AS pos,
++        p.person_id AS person_id,
++        p.name AS label
++      ))),
++      x -> x.label
++    )) AS names
++  FROM movie_dw.entity_person AS a
++  JOIN movie_dw.person AS p
++    ON p.person_id = a.person_id
++  WHERE a.role = 'actor'
++    AND a.entity_id IN (SELECT entity_id FROM target)
++  GROUP BY a.entity_id
++)
++SELECT
++  t.entity_id,
++  t.display_title,
++  t.year,
++  t.runtime_minutes,
++  t.imdb_title_type,
++  COALESCE(g.names, '[]') AS genres,
++  COALESCE(d.names, '[]') AS directors,
++  COALESCE(a.names, '[]') AS cast,
++  COALESCE(r.review_count, 0) AS review_count,
++  r.avg_rating
++FROM target AS t
++LEFT JOIN reviews AS r
++  ON r.entity_id = t.entity_id
++LEFT JOIN genres AS g
++  ON g.entity_id = t.entity_id
++LEFT JOIN directors AS d
++  ON d.entity_id = t.entity_id
++LEFT JOIN actors AS a
++  ON a.entity_id = t.entity_id
++ORDER BY t.entity_id ASC
+diff --git a/packs/movie-dw/queries/hive/S02.sql b/packs/movie-dw/queries/hive/S02.sql
+new file mode 100644
+index 0000000..56e7622
+--- /dev/null
++++ b/packs/movie-dw/queries/hive/S02.sql
+@@ -0,0 +1,53 @@
++-- DataTrust · M3 Hive 查询实现（Spark SQL；{name} 为参数占位符，由 HiveQueryExecutor 按类型渲染）
++-- S02 类型内演员组合
++-- 口径：指定类型（imdb 来源）的电影内，两位演员搭档的影片数与评论数；
++--       strict=true 时演员边只取 IMDb 支撑；
++--       按评论数、影片数降序，再按人物 ID 升序。
++WITH films AS (
++  SELECT
++    g.entity_id AS entity_id,
++    COUNT(r.review_id) AS reviews
++  FROM movie_dw.entity_genre AS g
++  JOIN movie_dw.entity_product AS ep
++    ON ep.entity_id = g.entity_id
++  LEFT JOIN movie_dw.review AS r
++    ON ep.asin = r.asin
++  WHERE g.source = 'imdb'
++    AND g.genre_id = {genre_id}
++  GROUP BY g.entity_id
++),
++credits AS (
++  SELECT entity_id, person_id
++  FROM movie_dw.entity_person
++  WHERE role = 'actor'
++    AND (NOT {strict} OR sources IN ('imdb', 'imdb,page'))
++),
++ranked AS (
++  SELECT
++    a.person_id AS ida,
++    b.person_id AS idb,
++    COUNT(*) AS entity_count,
++    SUM(f.reviews) AS review_count
++  FROM films AS f
++  JOIN credits AS a
++    ON a.entity_id = f.entity_id
++  JOIN credits AS b
++    ON b.entity_id = f.entity_id
++   AND a.person_id < b.person_id
++  GROUP BY a.person_id, b.person_id
++  ORDER BY review_count DESC, entity_count DESC, ida ASC, idb ASC
++  LIMIT {top_n}
++)
++SELECT
++  pa.person_id AS person1_id,
++  pa.name AS person1_name,
++  pb.person_id AS person2_id,
++  pb.name AS person2_name,
++  t.entity_count,
++  t.review_count
++FROM ranked AS t
++JOIN movie_dw.person AS pa
++  ON pa.person_id = t.ida
++JOIN movie_dw.person AS pb
++  ON pb.person_id = t.idb
++ORDER BY t.review_count DESC, t.entity_count DESC, t.ida ASC, t.idb ASC
+diff --git a/packs/movie-dw/queries/hive/S03.sql b/packs/movie-dw/queries/hive/S03.sql
+new file mode 100644
+index 0000000..5b967e7
+--- /dev/null
++++ b/packs/movie-dw/queries/hive/S03.sql
+@@ -0,0 +1,33 @@
++-- DataTrust · M3 Hive 查询实现（Spark SQL；{name} 为参数占位符，由 HiveQueryExecutor 按类型渲染）
++-- S03 正面评价占比
++-- 口径：评论数 >= 5 的实体，评分 >= 4 记为正面；可按类型过滤（genre_id 为空不过滤）；
++--       占比保留四位小数，按占比、评论数降序，再按 entity_id 升序。
++WITH scores AS (
++  SELECT
++    e.entity_id AS entity_id,
++    e.display_title AS display_title,
++    COUNT(*) AS review_count,
++    SUM(CASE WHEN r.rating >= 4 THEN 1 ELSE 0 END) AS positive_count
++  FROM movie_dw.entity AS e
++  JOIN movie_dw.entity_product AS ep
++    ON ep.entity_id = e.entity_id
++  JOIN movie_dw.review AS r
++    ON r.asin = ep.asin
++  LEFT JOIN movie_dw.entity_genre AS g
++    ON g.entity_id = e.entity_id
++   AND g.genre_id = {genre_id}
++   AND g.source = 'imdb'
++  WHERE e.year BETWEEN {year_from} AND {year_to}
++    AND ({genre_id} IS NULL OR g.genre_id IS NOT NULL)
++  GROUP BY e.entity_id, e.display_title
++  HAVING COUNT(*) >= 5
++)
++SELECT
++  entity_id,
++  display_title,
++  review_count,
++  positive_count,
++  ROUND(positive_count / review_count, 4) AS positive_ratio
++FROM scores
++ORDER BY positive_ratio DESC, review_count DESC, entity_id ASC
++LIMIT {top_n}
+diff --git a/packs/movie-dw/queries/neo4j/B03.cypher b/packs/movie-dw/queries/neo4j/B03.cypher
+new file mode 100644
+index 0000000..8cd8d0e
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B03.cypher
+@@ -0,0 +1,11 @@
++// B03 | M4 | golden/B03.json, golden/B03.quarter.json | Neo4j 5.26, read-only movie sample
++MATCH ()-[r:REVIEWED]->(:Product {v8_class: 'movie'})
++WITH date(left(r.review_date, 10)) AS d
++WHERE d.year = $year
++WITH CASE WHEN $granularity = 'month' THEN d.month ELSE d.quarter END AS n, count(*) AS total
++WITH collect({n: n, total: total}) AS counts
++UNWIND range(1, CASE WHEN $granularity = 'month' THEN 12 ELSE 4 END) AS i
++RETURN toString($year) + '-' +
++       CASE WHEN $granularity = 'month' THEN right('0' + toString(i), 2) ELSE 'Q' + toString(i) END AS period,
++       coalesce(head([x IN counts WHERE x.n = i | x.total]), 0) AS review_count
++ORDER BY i
+diff --git a/packs/movie-dw/queries/neo4j/B04.cypher b/packs/movie-dw/queries/neo4j/B04.cypher
+new file mode 100644
+index 0000000..99aa42f
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B04.cypher
+@@ -0,0 +1,10 @@
++// B04 | M4 | golden/B04.json | Neo4j 5.26, read-only movie sample
++MATCH ()-[r:REVIEWED]->(:Product {v8_class: 'movie'})
++WITH date(left(r.review_date, 10)) AS d
++WHERE $year_from <= d.year <= $year_to
++WITH d.dayOfWeek AS n, count(*) AS total
++WITH collect({n: n, total: total}) AS counts
++UNWIND range(1, 7) AS i
++RETURN i AS weekday,
++       coalesce(head([x IN counts WHERE x.n = i | x.total]), 0) AS review_count
++ORDER BY i
+diff --git a/packs/movie-dw/queries/neo4j/B12.cypher b/packs/movie-dw/queries/neo4j/B12.cypher
+new file mode 100644
+index 0000000..ae6f95c
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B12.cypher
+@@ -0,0 +1,9 @@
++// B12 | M4 | golden/B12.json | Neo4j 5.26, read-only movie sample
++MATCH (e:Entity)-[:HAS_GENRE {source: 'imdb'}]->(:Genre {genre_id: $genre_id})
++WHERE $year_from <= e.year <= $year_to
++OPTIONAL MATCH (e)<-[:BELONGS_TO]-(:Product)<-[r:REVIEWED]-()
++RETURN e.year AS year,
++       count(DISTINCT e) AS entity_count,
++       count(r) AS review_count,
++       round(avg(r.rating), 3, 'HALF_UP') AS avg_rating
++ORDER BY year
+diff --git a/packs/movie-dw/queries/neo4j/B13.cypher b/packs/movie-dw/queries/neo4j/B13.cypher
+new file mode 100644
+index 0000000..6f408bb
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B13.cypher
+@@ -0,0 +1,9 @@
++// B13 | M4 | golden/B13.json | Neo4j 5.26, read-only movie sample
++MATCH (p:Product)
++WITH p.v8_class AS c, count(*) AS n
++WITH collect({c: c, n: n}) AS groups, sum(n) AS total
++UNWIND groups AS g
++RETURN g.c AS v8_class,
++       g.n AS product_count,
++       round(1.0 * g.n / total, 4, 'HALF_UP') AS share
++ORDER BY product_count DESC, v8_class
+diff --git a/packs/movie-dw/queries/neo4j/B14.cypher b/packs/movie-dw/queries/neo4j/B14.cypher
+new file mode 100644
+index 0000000..404d6c4
+--- /dev/null
++++ b/packs/movie-dw/queries/neo4j/B14.cypher
+@@ -0,0 +1,31 @@
++// B14 | M4 | golden/B14.json (variant golden/B14.series.json) | Neo4j 5.26, read-only movie sample
++// 汇总契约：单行 9 个标量列；first_* 取年份未知排最后、按年份/标题/entity_id 升序的首部影片。
++MATCH (e:Entity)
++WHERE e.display_title IS NOT NULL
++  AND toLower(e.display_title) CONTAINS toLower($keyword)
++OPTIONAL MATCH (e)<-[:BELONGS_TO]-(p:Product)
++OPTIONAL MATCH (p)<-[r:REVIEWED]-()
++WITH e, count(DISTINCT p) AS product_count, count(r) AS review_count
++WITH collect({
++  entity_id: e.entity_id,
++  display_title: e.display_title,
++  year: e.year,
++  version_count: e.size,
++  product_count: product_count,
++  review_count: review_count
++}) AS films
++WITH size(films) AS entity_count,
++     reduce(s = 0, f IN films | s + f.product_count) AS product_count,
++     reduce(s = 0, f IN films | s + f.review_count) AS review_count,
++     films
++UNWIND (CASE WHEN size(films) = 0 THEN [null] ELSE films END) AS f
++WITH entity_count, product_count, review_count, f
++ORDER BY f.year IS NULL, f.year, f.display_title, f.entity_id
++WITH entity_count, product_count, review_count, head(collect(f)) AS first
++RETURN entity_count, product_count, review_count,
++       first.entity_id AS first_entity_id,
++       first.display_title AS first_title,
++       first.year AS first_year,
++       first.version_count AS first_version_count,
++       first.product_count AS first_product_count,
++       first.review_count AS first_review_count
+diff --git a/packs/movie-dw/queries/neo4j/README.md b/packs/movie-dw/queries/neo4j/README.md
+index 4f25cab..db66782 100644
+--- a/packs/movie-dw/queries/neo4j/README.md
++++ b/packs/movie-dw/queries/neo4j/README.md
+@@ -1,6 +1,6 @@
+ # queries/neo4j — Cypher 查询实现
+ 
+-> Owner：**M4** ｜ 数量：**12 条**
++> Owner：**M4** ｜ 数量：**17 条**（B01–B14、S01–S03）
+ 
+ ## 文件
+ 
+@@ -8,6 +8,8 @@
+ |---|---|---|
+ | [B01](B01.cypher) | 年度作品数 | 按年份区间统计不同 `entity_id`，未限定 `imdb_title_type` |
+ | [B02](B02.cypher) | 年度评论量与均分 | 取 `v8_class='movie'` 的商品，按评论年份统计，均分仅计有评分的评论 |
++| [B03](B03.cypher) | 月度/季度评论量 | `granularity` 支持 `month` / `quarter`，补 0 |
++| [B04](B04.cypher) | 周几评论量 | 固定 7 行 |
+ | [B05](B05.cypher) | 片名检索 | 关键词匹配 `title_key`，返回版本数、商品数和评论量 |
+ | [B06](B06.cypher) | 导演作品数 | 按人员 ID 或姓名定位导演，沿 `DIRECTED` 统计不同作品 |
+ | [B07](B07.cypher) | 参演与主演作品数 | 沿 `ACTED_IN` 统计，主演要求 `ordering` 为数字且不超过 5 |
+@@ -15,6 +17,9 @@
+ | [B09](B09.cypher) | 演员合作排名 | 演员 ID 升序配对，按共同作品去重计数，可限定类型 |
+ | [B10](B10.cypher) | 导演与演员合作排名 | 排除同一人，以不同合作作品数排名 |
+ | [B11](B11.cypher) | 高分作品排名 | 先过滤评论量与评分，再按未舍入的均分排名，展示三位小数 |
++| [B12](B12.cypher) | 类型 + 年代统计 | 类型可选过滤，按年份统计作品、评论与均分 |
++| [B13](B13.cypher) | 非电影数据量 | 按 `v8_class` 分组统计商品数与占比 |
++| [B14](B14.cypher) | 哈利波特系列溯源 | 旧汇总契约（9 个标量列），`OPTIONAL MATCH` 兼容无影片情况 |
+ | [S01](S01.cypher) | 实体全景 | 按 `entity_id` 或 `tconst` 查实体，聚合有序类型、导演、演员列表及评论统计 |
+ | [S02](S02.cypher) | 类型内演员组合 | 先按作品计评论，再按演员对汇总合作作品数和总评论量 |
+ | [S03](S03.cypher) | 正面评价占比 | 限定作品年份和可选类型，至少 5 条评论，评分 ≥ 4 为正面 |
+@@ -30,6 +35,6 @@
+ ## 参考
+ 
+ - 上游 SQL 仅作语义参考，Cypher 需独立实现。
+-- 按[引擎说明](../../../../docs/engine-neo4j.md#验证)配置抽样 CSV 后，在仓库根目录运行 `mvn -B -f backend/pom.xml "-Dtest=Neo4jSampleIT" test`，检查 12 个用例均执行且无跳过。
++- 按[引擎说明](../../../../docs/engine-neo4j.md#验证)配置抽样 CSV 后，在仓库根目录运行 `mvn -B -f backend/pom.xml "-Dtest=Neo4jSampleIT" test`，检查 17 个用例均执行且无跳过。
+ - golden：[`../../golden/`](../../golden/)
+ - 图结果归一化：[`../../../../docs/engine-neo4j.md`](../../../../docs/engine-neo4j.md)
+diff --git a/packs/movie-dw/queries/postgres/B03.sql b/packs/movie-dw/queries/postgres/B03.sql
+new file mode 100644
+index 0000000..8b86837
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B03.sql
+@@ -0,0 +1,19 @@
++-- B03 | M2 | golden/B03.json（变体 golden/B03.quarter.json）
++-- 月度/季度评论量：只统计 movie 商品；无评论的期间补 0；按期间升序。
++WITH counts AS (
++    SELECT CASE WHEN :granularity = 'month'
++                THEN extract(month FROM r.review_date::date)
++                ELSE extract(quarter FROM r.review_date::date) END AS n,
++           count(*) AS reviews
++    FROM public.review r
++    JOIN public.product p ON r.asin = p.asin
++    WHERE p.v8_class = 'movie'
++      AND extract(year FROM r.review_date::date) = :year
++    GROUP BY 1
++)
++SELECT CAST(:year AS text) || '-' ||
++       CASE WHEN :granularity = 'month' THEN lpad(i::text, 2, '0') ELSE 'Q' || i END AS period,
++       coalesce(reviews, 0) AS review_count
++FROM generate_series(1, CASE WHEN :granularity = 'month' THEN 12 ELSE 4 END) i
++LEFT JOIN counts ON i = n
++ORDER BY i;
+diff --git a/packs/movie-dw/queries/postgres/B04.sql b/packs/movie-dw/queries/postgres/B04.sql
+new file mode 100644
+index 0000000..eb24e31
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B04.sql
+@@ -0,0 +1,14 @@
++-- B04 | M2 | golden/B04.json
++-- 周几评论量：只统计 movie 商品；固定 7 行（周一=1 … 周日=7）；无评论补 0。
++WITH counts AS (
++    SELECT extract(isodow FROM r.review_date::date) AS n, count(*) AS reviews
++    FROM public.review r
++    JOIN public.product p ON p.asin = r.asin
++    WHERE p.v8_class = 'movie'
++      AND extract(year FROM r.review_date::date) BETWEEN :year_from AND :year_to
++    GROUP BY 1
++)
++SELECT i AS weekday, coalesce(reviews, 0) AS review_count
++FROM generate_series(1, 7) i
++LEFT JOIN counts ON i = n
++ORDER BY i;
+diff --git a/packs/movie-dw/queries/postgres/B10.sql b/packs/movie-dw/queries/postgres/B10.sql
+new file mode 100644
+index 0000000..f1874d9
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/B10.sql
+@@ -0,0 +1,17 @@
++-- B10 | M2 | golden/B10.json
++-- 导演—演员合作 TopN：同一实体下 role='director' 与 role='actor' 组成一对；
++-- strict=true 时双方都只取 IMDb 支撑的边；按合作数降序，同数按 ID 升序。
++SELECT d.person_id AS director_id, p.name AS director_name,
++       a.person_id AS actor_id, b.name AS actor_name,
++       count(*) AS collaboration_count
++FROM public.entity_person d
++JOIN public.entity_person a
++  ON d.entity_id = a.entity_id AND d.person_id <> a.person_id
++JOIN public.person p ON p.person_id = d.person_id
++JOIN public.person b ON b.person_id = a.person_id
++WHERE d.role = 'director' AND a.role = 'actor'
++  AND (NOT :strict OR (d.sources IN ('imdb', 'imdb,page') AND a.sources IN ('imdb', 'imdb,page')))
++GROUP BY d.person_id, p.name, a.person_id, b.name
++HAVING count(*) >= :min_collaborations
++ORDER BY collaboration_count DESC, d.person_id COLLATE "C", a.person_id COLLATE "C"
++LIMIT :top_n;
+diff --git a/packs/movie-dw/queries/postgres/README.md b/packs/movie-dw/queries/postgres/README.md
+index d611aae..56cafa0 100644
+--- a/packs/movie-dw/queries/postgres/README.md
++++ b/packs/movie-dw/queries/postgres/README.md
+@@ -1,6 +1,6 @@
+ # queries/postgres — PostgreSQL 查询实现
+ 
+-[套件](../../suite.yaml) 为 PostgreSQL 分配 11 条查询。平台按 [postgres.yaml](../../engines/postgres.yaml) 的 `type: JDBC` 配置调用[通用 JDBC 执行器](../../../../backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcQueryExecutor.java)。验收库 `movie_dw_sample` 与 `20261202-sample` golden 同源。
++[套件](../../suite.yaml) 为 PostgreSQL 分配 17 条查询（B01–B14、S01–S03 全部契约）。平台按 [postgres.yaml](../../engines/postgres.yaml) 的 `type: JDBC` 配置调用[通用 JDBC 执行器](../../../../backend/src/main/java/com/example/datatrust/executor/jdbc/JdbcQueryExecutor.java)。验收库 `movie_dw_sample` 与 `20261202-sample` golden 同源。
+ 
+ ## 文件
+ 
+@@ -8,15 +8,21 @@
+ |---|---|---|
+ | `B01.sql` | 年度电影数 | 按年份分组，包含起止年份 |
+ | `B02.sql` | 年度评论量与均分 | 过滤 `v8_class='movie'` |
++| `B03.sql` | 月度/季度评论量 | `granularity` 支持 `month` / `quarter` |
++| `B04.sql` | 周几评论量 | 固定 7 行 |
+ | `B05.sql` | 片名检索与版本数 | 标题大小写不敏感 |
+ | `B06.sql` | 导演作品数 | `strict` 口径 |
+ | `B07.sql` | 演员参演/主演作品数 | `ordering` 数字判断 |
+ | `B08.sql` | 类型电影数 | 按 entity 去重 |
+ | `B09.sql` | 演员—演员合作 TopN | 按最低合作次数预筛演员，再自连接 |
++| `B10.sql` | 导演—演员合作 TopN | 排序按 `person_id` 的 `COLLATE "C"` |
+ | `B11.sql` | 高分电影 TopN | 均分保留 3 位 |
+ | `B12.sql` | 类型 + 年代统计 | 左连接 |
+ | `B13.sql` | 非电影数据量 | 全表分组 |
+-| `B14.sql` | 系列溯源 | 多实体排序 |
++| `B14.sql` | 系列溯源 | 多实体排序（旧汇总契约，9 个标量列） |
++| `S01.sql` | 实体全景 | `genres` / `directors` / `cast` 聚合为紧凑 JSON 字符串 |
++| `S02.sql` | 类型内演员组合 | 先按作品计评论，再按演员对汇总 |
++| `S03.sql` | 正面评价占比 | `genre_id` 可空过滤 |
+ 
+ ## 验收
+ 
+diff --git a/packs/movie-dw/queries/postgres/S01.sql b/packs/movie-dw/queries/postgres/S01.sql
+new file mode 100644
+index 0000000..05b30f3
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/S01.sql
+@@ -0,0 +1,60 @@
++-- S01 | M2 | golden/S01.json
++-- 实体全景：entity_id 或 tconst 二选一（tconst 为空时按 entity_id）。
++-- genres 只取 imdb 来源、按 genre_id 升序；directors 按 person_id 升序；
++-- cast 按 ordering 数字升序（空值排后）再按 person_id；三个数组输出紧凑 JSON 文本。
++WITH target AS (
++    SELECT * FROM public.entity
++    WHERE (CAST(:tconst AS text) IS NOT NULL AND tconst = CAST(:tconst AS text))
++       OR (CAST(:tconst AS text) IS NULL AND entity_id = :entity_id)
++),
++reviews AS (
++    SELECT ep.entity_id, count(*) AS review_count,
++           round(avg(r.rating)::numeric, 3) AS avg_rating
++    FROM target t
++    JOIN public.entity_product ep ON t.entity_id = ep.entity_id
++    JOIN public.review r ON ep.asin = r.asin
++    GROUP BY ep.entity_id
++),
++genres AS (
++    SELECT a.entity_id,
++           '[' || string_agg(to_json(g.name_zh)::text, ',' ORDER BY g.genre_id COLLATE "C") || ']' AS names
++    FROM public.entity_genre a
++    JOIN public.genre_dim g ON g.genre_id = a.genre_id
++    WHERE a.source = 'imdb'
++      AND a.entity_id IN (SELECT entity_id FROM target)
++    GROUP BY a.entity_id
++),
++directors AS (
++    SELECT a.entity_id,
++           '[' || string_agg(to_json(p.name)::text, ',' ORDER BY p.person_id COLLATE "C") || ']' AS names
++    FROM public.entity_person a
++    JOIN public.person p ON p.person_id = a.person_id
++    WHERE a.role = 'director'
++      AND a.entity_id IN (SELECT entity_id FROM target)
++    GROUP BY a.entity_id
++),
++actors AS (
++    SELECT a.entity_id,
++           '[' || string_agg(
++                     to_json(p.name)::text, ','
++                     ORDER BY CASE WHEN a.ordering ~ '^[0-9]+$' THEN a.ordering::int END NULLS LAST,
++                              p.person_id COLLATE "C"
++                 ) || ']' AS names
++    FROM public.entity_person a
++    JOIN public.person p ON p.person_id = a.person_id
++    WHERE a.role = 'actor'
++      AND a.entity_id IN (SELECT entity_id FROM target)
++    GROUP BY a.entity_id
++)
++SELECT t.entity_id, t.display_title, t.year, t.runtime_minutes, t.imdb_title_type,
++       coalesce(g.names, '[]') AS genres,
++       coalesce(d.names, '[]') AS directors,
++       coalesce(a.names, '[]') AS cast,
++       coalesce(r.review_count, 0) AS review_count,
++       r.avg_rating
++FROM target t
++LEFT JOIN reviews r ON r.entity_id = t.entity_id
++LEFT JOIN genres g ON g.entity_id = t.entity_id
++LEFT JOIN directors d ON d.entity_id = t.entity_id
++LEFT JOIN actors a ON a.entity_id = t.entity_id
++ORDER BY t.entity_id COLLATE "C";
+diff --git a/packs/movie-dw/queries/postgres/S02.sql b/packs/movie-dw/queries/postgres/S02.sql
+new file mode 100644
+index 0000000..5f6a23e
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/S02.sql
+@@ -0,0 +1,33 @@
++-- S02 | M2 | golden/S02.json
++-- 类型内演员组合：指定类型（imdb 来源）的电影内，两位演员搭档的影片数与评论数；
++-- strict=true 时演员边只取 IMDb 支撑；按评论数、影片数降序，再按人物 ID 升序。
++WITH films AS (
++    SELECT g.entity_id, count(r.review_id) AS reviews
++    FROM public.entity_genre g
++    JOIN public.entity_product ep ON ep.entity_id = g.entity_id
++    LEFT JOIN public.review r ON ep.asin = r.asin
++    WHERE g.source = 'imdb' AND g.genre_id = :genre_id
++    GROUP BY g.entity_id
++),
++credits AS (
++    SELECT entity_id, person_id FROM public.entity_person
++    WHERE role = 'actor'
++      AND (NOT :strict OR sources IN ('imdb', 'imdb,page'))
++),
++ranked AS (
++    SELECT a.person_id AS ida, b.person_id AS idb,
++           count(*) AS entity_count, sum(f.reviews)::bigint AS review_count
++    FROM films f
++    JOIN credits a ON a.entity_id = f.entity_id
++    JOIN credits b ON b.entity_id = f.entity_id AND a.person_id < b.person_id
++    GROUP BY a.person_id, b.person_id
++    ORDER BY review_count DESC, entity_count DESC, a.person_id COLLATE "C", b.person_id COLLATE "C"
++    LIMIT :top_n
++)
++SELECT pa.person_id AS person1_id, pa.name AS person1_name,
++       pb.person_id AS person2_id, pb.name AS person2_name,
++       t.entity_count, t.review_count
++FROM ranked t
++JOIN public.person pa ON pa.person_id = t.ida
++JOIN public.person pb ON pb.person_id = t.idb
++ORDER BY t.review_count DESC, t.entity_count DESC, t.ida COLLATE "C", t.idb COLLATE "C";
+diff --git a/packs/movie-dw/queries/postgres/S03.sql b/packs/movie-dw/queries/postgres/S03.sql
+new file mode 100644
+index 0000000..36c409e
+--- /dev/null
++++ b/packs/movie-dw/queries/postgres/S03.sql
+@@ -0,0 +1,21 @@
++-- S03 | M2 | golden/S03.json
++-- 正面评价占比：评论数 >= 5 的实体，评分 >= 4 记为正面；可按类型过滤（genre_id 为空不过滤）；
++-- 占比保留四位小数，按占比、评论数降序，再按 entity_id 升序。
++WITH scores AS (
++    SELECT e.entity_id, e.display_title, count(*) AS review_count,
++           sum(CASE WHEN r.rating >= 4 THEN 1 ELSE 0 END) AS positive_count
++    FROM public.entity e
++    JOIN public.entity_product ep ON ep.entity_id = e.entity_id
++    JOIN public.review r ON r.asin = ep.asin
++    LEFT JOIN public.entity_genre g ON g.entity_id = e.entity_id
++      AND g.genre_id = :genre_id AND g.source = 'imdb'
++    WHERE e.year BETWEEN :year_from AND :year_to
++      AND (CAST(:genre_id AS text) IS NULL OR g.genre_id IS NOT NULL)
++    GROUP BY e.entity_id, e.display_title
++    HAVING count(*) >= 5
++)
++SELECT entity_id, display_title, review_count, positive_count,
++       round(1.0 * positive_count / review_count, 4) AS positive_ratio
++FROM scores
++ORDER BY positive_ratio DESC, review_count DESC, entity_id COLLATE "C"
++LIMIT :top_n;
+diff --git a/packs/movie-dw/suite.yaml b/packs/movie-dw/suite.yaml
+index e37b705..8a3df75 100644
+--- a/packs/movie-dw/suite.yaml
++++ b/packs/movie-dw/suite.yaml
+@@ -58,7 +58,9 @@ suite:
+       goldenVariants:
+         quarter: golden/B03.quarter.json
+       implementations:
+-        - { engine: hive,     language: SQL, file: queries/hive/B03.sql }
++        - { engine: postgres, language: SQL,    file: queries/postgres/B03.sql }
++        - { engine: hive,     language: SQL,    file: queries/hive/B03.sql }
++        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B03.cypher }
+ 
+     - queryId: B04
+       title: 周几评论量
+@@ -71,7 +73,9 @@ suite:
+       key: [weekday]
+       golden: golden/B04.json
+       implementations:
+-        - { engine: hive,     language: SQL, file: queries/hive/B04.sql }
++        - { engine: postgres, language: SQL,    file: queries/postgres/B04.sql }
++        - { engine: hive,     language: SQL,    file: queries/hive/B04.sql }
++        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B04.cypher }
+ 
+     - queryId: B05
+       title: 片名检索与版本数
+@@ -159,7 +163,9 @@ suite:
+       key: [director_id, actor_id]
+       golden: golden/B10.json
+       implementations:
+-        - { engine: neo4j, language: CYPHER, file: queries/neo4j/B10.cypher }
++        - { engine: postgres, language: SQL,    file: queries/postgres/B10.sql }
++        - { engine: hive,     language: SQL,    file: queries/hive/B10.sql }
++        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B10.cypher }
+ 
+     - queryId: B11
+       title: 高分电影 TopN
+@@ -187,7 +193,9 @@ suite:
+       key: [year]
+       golden: golden/B12.json
+       implementations:
+-        - { engine: postgres, language: SQL, file: queries/postgres/B12.sql }
++        - { engine: postgres, language: SQL,    file: queries/postgres/B12.sql }
++        - { engine: hive,     language: SQL,    file: queries/hive/B12.sql }
++        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B12.cypher }
+ 
+     - queryId: B13
+       title: 非电影数据量
+@@ -200,7 +208,9 @@ suite:
+       key: [v8_class]
+       golden: golden/B13.json
+       implementations:
+-        - { engine: postgres, language: SQL, file: queries/postgres/B13.sql }
++        - { engine: postgres, language: SQL,    file: queries/postgres/B13.sql }
++        - { engine: hive,     language: SQL,    file: queries/hive/B13.sql }
++        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B13.cypher }
+ 
+     - queryId: B14
+       title: 哈利波特系列溯源
+@@ -215,20 +225,24 @@ suite:
+       goldenVariants:
+         series: golden/B14.series.json
+       implementations:
+-        - { engine: postgres, language: SQL, file: queries/postgres/B14.sql }
++        - { engine: postgres, language: SQL,    file: queries/postgres/B14.sql }
++        - { engine: hive,     language: SQL,    file: queries/hive/B14.sql }
++        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B14.cypher }
+ 
+     - queryId: S01
+       title: 实体全景
+       tier: showcase
+       severity: LOW
+       owners: [M4]
+-      params: { entity_id: EB000L212HC }
++      params: { entity_id: EB000L212HC, tconst: null }
+       tables: [entity, entity_genre, genre_dim, entity_person, person, entity_product, review]
+       output: [entity_id, display_title, year, runtime_minutes, imdb_title_type, genres, directors, cast, review_count, avg_rating]
+       key: [entity_id]
+       golden: golden/S01.json
+       implementations:
+-        - { engine: neo4j, language: CYPHER, file: queries/neo4j/S01.cypher }
++        - { engine: postgres, language: SQL,    file: queries/postgres/S01.sql }
++        - { engine: hive,     language: SQL,    file: queries/hive/S01.sql }
++        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/S01.cypher }
+ 
+     - queryId: S02
+       title: 类型内演员组合
+@@ -241,17 +255,21 @@ suite:
+       key: [person1_id, person2_id]
+       golden: golden/S02.json
+       implementations:
+-        - { engine: neo4j, language: CYPHER, file: queries/neo4j/S02.cypher }
++        - { engine: postgres, language: SQL,    file: queries/postgres/S02.sql }
++        - { engine: hive,     language: SQL,    file: queries/hive/S02.sql }
++        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/S02.cypher }
+ 
+     - queryId: S03
+       title: 正面评价占比
+       tier: showcase
+       severity: LOW
+       owners: [M4]
+-      params: { year_from: 1900, year_to: 2030, top_n: 20 }
++      params: { genre_id: null, year_from: 1900, year_to: 2030, top_n: 20 }
+       tables: [entity, entity_genre, entity_product, review]
+       output: [entity_id, display_title, review_count, positive_count, positive_ratio]
+       key: [entity_id]
+       golden: golden/S03.json
+       implementations:
+-        - { engine: neo4j, language: CYPHER, file: queries/neo4j/S03.cypher }
++        - { engine: postgres, language: SQL,    file: queries/postgres/S03.sql }
++        - { engine: hive,     language: SQL,    file: queries/hive/S03.sql }
++        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/S03.cypher }

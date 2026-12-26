@@ -1,7 +1,7 @@
 # 被引用 commit 的 `git show` 存档
 
 > 由 `scripts/export_ai4se_commits.py` 生成，请勿手改；交付前重新运行即可刷新。
-> 覆盖范围：被 `docs/ai4se/*.md` 引用的 73 个 commit（截至生成时）。
+> 覆盖范围：被 `docs/ai4se/*.md` 引用的 76 个 commit（截至生成时）。
 > 每个文件是对应 commit 的 `git show --format=fuller --stat --patch` 输出（已排除 `docs/ai4se/commits` 自身）；
 > 合并提交使用 `-m --first-parent`，展示相对第一父提交带进来的改动。
 
@@ -80,3 +80,6 @@
 | [`dfed8ad`](dfed8ad.txt) | 2026-12-25 | docs(ai4se): 补齐M2五阶段开发记录及验证证据 | m1.md、stages.md |
 | [`b2607d1`](b2607d1.txt) | 2026-12-25 | docs(m2): 同步比较引擎与PostgreSQL模块文档 | m1.md、stages.md |
 | [`8525a8b`](8525a8b.txt) | 2026-12-26 | merge: 合并 PR #9 M2 OpenAPI 字段说明、AI4SE 五阶段记录与模块文档 | m1.md、m2.md、stages.md |
+| [`fd0164e`](fd0164e.txt) | 2026-12-26 | feat(pack): 补齐 movie-dw 三引擎实现至 51 个 | m1.md、stages.md |
+| [`cfc7499`](cfc7499.txt) | 2026-12-26 | test: 从 pack 元数据派生测试期望值 | m1.md、stages.md |
+| [`5906086`](5906086.txt) | 2026-12-27 | feat(gate): 运行时读取 pack 的 gate.yaml（A5） | m1.md、stages.md |
