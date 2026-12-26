@@ -1,10 +1,10 @@
 # queries/hive — Hive / Spark 查询实现
 
-> Owner：**M3** ｜ 数量：**10 条**
+> Owner：**M3** ｜ 数量：**17 条**（B01–B14、S01–S03）
 >
-> 验证（2026-12-23 复核）：2026-12-22 Docker `datatrust-spark`（Spark 3.5.1）+ sample 装载后，运行 #13 的
-> 10 条 Hive 查询全部 `LIVE` / `PASS`；2026-12-17/18 在真实 Spark 3.5.10 上录制（10/10 golden match，
-> fixture 为 `RECORDED`）。实测边界、方言坑与未验证项见 [`docs/engine-hive.md`](../../../../docs/engine-hive.md)。
+> 验证（2026-12-26 复核）：Docker `datatrust-spark`（Spark 3.5.1）+ sample 装载后，运行 #17 的
+> 17 条 Hive 查询全部 `LIVE` / `PASS`；2026-12-17/18 在真实 Spark 3.5.10 上录制 10 条
+> （10/10 golden match，fixture 为 `RECORDED`）。实测边界、方言坑与未验证项见 [`docs/engine-hive.md`](../../../../docs/engine-hive.md)。
 
 ## 文件
 
@@ -19,7 +19,14 @@
 | `B07.sql` | 演员参演/主演作品数 | `ordering` |
 | `B08.sql` | 类型电影数 | 去重 |
 | `B09.sql` | 演员—演员合作 TopN | 最重 |
+| `B10.sql` | 导演—演员合作 TopN | 与 PG 同口径 |
 | `B11.sql` | 高分电影 TopN | 精度 |
+| `B12.sql` | 类型 + 年代统计 | 左连接 |
+| `B13.sql` | 非电影数据量 | 全表分组 |
+| `B14.sql` | 哈利波特系列溯源 | 旧汇总契约（9 个标量列） |
+| `S01.sql` | 实体全景 | 聚合为紧凑 JSON 字符串 |
+| `S02.sql` | 类型内演员组合 | 先按作品计评论，再按演员对汇总 |
+| `S03.sql` | 正面评价占比 | `genre_id` 可空过滤 |
 
 ## 约定
 

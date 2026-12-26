@@ -58,7 +58,9 @@ suite:
       goldenVariants:
         quarter: golden/B03.quarter.json
       implementations:
-        - { engine: hive,     language: SQL, file: queries/hive/B03.sql }
+        - { engine: postgres, language: SQL,    file: queries/postgres/B03.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B03.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B03.cypher }
 
     - queryId: B04
       title: 周几评论量
@@ -71,7 +73,9 @@ suite:
       key: [weekday]
       golden: golden/B04.json
       implementations:
-        - { engine: hive,     language: SQL, file: queries/hive/B04.sql }
+        - { engine: postgres, language: SQL,    file: queries/postgres/B04.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B04.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B04.cypher }
 
     - queryId: B05
       title: 片名检索与版本数
@@ -159,7 +163,9 @@ suite:
       key: [director_id, actor_id]
       golden: golden/B10.json
       implementations:
-        - { engine: neo4j, language: CYPHER, file: queries/neo4j/B10.cypher }
+        - { engine: postgres, language: SQL,    file: queries/postgres/B10.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B10.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B10.cypher }
 
     - queryId: B11
       title: 高分电影 TopN
@@ -187,7 +193,9 @@ suite:
       key: [year]
       golden: golden/B12.json
       implementations:
-        - { engine: postgres, language: SQL, file: queries/postgres/B12.sql }
+        - { engine: postgres, language: SQL,    file: queries/postgres/B12.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B12.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B12.cypher }
 
     - queryId: B13
       title: 非电影数据量
@@ -200,7 +208,9 @@ suite:
       key: [v8_class]
       golden: golden/B13.json
       implementations:
-        - { engine: postgres, language: SQL, file: queries/postgres/B13.sql }
+        - { engine: postgres, language: SQL,    file: queries/postgres/B13.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B13.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B13.cypher }
 
     - queryId: B14
       title: 哈利波特系列溯源
@@ -215,20 +225,24 @@ suite:
       goldenVariants:
         series: golden/B14.series.json
       implementations:
-        - { engine: postgres, language: SQL, file: queries/postgres/B14.sql }
+        - { engine: postgres, language: SQL,    file: queries/postgres/B14.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/B14.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/B14.cypher }
 
     - queryId: S01
       title: 实体全景
       tier: showcase
       severity: LOW
       owners: [M4]
-      params: { entity_id: EB000L212HC }
+      params: { entity_id: EB000L212HC, tconst: null }
       tables: [entity, entity_genre, genre_dim, entity_person, person, entity_product, review]
       output: [entity_id, display_title, year, runtime_minutes, imdb_title_type, genres, directors, cast, review_count, avg_rating]
       key: [entity_id]
       golden: golden/S01.json
       implementations:
-        - { engine: neo4j, language: CYPHER, file: queries/neo4j/S01.cypher }
+        - { engine: postgres, language: SQL,    file: queries/postgres/S01.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/S01.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/S01.cypher }
 
     - queryId: S02
       title: 类型内演员组合
@@ -241,17 +255,21 @@ suite:
       key: [person1_id, person2_id]
       golden: golden/S02.json
       implementations:
-        - { engine: neo4j, language: CYPHER, file: queries/neo4j/S02.cypher }
+        - { engine: postgres, language: SQL,    file: queries/postgres/S02.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/S02.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/S02.cypher }
 
     - queryId: S03
       title: 正面评价占比
       tier: showcase
       severity: LOW
       owners: [M4]
-      params: { year_from: 1900, year_to: 2030, top_n: 20 }
+      params: { genre_id: null, year_from: 1900, year_to: 2030, top_n: 20 }
       tables: [entity, entity_genre, entity_product, review]
       output: [entity_id, display_title, review_count, positive_count, positive_ratio]
       key: [entity_id]
       golden: golden/S03.json
       implementations:
-        - { engine: neo4j, language: CYPHER, file: queries/neo4j/S03.cypher }
+        - { engine: postgres, language: SQL,    file: queries/postgres/S03.sql }
+        - { engine: hive,     language: SQL,    file: queries/hive/S03.sql }
+        - { engine: neo4j,    language: CYPHER, file: queries/neo4j/S03.cypher }
