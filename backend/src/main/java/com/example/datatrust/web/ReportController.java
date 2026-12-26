@@ -92,8 +92,7 @@ public class ReportController {
                     + "渲染为 JSON 或 Markdown 验收报告并覆盖保存到 report 表（同一 runId + format 只保留一行快照），"
                     + "响应带 Content-Disposition: attachment; filename=\"datatrust-run-<runId>.<format>\"。"
                     + "JSON 顶层字段：schemaVersion、generatedAt、run、gate（未评估时省略）、summary、conformance、"
-                    + "reliability、issues、notes；Markdown 固定五节。只导出一次运行，不跨运行汇总；"
-                    + "不含证据包 ZIP、原始差异明细与性能观测。")
+                    + "reliability、issues、notes；Markdown 固定五节。只导出一次运行，不跨运行汇总。")
     @ApiResponses({
         @ApiResponse(
                 responseCode = "200",

@@ -296,7 +296,6 @@ public class ReportService {
         }
         notes.add("证据来源如实记录（LIVE / RECORDED / SYNTHETIC），不把 RECORDED 写成 LIVE；SYNTHETIC 不得进入验收运行。");
         notes.add("Gate 结论以 gate.decision 为准；score 与 label 仅用于展示。");
-        notes.add("不含：证据包 ZIP、原始差异明细导出、性能观测（observation）。");
         return List.copyOf(notes);
     }
 }

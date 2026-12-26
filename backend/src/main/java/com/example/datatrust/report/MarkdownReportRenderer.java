@@ -169,7 +169,6 @@ public class MarkdownReportRenderer implements ReportRenderer {
         } else {
             out.append("- 可靠性断言的样本范围见各条 `scope` 字段。\n");
         }
-        out.append("- 不含：证据包 ZIP、原始差异明细导出、性能观测（observation）。\n");
         return out.toString();
     }
 

@@ -624,9 +624,9 @@ OPEN ──确认并开始处理──> FIXING ──复测通过──> CLOSED
 | `conformance` | 每条 `test_result` 一行（按 `caseId`、`engine` 排序）：`resultId / caseId / title / engine / status / layer / evidenceSource / rowCount / elapsedMs / goldenVersion / truncated / errorMessage` |
 | `reliability` | 每条 `assertion_result` 一行：`id / ruleId / ruleType / target / severity / status / observed / threshold / sampleSize / scope / message / actualValue / evidence` |
 | `issues` | 本次运行关联的问题单（`firstSeenRun == runId` 或 `lastSeenRun == runId`）：`id / caseId / engine / severity / status / title / source(manual\|auto) / firstSeenRun / lastSeenRun / createdAt / updatedAt` |
-| `notes` | 范围说明：粒度一次运行、数据来源、抽样库 smoke 口径、证据来源如实记录、不含项 |
+| `notes` | 范围说明：粒度一次运行、数据来源、抽样库 smoke 口径、证据来源如实记录 |
 
 **Markdown 结构**：标题 `DataTrust 验收报告 · 运行 #<id>`；元信息表；`## 1. 结论摘要`（一致性/可靠性通过数与说明、用例计数、证据来源计数、Gate 理由节选前 6 条，其余写「其余 N 条见 JSON 的 `gate.reasons`」）；`## 2. 一致性结果（N 个实现）`（表格 + 执行错误明细）；`## 3. 可靠性断言（N 条，scope = sample）`；`## 4. 本次运行关联的问题单`（最多 12 条，其余写「其余 N 条」）；`## 5. 报告范围说明`。
 
-**明确不导出**：证据包 ZIP、原始差异明细、性能观测（observation）。证据来源如实写 `LIVE / RECORDED / SYNTHETIC`，不把 `RECORDED` 写成 `LIVE`。
+证据来源如实写 `LIVE / RECORDED / SYNTHETIC`，不把 `RECORDED` 写成 `LIVE`。
 

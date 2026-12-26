@@ -31,7 +31,6 @@
 
 ## 明确不做
 
-- 证据包 ZIP、原始差异明细导出、性能观测（observation）导出。
 - PDF、CSV 摘要、JUnit XML（`ReportRenderer` 预留了扩展点，但当前只注册 `json` / `md`）。
 - 导出目录 `out/reports/{runId}/`（改为落元数据库 `report` 表；下载由浏览器/客户端处理）。
 
