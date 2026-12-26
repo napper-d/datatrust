@@ -3,11 +3,12 @@ package com.example.datatrust.gate;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
- * Gate 判定口径。纯逻辑，不启动 Spring、不连数据库。
+ * Gate 判定口径与策略开关。纯逻辑，不启动 Spring、不连数据库。
  */
 class GateEvaluatorTest {
 
@@ -20,7 +21,7 @@ class GateEvaluatorTest {
                         caseResult(2, "B02", "postgres", "PASS", "LIVE")),
                 List.of(), Set.of());
 
-        GateOutcome outcome = evaluator.evaluate(input);
+        GateOutcome outcome = evaluator.evaluate(input, GatePolicy.defaults());
 
         assertThat(outcome.decision()).isEqualTo(GateDecision.PASS);
         assertThat(outcome.score()).isEqualTo(100);
@@ -31,7 +32,7 @@ class GateEvaluatorTest {
     void blocksOnAnyUnwaivedFailure() {
         GateOutcome outcome = evaluator.evaluate(input(1,
                 List.of(caseResult(1, "B05", "postgres", "FAIL", "LIVE")),
-                List.of(), Set.of()));
+                List.of(), Set.of()), GatePolicy.defaults());
 
         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
         assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_FAILED");
@@ -41,7 +42,7 @@ class GateEvaluatorTest {
     void distinguishesExecutionErrorFromResultMismatch() {
         GateOutcome outcome = evaluator.evaluate(input(1,
                 List.of(caseResult(1, "B05", "hive", "ERROR", "LIVE")),
-                List.of(), Set.of()));
+                List.of(), Set.of()), GatePolicy.defaults());
 
         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
         assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_ERROR");
@@ -51,7 +52,7 @@ class GateEvaluatorTest {
     void acceptedExemptionDowngradesToWarn() {
         GateOutcome outcome = evaluator.evaluate(input(1,
                 List.of(caseResult(1, "B05", "neo4j", "FAIL", "LIVE")),
-                List.of(), Set.of("B05|neo4j")));
+                List.of(), Set.of("B05|neo4j")), GatePolicy.defaults());
 
         assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
         assertThat(outcome.reasons()).extracting(GateReason::code).contains("ACCEPTED_EXEMPTION");
@@ -61,7 +62,7 @@ class GateEvaluatorTest {
     void blocksWhenSomeCasesHaveNoResult() {
         GateOutcome outcome = evaluator.evaluate(input(3,
                 List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
-                List.of(), Set.of()));
+                List.of(), Set.of()), GatePolicy.defaults());
 
         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
         assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_NOT_EXECUTED");
@@ -71,7 +72,7 @@ class GateEvaluatorTest {
     void blocksOnSyntheticEvidence() {
         GateOutcome outcome = evaluator.evaluate(input(1,
                 List.of(caseResult(1, "B01", "postgres", "PASS", "SYNTHETIC")),
-                List.of(), Set.of()));
+                List.of(), Set.of()), GatePolicy.defaults());
 
         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
         assertThat(outcome.reasons()).extracting(GateReason::code).contains("EVIDENCE_SYNTHETIC");
@@ -81,7 +82,7 @@ class GateEvaluatorTest {
     void recordedEvidenceOnlyWarns() {
         GateOutcome outcome = evaluator.evaluate(input(1,
                 List.of(caseResult(1, "B01", "hive", "PASS", "RECORDED")),
-                List.of(), Set.of()));
+                List.of(), Set.of()), GatePolicy.defaults());
 
         assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
         assertThat(outcome.reasons()).extracting(GateReason::code).contains("EVIDENCE_RECORDED");
@@ -91,7 +92,7 @@ class GateEvaluatorTest {
     void criticalAssertionFailureBlocks() {
         GateOutcome outcome = evaluator.evaluate(input(1,
                 List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
-                List.of(assertion("D-01", "CRITICAL", "FAIL")), Set.of()));
+                List.of(assertion("D-01", "CRITICAL", "FAIL")), Set.of()), GatePolicy.defaults());
 
         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
         assertThat(outcome.reasons()).extracting(GateReason::code).contains("ASSERTION_CRITICAL_FAILED");
@@ -101,7 +102,7 @@ class GateEvaluatorTest {
     void nonCriticalAssertionFailureOnlyWarns() {
         GateOutcome outcome = evaluator.evaluate(input(1,
                 List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
-                List.of(assertion("D-03", "MEDIUM", "FAIL")), Set.of()));
+                List.of(assertion("D-03", "MEDIUM", "FAIL")), Set.of()), GatePolicy.defaults());
 
         assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
         assertThat(outcome.reasons()).extracting(GateReason::code).contains("ASSERTION_FAILED");
@@ -112,7 +113,7 @@ class GateEvaluatorTest {
         GateOutcome outcome = evaluator.evaluate(input(2,
                 List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE"),
                         caseResult(2, "B02", "hive", "SKIPPED", "LIVE")),
-                List.of(), Set.of()));
+                List.of(), Set.of()), GatePolicy.defaults());
 
         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
         assertThat(outcome.reasons()).extracting(GateReason::code).contains("CASE_NOT_EXECUTED");
@@ -120,10 +121,147 @@ class GateEvaluatorTest {
 
     @Test
     void blocksWhenTheSuiteHasNoCases() {
-        GateOutcome outcome = evaluator.evaluate(input(0, List.of(), List.of(), Set.of()));
+        GateOutcome outcome = evaluator.evaluate(input(0, List.of(), List.of(), Set.of()),
+                GatePolicy.defaults());
 
         assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
         assertThat(outcome.reasons()).extracting(GateReason::code).contains("NO_EVIDENCE");
+    }
+
+    // ------------------------------------------------------------------
+    // 策略开关：默认值以外，gate.yaml 改开关应当真正改变判定
+    // ------------------------------------------------------------------
+
+    @Test
+    void requireAllPassFalseDoesNotBlockOnMissingCases() {
+        GatePolicy policy = policy(false, true, true, true, true, List.of("LOW"));
+
+        GateOutcome outcome = evaluator.evaluate(input(3,
+                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
+                List.of(), Set.of()), policy);
+
+        assertThat(outcome.decision()).isEqualTo(GateDecision.PASS);
+        assertThat(outcome.reasons()).isEmpty();
+    }
+
+    @Test
+    void blockOnCaseFailureFalseDowngradesFailureToWarn() {
+        GatePolicy policy = policy(true, false, true, true, true, List.of("LOW"));
+
+        GateOutcome outcome = evaluator.evaluate(input(1,
+                List.of(caseResult(1, "B05", "postgres", "FAIL", "LIVE")),
+                List.of(), Set.of()), policy);
+
+        assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
+        assertThat(outcome.reasons()).singleElement().satisfies(reason -> {
+            assertThat(reason.code()).isEqualTo("CASE_FAILED");
+            assertThat(reason.severity()).isEqualTo(GateReason.WARNING);
+        });
+    }
+
+    @Test
+    void blockOnCriticalAssertionFalseDowngradesCriticalFailureToWarn() {
+        GatePolicy policy = policy(true, true, false, true, true, List.of("LOW"));
+
+        GateOutcome outcome = evaluator.evaluate(input(1,
+                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
+                List.of(assertion("D-01", "CRITICAL", "FAIL")), Set.of()), policy);
+
+        assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
+        assertThat(outcome.reasons()).singleElement().satisfies(reason -> {
+            assertThat(reason.code()).isEqualTo("ASSERTION_CRITICAL_FAILED");
+            assertThat(reason.severity()).isEqualTo(GateReason.WARNING);
+        });
+    }
+
+    @Test
+    void warnOnAcceptedOnlyFalseTreatsAcceptedExemptionAsPass() {
+        GatePolicy policy = policy(true, true, true, false, true, List.of("LOW"));
+
+        GateOutcome outcome = evaluator.evaluate(input(1,
+                List.of(caseResult(1, "B05", "neo4j", "FAIL", "LIVE")),
+                List.of(), Set.of("B05|neo4j")), policy);
+
+        assertThat(outcome.decision()).isEqualTo(GateDecision.PASS);
+        assertThat(outcome.reasons()).isEmpty();
+    }
+
+    @Test
+    void warnOnFixtureOnlyFalseIgnoresRecordedEvidence() {
+        GatePolicy policy = policy(true, true, true, true, false, List.of("LOW"));
+
+        GateOutcome outcome = evaluator.evaluate(input(1,
+                List.of(caseResult(1, "B01", "hive", "PASS", "RECORDED")),
+                List.of(), Set.of()), policy);
+
+        assertThat(outcome.decision()).isEqualTo(GateDecision.PASS);
+        assertThat(outcome.reasons()).isEmpty();
+    }
+
+    @Test
+    void ignoreSeveritySkipsListedAssertionFailures() {
+        GatePolicy policy = policy(true, true, true, true, true, List.of("LOW"));
+
+        GateOutcome outcome = evaluator.evaluate(input(1,
+                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
+                List.of(assertion("D-09", "LOW", "FAIL")), Set.of()), policy);
+
+        assertThat(outcome.decision()).isEqualTo(GateDecision.PASS);
+        assertThat(outcome.reasons()).isEmpty();
+    }
+
+    @Test
+    void ignoreSeverityDoesNotSkipHigherSeverities() {
+        GatePolicy policy = policy(true, true, true, true, true, List.of("LOW"));
+
+        GateOutcome outcome = evaluator.evaluate(input(1,
+                List.of(caseResult(1, "B01", "postgres", "PASS", "LIVE")),
+                List.of(assertion("D-02", "HIGH", "FAIL")), Set.of()), policy);
+
+        assertThat(outcome.decision()).isEqualTo(GateDecision.WARN);
+        assertThat(outcome.reasons()).extracting(GateReason::code).contains("ASSERTION_FAILED");
+    }
+
+    @Test
+    void syntheticEvidenceStillBlocksWhenEverySwitchIsOff() {
+        GatePolicy policy = policy(false, false, false, false, false,
+                List.of("CRITICAL", "HIGH", "MEDIUM", "LOW"));
+
+        GateOutcome outcome = evaluator.evaluate(input(1,
+                List.of(caseResult(1, "B01", "postgres", "PASS", "SYNTHETIC")),
+                List.of(), Set.of()), policy);
+
+        assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
+        assertThat(outcome.reasons()).extracting(GateReason::code).contains("EVIDENCE_SYNTHETIC");
+    }
+
+    @Test
+    void emptySuiteStillBlocksWhenRequireAllPassIsOff() {
+        GatePolicy policy = policy(false, true, true, true, true, List.of("LOW"));
+
+        GateOutcome outcome = evaluator.evaluate(input(0, List.of(), List.of(), Set.of()), policy);
+
+        assertThat(outcome.decision()).isEqualTo(GateDecision.BLOCK);
+        assertThat(outcome.reasons()).extracting(GateReason::code).contains("NO_EVIDENCE");
+    }
+
+    private static GatePolicy policy(
+            boolean requireAllPass,
+            boolean blockOnCaseFailure,
+            boolean blockOnCriticalAssertion,
+            boolean warnOnAcceptedOnly,
+            boolean warnOnFixtureOnly,
+            List<String> ignoreSeverity) {
+        return new GatePolicy(
+                requireAllPass,
+                blockOnCaseFailure,
+                blockOnCriticalAssertion,
+                true,
+                warnOnAcceptedOnly,
+                warnOnFixtureOnly,
+                0.20,
+                ignoreSeverity,
+                Map.of("PASS", 0, "WARN", 0, "BLOCK", 1));
     }
 
     private static GateInput input(

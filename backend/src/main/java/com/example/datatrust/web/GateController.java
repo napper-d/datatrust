@@ -32,9 +32,11 @@ public class GateController {
     private static final String GATE_PASS_EXAMPLE =
             "{\"runId\":15,\"decision\":\"PASS\",\"score\":100,\"label\":\"通过\","
                     + "\"decidedAt\":\"2026-12-23T09:00:20Z\",\"reasons\":[],"
-                    + "\"policy\":{\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
+                    + "\"policy\":{\"source\":\"packs/movie-dw/gate.yaml\",\"requireAllPass\":true,"
+                    + "\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
                     + "\"blockOnCoreQueryFailure\":true,\"warnOnAcceptedOnly\":true,\"warnOnFixtureOnly\":true,"
-                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"]},"
+                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"],"
+                    + "\"exitCodes\":{\"PASS\":0,\"WARN\":0,\"BLOCK\":1}},"
                     + "\"counts\":{\"BLOCKER\":0,\"WARNING\":0},"
                     + "\"conformance\":{\"passed\":33,\"total\":33},"
                     + "\"reliability\":{\"passed\":24,\"total\":24}}";
@@ -45,9 +47,11 @@ public class GateController {
                     + "\"reasons\":[{\"code\":\"CASE_FAILED\",\"severity\":\"BLOCKER\","
                     + "\"message\":\"B01 on hive 结果与 golden 不一致\","
                     + "\"details\":{\"caseId\":\"B01\",\"engine\":\"hive\",\"resultId\":101}}],"
-                    + "\"policy\":{\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
+                    + "\"policy\":{\"source\":\"packs/movie-dw/gate.yaml\",\"requireAllPass\":true,"
+                    + "\"blockOnCaseFailure\":true,\"blockOnCriticalAssertion\":true,"
                     + "\"blockOnCoreQueryFailure\":true,\"warnOnAcceptedOnly\":true,\"warnOnFixtureOnly\":true,"
-                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"]},"
+                    + "\"warnPerformanceRegression\":0.2,\"ignoreSeverity\":[\"LOW\"],"
+                    + "\"exitCodes\":{\"PASS\":0,\"WARN\":0,\"BLOCK\":1}},"
                     + "\"counts\":{\"BLOCKER\":1,\"WARNING\":0},"
                     + "\"conformance\":{\"passed\":32,\"total\":33},"
                     + "\"reliability\":{\"passed\":24,\"total\":24}}";

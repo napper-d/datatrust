@@ -191,18 +191,36 @@ rules:
 ```yaml
 gate:
   policy:
-    blockOnCaseFailure: true        # 100% 验收口径：任一未豁免失败 → BLOCK
+    requireAllPass: true             # 全部实现都有执行结果才允许 PASS
+    blockOnCaseFailure: true         # 100% 验收口径：任一未豁免失败 → BLOCK
     blockOnCriticalAssertion: true
-    blockOnCoreQueryFailure: true
-    warnOnAcceptedOnly: true        # 只有已接受豁免才允许 WARN
+    blockOnCoreQueryFailure: true    # 保留字段：当前用例没有 core/optional 分级，不参与判定
+    warnOnAcceptedOnly: true         # 只有已接受豁免才允许 WARN
     warnOnFixtureOnly: true
-    warnPerformanceRegression: 0.20
+    warnPerformanceRegression: 0.20  # 保留字段：当前没有性能观测数据，不参与判定
     ignoreSeverity: [LOW]
   exitCodes: { PASS: 0, WARN: 0, BLOCK: 1 }
 ```
 
-> `WARN` 不能掩盖失败，只记录已接受（`ACCEPTED`）的告警或显式豁免。
+运行时由 `GatePolicyLoader` 读取 `packs/<packId>/gate.yaml`（packId 来自本次运行所属套件的快照 `source`），
+每次 `POST /api/gates/evaluate` 或运行收尾判定都会重新加载；实际使用的策略连同 `source`
+写入 `gate_result.policy` 并在 `GateView.policy` 返回。文件缺失或定位不到 pack 时回落内置默认策略
+（`source: "built-in defaults"`，取值与上表一致）；文件存在但字段未知、类型错误或取值非法时判定直接报错，
+不会静默忽略。
+
+| 开关 | 生效方式 |
+|---|---|
+| `requireAllPass` | `true`：有实现没有执行结果（`SKIPPED` 不算）→ `BLOCK`；`false`：不再因此阻断（套件无用例仍 `BLOCK`） |
+| `blockOnCaseFailure` | `true`：未豁免的 `FAIL` / `ERROR` → `BLOCK`；`false`：降级为 `WARN` |
+| `blockOnCriticalAssertion` | `true`：`CRITICAL` 断言失败 → `BLOCK`；`false`：降级为 `WARN` |
+| `warnOnAcceptedOnly` | `true`：已 `ACCEPTED` 豁免的失败 → `WARN`；`false`：视为通过，不产生理由 |
+| `warnOnFixtureOnly` | `true`：`RECORDED` 证据 → `WARN`；`false`：不产生告警 |
+| `ignoreSeverity` | 列出的断言严重级别失败时完全忽略（不产生理由，不影响判定） |
+| `blockOnCoreQueryFailure` / `warnPerformanceRegression` | 只解析并写入策略快照，暂不参与判定 |
+
+> `WARN` 不能掩盖失败，只记录已接受（`ACCEPTED`）的告警或显式豁免；`SYNTHETIC` 证据始终 `BLOCK`，不受任何开关影响。
 > `gate_result` 另存 `score`（0–100 质量分）与 `label`（展示文案），只用于 UI/报告展示，不参与 `PASS/WARN/BLOCK` 判定。
+> `exitCodes` 随策略快照保存，供 CI 按判定结果取退出码（`PASS` / `WARN` / `BLOCK`）。
 
 `warnOnFixtureOnly` 的判定依据是 `test_result.evidence_source`：
 

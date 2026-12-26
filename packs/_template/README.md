@@ -43,6 +43,6 @@
 | `queries/<engine>/*` | 各引擎查询正文 | 是（缺失时导入不阻断，运行得 ERROR） |
 | `golden/*.json` | 标准答案（`make_golden.py` 生成或从可信来源转换） | 是 |
 | `rules.yaml` | 数据断言（24 项规则同构，可自由增减） | 否（缺失时无断言） |
-| `gate.yaml` | Gate 策略（默认 100% 口径） | 否（缺失用后端默认策略） |
+| `gate.yaml` | Gate 策略（默认 100% 口径） | 否（运行时读取；缺失用后端默认策略） |
 | `bootstrap.yaml` | 页面/脚本一键装载步骤 | 否（缺失时手工装载） |
 | `fixtures/recorded/*.json` | 离线回放 fixture（`demoMode: fixture` 时使用） | 否 |

@@ -4,6 +4,7 @@ import com.example.datatrust.assertion.AssertionResult;
 import com.example.datatrust.assertion.AssertionResultRepository;
 import com.example.datatrust.catalog.EngineProfile;
 import com.example.datatrust.catalog.EngineProfileRepository;
+import com.example.datatrust.config.PackNotFoundException;
 import com.example.datatrust.issue.Issue;
 import com.example.datatrust.issue.IssueRepository;
 import com.example.datatrust.issue.IssueStatus;
@@ -13,6 +14,8 @@ import com.example.datatrust.suite.TestResult;
 import com.example.datatrust.suite.TestResultRepository;
 import com.example.datatrust.suite.TestRun;
 import com.example.datatrust.suite.TestRunRepository;
+import com.example.datatrust.suite.TestSuite;
+import com.example.datatrust.suite.TestSuiteRepository;
 import com.example.datatrust.web.ApiException;
 import com.example.datatrust.web.ErrorCode;
 import com.example.datatrust.web.dto.GateView;
@@ -47,7 +50,9 @@ public class GateService {
     private final EngineProfileRepository engines;
     private final IssueRepository issues;
     private final GateResultRepository gates;
+    private final TestSuiteRepository suites;
     private final GateEvaluator evaluator;
+    private final GatePolicyLoader policies;
     private final ObjectMapper json;
 
     public GateService(
@@ -58,7 +63,9 @@ public class GateService {
             EngineProfileRepository engines,
             IssueRepository issues,
             GateResultRepository gates,
+            TestSuiteRepository suites,
             GateEvaluator evaluator,
+            GatePolicyLoader policies,
             ObjectMapper json) {
         this.runs = runs;
         this.cases = cases;
@@ -67,27 +74,31 @@ public class GateService {
         this.engines = engines;
         this.issues = issues;
         this.gates = gates;
+        this.suites = suites;
         this.evaluator = evaluator;
+        this.policies = policies;
         this.json = json;
     }
 
     @Transactional
     public GateView evaluate(long runId) {
         TestRun run = requireRun(runId);
-        GateOutcome outcome = evaluator.evaluate(input(run));
+        GatePolicyLoader.Loaded loaded = policyFor(run);
+        GateOutcome outcome = evaluator.evaluate(input(run), loaded.policy());
+        Map<String, Object> policySnapshot = policyMap(loaded);
 
         GateResult entity = gates.findTopByRunIdOrderByCreatedAtDesc(runId).orElseGet(GateResult::new);
         entity.setRunId(runId);
         entity.setDecision(outcome.decision().name());
         entity.setScore(outcome.score());
         entity.setLabel(outcome.label());
-        entity.setPolicy(writeJson(policyMap()));
+        entity.setPolicy(writeJson(policySnapshot));
         entity.setReasons(writeJson(outcome.reasons()));
         entity.setCreatedAt(Instant.now());
         gates.save(entity);
 
         return view(run, outcome.decision().name(), outcome.score(), outcome.label(),
-                entity.getCreatedAt(), outcome.reasons());
+                entity.getCreatedAt(), outcome.reasons(), policySnapshot);
     }
 
     @Transactional(readOnly = true)
@@ -95,7 +106,8 @@ public class GateService {
         TestRun run = requireRun(runId);
         return gates.findTopByRunIdOrderByCreatedAtDesc(runId).map(stored ->
                 view(run, stored.getDecision(), stored.getScore(), stored.getLabel(),
-                        stored.getCreatedAt(), readReasons(stored.getReasons())));
+                        stored.getCreatedAt(), readReasons(stored.getReasons()),
+                        readPolicy(stored.getPolicy())));
     }
 
     // ------------------------------------------------------------------
@@ -153,7 +165,8 @@ public class GateService {
             int score,
             String label,
             Instant decidedAt,
-            List<GateReason> reasons) {
+            List<GateReason> reasons,
+            Map<String, Object> policy) {
         Map<String, Integer> counts = new LinkedHashMap<>();
         counts.put(GateReason.BLOCKER, 0);
         counts.put(GateReason.WARNING, 0);
@@ -189,7 +202,7 @@ public class GateService {
                 label,
                 decidedAt,
                 reasons,
-                policyMap(),
+                policy,
                 counts,
                 new GateView.LayerScore(conformancePassed, conformanceTotal),
                 new GateView.LayerScore(reliabilityPassed, reliabilityTotal));
@@ -216,9 +229,47 @@ public class GateService {
         }
     }
 
-    private static Map<String, Object> policyMap() {
-        GatePolicy policy = GatePolicy.defaults();
+    /**
+     * 按本次运行所属套件的 pack 读取 {@code gate.yaml}；套件快照里没有 pack 或目录缺失时回落内置默认策略。
+     * 文件存在但内容非法时由 {@link GatePolicyLoader} 抛出异常，不静默掩盖。
+     */
+    private GatePolicyLoader.Loaded policyFor(TestRun run) {
+        try {
+            return policies.load(packId(run.getSuiteId()));
+        } catch (PackNotFoundException | IllegalArgumentException ex) {
+            return new GatePolicyLoader.Loaded(GatePolicy.defaults(), GatePolicy.SOURCE_DEFAULTS);
+        }
+    }
+
+    /** 从套件快照的 {@code source}（形如 {@code packs/movie-dw}）恢复 packId。 */
+    private String packId(Long suiteId) {
+        if (suiteId == null) {
+            return null;
+        }
+        TestSuite suite = suites.findById(suiteId).orElse(null);
+        if (suite == null) {
+            return null;
+        }
+        try {
+            JsonNode definition = json.readTree(suite.getDefinition());
+            String source = definition.path("source").asText("");
+            if (source.startsWith("packs/")) {
+                String candidate = source.substring("packs/".length()).trim();
+                if (!candidate.isEmpty() && !"null".equals(candidate)) {
+                    return candidate;
+                }
+            }
+        } catch (JsonProcessingException ignored) {
+            // 快照损坏时按未指定 pack 处理，由 PackLocator 决定或回落默认策略。
+        }
+        return null;
+    }
+
+    private static Map<String, Object> policyMap(GatePolicyLoader.Loaded loaded) {
+        GatePolicy policy = loaded.policy();
         Map<String, Object> map = new LinkedHashMap<>();
+        map.put("source", loaded.source());
+        map.put("requireAllPass", policy.requireAllPass());
         map.put("blockOnCaseFailure", policy.blockOnCaseFailure());
         map.put("blockOnCriticalAssertion", policy.blockOnCriticalAssertion());
         map.put("blockOnCoreQueryFailure", policy.blockOnCoreQueryFailure());
@@ -226,7 +277,19 @@ public class GateService {
         map.put("warnOnFixtureOnly", policy.warnOnFixtureOnly());
         map.put("warnPerformanceRegression", policy.warnPerformanceRegression());
         map.put("ignoreSeverity", policy.ignoreSeverity());
+        map.put("exitCodes", policy.exitCodes());
         return map;
+    }
+
+    private Map<String, Object> readPolicy(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return json.readValue(raw, new TypeReference<LinkedHashMap<String, Object>>() { });
+        } catch (JsonProcessingException ex) {
+            return Map.of();
+        }
     }
 
     private String writeJson(Object value) {

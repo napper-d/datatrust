@@ -235,7 +235,7 @@ Copy-Item -Recurse packs/_template packs/my-pack
 | `queries/<engine>/*` | 各引擎查询正文（SQL `:name` / Cypher `$name`；可选参数缺失自动补 NULL） |
 | `golden/<CASE>.json` | 标准答案，用 `make_golden.py` 从可信来源生成（见 3.2） |
 | `rules.yaml` | 数据断言（`UNIQUENESS` / `FOREIGN_KEY` / `NULL_RATE` / `VALUE_RANGE`）；可选 `engine`（默认 `postgres`）；缺失则该 pack 没有断言 |
-| `gate.yaml` | Gate 策略（默认 100% 验收口径）；缺失用后端默认策略 |
+| `gate.yaml` | Gate 策略（默认 100% 验收口径）；运行时由 `GatePolicyLoader` 读取；缺失用后端默认策略，内容非法报错 |
 | `bootstrap.yaml` | 一键装载步骤（`pg` / `hive` / `neo4j` / `script`）；缺失时页面提示手工装载 |
 | `bootstrap/*` | 建表 SQL、派生表 SQL、DDL、自定义脚本 |
 

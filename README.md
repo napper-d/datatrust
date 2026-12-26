@@ -175,6 +175,6 @@ datatrust/
 - [x] 可复现的 Docker 抽样数据环境：`scripts/bootstrap_demo.ps1`（PG `movie_dw_sample` + Neo4j 抽样图 + Spark sample 表，全部由 compose 管理；`sparkdata` 保存 Parquet，`sparkcatalog` 保存 Derby 元数据）
 - [x] **P0 可扩展性**：引擎类型/语言字符串化（无枚举白名单）+ 通用 `JdbcQueryExecutor`/`JdbcConnections`；`tables` 写入 `suite.yaml` 替代 `MovieTables`；`scripts/check_pack.py`、`packs/_template/`、`scripts/make_golden.py`；通用 loader + `bootstrap.yaml` + `run_bootstrap.py`；页面一键装载（现代文件夹选择框、异步日志轮询）
 - [x] 报告导出（A2，`GET /api/reports/{runId}?format=json|md` + 运行抽屉 / 证据页导出按钮；粒度仅一次运行，每次渲染覆盖 `report` 表同一 `(run_id, format)` 行）
-- [ ] `GateService` 读取 `gate.yaml`（已拍板延后，除非时间富余）
+- [x] **Gate 策略文件加载（A5）**：`GatePolicyLoader` 运行时读取 `packs/<packId>/gate.yaml`（缺失回落内置默认策略），`GateService` 按运行所属 pack 加载策略并把 `source` / `exitCodes` 写入快照，`GateEvaluator` 按开关判定
 
 范围与“明确不做”清单见 `../DataTrust-项目设计.md`。
