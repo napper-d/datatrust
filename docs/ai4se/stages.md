@@ -1,6 +1,6 @@
 # 项目级 AI4SE 记录：五阶段索引
 
-> Owner：M1（汇总）｜ 更新：2026-12-22 ｜ 对应 Assignment B「Project-wide AI4SE Record」
+> Owner：M1（汇总）｜ 更新：2026-12-26 ｜ 对应 Assignment B「Project-wide AI4SE Record」
 >
 > 个人日志：[m1.md](m1.md) · [m2.md](m2.md) · [m3.md](m3.md) · [m4.md](m4.md)
 > 阶段 1 细节：[phase-1-scaffold.md](phase-1-scaffold.md) ｜ 设计输入：[inputs/](inputs/) ｜ commit 存档：[commits/](commits/)
@@ -16,8 +16,8 @@
 |---|---|---|
 | 1. Requirements（需求与选题） | ✅ 已归档 | `inputs/`、`phase-1-scaffold.md`、`m1.md` |
 | 2. Design and planning（设计与规划） | ✅ 已归档 | `phase-1-scaffold.md`、`m1.md`、`m4.md` |
-| 3. Implementation（实现） | ✅ 已完成（M2/M3/M4、A1/A3、P0、A2 已合入/完成；M1 仅 A5 已拍板延后） | `m1.md`、`m2.md`、`m3.md`、`m4.md` |
-| 4. Testing and review（测试与评审） | ✅ 自动化 239 项全绿 + 三轮 PR 审阅 + 真实运行 #14 + A2 接口/浏览器实测；最终彩排待做 | `m2.md`、`m3.md`、`m4.md`、`docs/evidence/` |
+| 3. Implementation（实现） | ✅ 已完成（M2/M3/M4、A1/A3、P0、A2、OpenAPI 收尾与 PR #9 均已合入/完成；M1 仅 A5 已拍板延后） | `m1.md`、`m2.md`、`m3.md`、`m4.md` |
+| 4. Testing and review（测试与评审） | ✅ 自动化 253 项全绿 + PR 审阅（M2/M4/M3/新 UI/PR #9）+ 真实运行 #14/#15 + A2 接口/浏览器实测；最终彩排待做 | `m2.md`、`m3.md`、`m4.md`、`docs/evidence/` |
 | 5. Delivery（交付） | ⏳ 进行中（报告、slides、打包未完成；用户要求先不碰 PDF） | 本文件 §5 |
 
 ---
@@ -72,15 +72,17 @@
   - 约束：不改冻结接口；不伪造证据（`FallbackRunOrchestrator` 失败而非假装成功）；不跨 owner 越界（M2 对 `ValueEquality` / `CasePlanner` / `CaseRunner` / `GoldenCase` 的必要修改已在评审中记录）。
 - **团队产出**（按提交记录）：
   - **M1 组装层**：`8eefe69`（套件导入 / 运行接口 / 统一错误）、`ce1f148`（Gate + 问题同步）、`599792a`（前端接真实 API）、`466482f`（人工登记发现）、`93f791f`（证据来源 + 引擎注册）、`21e3630`（`CasePlanner → CaseRunner → ResultRecorder` 单用例执行链）、`65fcf72`（差异视图 `CaseDiffComposer`）、`30bf253`（运行状态不冒充 Gate）、`9f5a710`（契约包状态面板）、`b98d3da`（`movie_dw_sample` 装载脚本）、`b440752`（关闭 JSP Servlet 注册，修复 hive-jdbc 导致的嵌入式 Tomcat 启动失败）、`f50a708`（A1：24 条断言通用执行器 `RulePackLoader → AssertionExecutor → AssertionService`，收尾顺序改为「断言 → 问题台账 → Gate」，前端证据页标注 smoke）、`7555bd3`（A3：覆盖与影响页接入真实 `/api/lineage/coverage`、`/impact`、`/mermaid`，`/api/suites/{id}/cases` 增加 `tables`）、`dc840f2`（P0：引擎配置化 + 通用 JDBC 执行器 `JdbcQueryExecutor`/`JdbcConnections`，删除 `EngineType`/`QueryLanguage` 枚举与 `executor/postgres/*`）、`ac05d89`（P0：`tables` 进 `suite.yaml`，删除 `MovieTables`；`check_pack.py`、`make_golden.py`、`packs/_template/`）、`1efad3c`（P0：通用 loader `pg`/`hive`/`neo4j` + `bootstrap.yaml` + `run_bootstrap.py`）、`bb75b15`（P0：页面一键装载 `BootstrapService` + 原生对话框 + `PackBootstrap` 前端）、`163bec8`（A2：单次运行 JSON + Markdown 报告导出 `ReportService` / `ReportController` / 前端运行抽屉与证据页导出按钮）、`1349af5`（OpenAPI 收尾：M1 9 个 controller + `DraftController` 的 `@Tag`/`@Operation`/`@Parameter`/成功与错误响应示例，M1 与 M3 共享 DTO 的 `@Schema`，`@Content` 统一 `application/json`，`docs/contracts.md` §7 错误模型与旧端点口径清理）。
-  - **M2 PostgreSQL + 比较引擎 + 24 条规则**（PR #2）：`a2ae025`、`19262bc`、`c5ef506`、`5f04ede`、`be001d1`、`0bbd99e`、`7cb4345`、`b2443b0`。
+  - **M2 PostgreSQL + 比较引擎 + 24 条规则**（PR #2）：`a2ae025`、`19262bc`、`c5ef506`、`5f04ede`、`be001d1`、`0bbd99e`、`7cb4345`、`b2443b0`；**M2 OpenAPI + AI4SE + 文档**（PR #9）：`bb4c6d1`（`RunResultView`/`CaseDiff`/`AssertionResultView` 共 23 个字段 `@Schema`）、`dfed8ad`（`m2.md` 五阶段记录）、`b2607d1`（`compare.md`/`engine-postgres.md`/`queries/postgres/README.md`/`compare/README.md` 同步）。
   - **M3 JMS 异步编排 + Hive + fixture 回放**（PR #3）：`2a11fd6`（JMS 异步编排、Hive 执行器与 10 条 SQL、10 个 recorded fixture、fixture 回放、observation、`docker/hive/*`）、`d7c6bc4`（合并 `origin/main`）。
   - **M4 Neo4j + 血缘**（`feat/m4-lineage`）：`feb8e5b`、`0b4d09c`、`22cc724`、`1271a8d`、`27b21fb`、`e5c2b47`。
-  - **合并**：`e44f638`（GitHub PR #2，合入 M2）、`bb83af6`（本地合并 M4，解 2 处冲突）、`87ed5d0`（GitHub PR #3，合入 M3）。
+  - **合并**：`e44f638`（GitHub PR #2，合入 M2）、`bb83af6`（本地合并 M4，解 2 处冲突）、`87ed5d0`（GitHub PR #3，合入 M3）、`669a555`（PR #6，M4 文档与 OpenAPI）、`f0e9613`（PR #7，M3 文档与 OpenAPI）、`6c513f6`（PR #8，新前端 UI 合并 + 小修）、`8525a8b`（PR #9，合入 M2 OpenAPI 字段说明、AI4SE 五阶段与模块文档）。
 - **如何检查**：见 §4；每个提交都有对应的单元/集成测试，`mvn test` 在 A2 收尾时 239 项全绿。
 - **证据路径**：`backend/src/main/java/com/example/datatrust/`、`backend/src/test/java/`、`packs/movie-dw/`、`packs/_template/`、`frontend/src/`、`docs/compare.md`、`docs/lineage.md`、`docs/orchestration.md`、`docs/extending.md`、`docs/engine-postgres.md`、`docs/engine-hive.md`、`docs/engine-neo4j.md`、`docs/ai4se/m1.md`、`m2.md`、`m3.md`、`m4.md`。
 - **Git commit**：见上；完整清单与 diff 见 [`commits/INDEX.md`](commits/INDEX.md)。
-- **尚未交付（截至 2026-12-22，如实记录）**：
+- **尚未交付（截至 2026-12-26，如实记录）**：
   - **M1 剩余**：仅 `GateService` 仍用 `GatePolicy.defaults()`，未读 `packs/movie-dw/gate.yaml`（A5，已拍板延后）。24 条断言执行器（A1）、覆盖页接真实接口（A3）、P0 可扩展性与 A2 报告导出（`163bec8`）均已完成。
+  - **M2 OpenAPI/AI4SE/文档**：已随 PR #9（`bb4c6d1`、`dfed8ad`、`b2607d1`，合并 `8525a8b`）合入；`/api-docs` 41 schemas 的字段全部有 description 与 example（0 个字段缺描述）。
+  - **M3/M4 文档与 OpenAPI**：已随 PR #6（`669a555`）、PR #7（`f0e9613`）合入；无其他待收组员交付。
 
 ---
 
@@ -109,8 +111,9 @@
   - 合并冲突处理：`GoldenCase.java`（同一 null 参数修复，合并注释）、`SuiteAndRunApiTest.java`（M4 动态状态计算 + M2 postgres 11 断言 + `distinct()`），合并后测试通过；PR #3 合并演练无冲突。
   - M3/M4 文档收尾 PR 审阅与合并（2026-12-23）：PR #6（M4 `221d3d0`）与 PR #7（M3 `363901d`/`8ea7e25`/`7ad5772`）只改注解与文档、无逻辑改动；合并到 `main` 后 `f0e9613`，基线全量 `mvn test` **253 tests，0 failures / 0 errors / 0 skipped**，`/api-docs` 30 paths / 35 operations / 40 schemas。审阅意见见仓库外 `PR-M3-M4-审阅意见-20261223.md`。
   - 新前端 PR 审阅与合并（2026-12-24）：分支 `codex/report-ui-local`（`8c23ced`，Scilana）把前端升级为 8 页新 UI 并新增只读分页端点 `GET /api/runs/{id}/cases/{caseId}/rows`；在临时 worktree 上演练合并（仅 `RunController.java` 一处冲突）、跑合并态全量测试与浏览器走查（8 页 0 console error）。合并提交 `6c513f6` 内顺手小修：`History.jsx` 空态崩溃、`GlobalExceptionHandler` 缺参/类型错 400、`rows` 的 OpenAPI 注解、`CASE_DIFF_EXAMPLE`/`goldenVersion` 示例、`m3.md` 提交号回填、`contracts.md` §9.6 页面名、CI 加 `npm test`。合并后全量 `mvn test` **253 tests，0 failures / 0 errors / 0 skipped**（2026-12-24 02:12）；`npm test` 6 pass、`npm run build` 成功、`validate_pack.py` OK；`/api-docs` 31 paths / 36 operations / 41 schemas。审阅意见见仓库外 `PR-UI-审阅意见-20261223.md`。
+  - M2 OpenAPI/AI4SE/文档 PR 审阅与合并（2026-12-26）：PR #9（分支 `docs/m2-openapi-ai4se`，3 个提交 `bb4c6d1`/`dfed8ad`/`b2607d1`）只给 3 个读响应 DTO 补 23 个字段 `@Schema`、补 `m2.md` 五阶段记录、同步 4 个模块文档，未触碰共享文件、Java 逻辑、依赖或迁移；对照 `CaseDiffComposer`/`AssertionExecutor`/`AssertionService`/`GateEvaluator`/`JdbcConnections`/`JdbcQueryExecutor` 逐项核实示例与描述，4 个 Markdown 链接 0 坏链。`--no-ff` 合并 0 冲突（`8525a8b`），回填 `m2.md` 合并号。合并态全量 `mvn test` **253 tests，0 failures / 0 errors / 0 skipped**（2026-12-26 15:09:40，耗时 06:13，Docker 可用，`SuiteAndRunApiTest` 19 项实际执行）；`validate_pack.py` OK；`/api-docs` 31 paths / 36 operations / 41 schemas，**0 个 schema 字段无 description**；运行 #15 的 `results`/`assertions`/`diff` 返回与注解一致。审阅意见见仓库外 `PR-M2-审阅意见-20261226.md`。
 - **证据路径**：`docs/testing.md`、`docs/evidence/m2-stage6/`、`backend/src/test/java/`、`.github/workflows/ci.yml`、`docs/compare.md`、`docs/orchestration.md`、`docs/engine-postgres.md`、`docs/engine-hive.md`、`docs/engine-neo4j.md`。
-- **Git commit**：`0bbd99e`（基准 + 交叉验证 + 证据归档）、`1271a8d`（抽样数据 IT）、`22cc724`（包状态测试）、`65fcf72`（差异端到端测试）、`e44f638`、`bb83af6`（M2/M4 评审与合并）、`2a11fd6`、`d7c6bc4`、`87ed5d0`（M3 实现、合并 main、PR #3 合并）、`f50a708`（A1 断言执行器测试 + `SuiteAndRunApiTest` 异步等待）、`7555bd3`（A3 覆盖页与 `LineageServiceTest` coverage/mermaid 断言）、`a24f34b`（环境可复现性修复）、`dc840f2`、`ac05d89`、`1efad3c`、`bb75b15`（P0 可扩展性 4 个模块；全量测试 230 项、三引擎真实运行 #14 全绿）、`b8a7aaa`（概览通过率分母修复；全量测试 231 项）、`163bec8`（A2 单次运行 JSON/Markdown 报告导出；全量测试 239 项 + 浏览器实测）、`0efbd49`、`669a555`、`221d3d0`、`363901d`、`8ea7e25`、`7ad5772`、`f0e9613`（PR #4–#7 与文档收尾；基线 253 项）、`8c23ced`、`6c513f6`（新 UI PR 合并 + 小修；全量 253 项 + 浏览器走查）、`1349af5`（OpenAPI 收尾；全量 253 项 + `/api-docs` 脚本核对与真实数据走查）。
+- **Git commit**：`0bbd99e`（基准 + 交叉验证 + 证据归档）、`1271a8d`（抽样数据 IT）、`22cc724`（包状态测试）、`65fcf72`（差异端到端测试）、`e44f638`、`bb83af6`（M2/M4 评审与合并）、`2a11fd6`、`d7c6bc4`、`87ed5d0`（M3 实现、合并 main、PR #3 合并）、`f50a708`（A1 断言执行器测试 + `SuiteAndRunApiTest` 异步等待）、`7555bd3`（A3 覆盖页与 `LineageServiceTest` coverage/mermaid 断言）、`a24f34b`（环境可复现性修复）、`dc840f2`、`ac05d89`、`1efad3c`、`bb75b15`（P0 可扩展性 4 个模块；全量测试 230 项、三引擎真实运行 #14 全绿）、`b8a7aaa`（概览通过率分母修复；全量测试 231 项）、`163bec8`（A2 单次运行 JSON/Markdown 报告导出；全量测试 239 项 + 浏览器实测）、`0efbd49`、`669a555`、`221d3d0`、`363901d`、`8ea7e25`、`7ad5772`、`f0e9613`（PR #4–#7 与文档收尾；基线 253 项）、`8c23ced`、`6c513f6`（新 UI PR 合并 + 小修；全量 253 项 + 浏览器走查）、`1349af5`（OpenAPI 收尾；全量 253 项 + `/api-docs` 脚本核对与真实数据走查）、`bb4c6d1`、`dfed8ad`、`b2607d1`、`8525a8b`（PR #9 M2 OpenAPI/AI4SE/文档；全量 253 项 + `/api-docs` 41 schemas / 0 字段缺描述）。
 - **待补**：最终演示彩排；GitHub Actions 最近一次运行结果已确认（PR #3 head `d7c6bc4` 4 项 success）。
 
 ---
@@ -128,14 +131,15 @@
   - P0 可扩展性（`dc840f2`、`ac05d89`、`1efad3c`、`bb75b15` + 文档收尾）：引擎配置化与通用 JDBC、`tables` 进 `suite.yaml`、通用 `check_pack.py`/`make_golden.py`/`packs/_template/`、通用 loader + `bootstrap.yaml`、页面一键装载与原生对话框；全量测试 230 项全绿；真实运行 #14 三引擎全 LIVE 全绿（33/33 PASS、24/24 断言 PASS、Gate PASS score 100）；扩展步骤见 `docs/extending.md`。原生对话框选中/取消路径待用户桌面手动确认。
   - A2 报告导出（`163bec8`）：`ReportRenderer` SPI + JSON / Markdown 渲染器、`ReportService`（聚合 + `report` 表快照 upsert）、`ReportController`（`GET /api/reports/{runId}?format=json|md`）、前端运行抽屉与证据页导出按钮；全量测试 239 项全绿；运行 #14 / #12 / #9 接口实测与浏览器下载实测通过；契约写入 `docs/contracts.md` §9.8，手动验收清单写入 `docs/test-flow.md`（已加入 `docs/README.md` 索引）。
   - 新 UI 合入（`8c23ced` + 合并提交 `6c513f6`）：审阅并合并 `codex/report-ui-local`，前端升级为 8 页新 UI（测试报告 / 运行记录 / 结果对比 / 覆盖分析 / 质量检查 / 问题跟踪 / 数据管理 / 完整关系图），后端新增只读分页端点 `GET /api/runs/{id}/cases/{caseId}/rows`；合并时顺手修 `History.jsx` 空态、缺参/类型错 400、`rows` OpenAPI 注解、M3 示例与 `m3.md` 回填、`contracts.md` §9.6 页面名、CI 加 `npm test`；全量测试 253 项全绿，浏览器走查 8 页 0 console error。
-  - OpenAPI 收尾（`1349af5`）：M1 负责的 9 个 controller（21 个端点）与 `DraftController`（2 个 `query-draft` 端点）补齐 `@Tag`/`@Operation`/`@Parameter`/成功与错误响应示例；M1 DTO 与 M3 遗留的 6 个 DTO 补 `@Schema`；`rows` 的 409 补示例；全部 `@Content` 统一 `application/json`（报告 JSON/Markdown 与草稿 ZIP 保留各自 mediaType）；`docs/contracts.md` §7 标注 `/api/datasets/*` v1 不实现、补 `GET /api` 与 `query-draft` 行、错误模型改为 `ErrorResponse` 实际形状 + `ErrorCode` 7 个错误码（删 `EXECUTOR_TIMEOUT`/`504`）。实测 `/api-docs` 31 paths / 36 operations / 41 schemas，36 个操作均有 tag/summary/description、参数说明、2xx schema 与示例、真实错误码的 `ErrorResponse` 示例；`/swagger-ui.html` 200；真实运行 #15 走查全部端点返回与注解一致；全量 `mvn test` **253 tests，0 failures / 0 errors / 0 skipped**（2026-12-24 15:14，Docker 可用）。剩余：M2 的 `RunResultView`/`CaseDiff`/`AssertionResultView` 23 个字段待 M2 交付 `@Schema`。
+  - OpenAPI 收尾（`1349af5`）：M1 负责的 9 个 controller（21 个端点）与 `DraftController`（2 个 `query-draft` 端点）补齐 `@Tag`/`@Operation`/`@Parameter`/成功与错误响应示例；M1 DTO 与 M3 遗留的 6 个 DTO 补 `@Schema`；`rows` 的 409 补示例；全部 `@Content` 统一 `application/json`（报告 JSON/Markdown 与草稿 ZIP 保留各自 mediaType）；`docs/contracts.md` §7 标注 `/api/datasets/*` v1 不实现、补 `GET /api` 与 `query-draft` 行、错误模型改为 `ErrorResponse` 实际形状 + `ErrorCode` 7 个错误码（删 `EXECUTOR_TIMEOUT`/`504`）。实测 `/api-docs` 31 paths / 36 operations / 41 schemas，36 个操作均有 tag/summary/description、参数说明、2xx schema 与示例、真实错误码的 `ErrorResponse` 示例；`/swagger-ui.html` 200；真实运行 #15 走查全部端点返回与注解一致；全量 `mvn test` **253 tests，0 failures / 0 errors / 0 skipped**（2026-12-24 15:14，Docker 可用）。M2 的 23 个字段 `@Schema` 已由 PR #9（`bb4c6d1`，合并 `8525a8b`）补齐，合并后 `/api-docs` 41 schemas **0 个字段缺 description**。
+  - M2 交付合入（PR #9，`8525a8b`）：`RunResultView`/`CaseDiff`/`AssertionResultView` 23 个字段 `@Schema`（`bb4c6d1`）、`m2.md` 五阶段记录（`dfed8ad`）、4 个模块文档同步（`b2607d1`）；合并态全量 `mvn test` 253 项全绿（2026-12-26 15:09:40），`validate_pack.py` OK，`/api-docs` 31/36/41 且 0 个字段缺描述，运行 #15 的 `results`/`assertions`/`diff` 返回与注解一致。审阅意见见仓库外 `PR-M2-审阅意见-20261226.md`。
 - **待办清单**：
   - [x] M3 合入（JMS 编排 + Hive 10 条查询 + 10 个 recorded fixture），全量测试 207 项通过
   - [x] 跑一次真实端到端运行（三引擎全 LIVE，运行 #13 / #14：33/33 PASS、24/24 断言 PASS、Gate PASS）
   - [x] M1 剩余实现之一：24 条断言的通用执行器（`f50a708`，`movie_dw_sample` 上 24 条 PASS）
   - [x] 覆盖与影响页接入真实 `/api/lineage/*`（`7555bd3`）
   - [x] M1 负责部分的 OpenAPI 收尾（`1349af5`：31 paths / 36 operations / 41 schemas，全量测试 253 项）
-  - [ ] 收集组员三块交付（M2：3 个 DTO `@Schema` + `m2.md` + 文档；M3/M4 文档补充）并审阅合并
+  - [x] 收集组员三块交付（M2：3 个 DTO `@Schema` + `m2.md` + 文档 → PR #9 / `8525a8b`；M3/M4 文档补充 → PR #6/#7）并审阅合并
   - [x] M1 剩余实现：报告导出（JSON + Markdown，A2，`163bec8`，全量测试 239 项、接口与浏览器实测通过）
   - [ ] `GateService` 读 `gate.yaml`（A5，已拍板延后）
   - [x] 修正 Neo4j 现场数据源：`datatrust-neo4j` 改为 compose 管理的抽样图（94,790 节点 / 141,163 关系），真实运行 #13/#14 的 12 条 Neo4j 查询全部 PASS
