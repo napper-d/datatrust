@@ -1713,6 +1713,9 @@ textarea {
   color: var(--dim);
   font-size: 11px;
 }
+.engine-short > span > svg {
+  margin: auto;
+}
 .engine-short .present svg {
   margin: auto;
   color: var(--good);
