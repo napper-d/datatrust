@@ -9,7 +9,7 @@ import {
   X,
   TriangleAlert
 } from 'lucide-react';
-import { nameOf, tiers, downloadBlob, ms, color, problem, caseStatus } from './model';
+import { nameOf, tiers, downloadBlob, ms, color, problem, caseStatus, finished } from './model';
 import { useApp } from './context';
 import { DatabaseIcon } from './art';
 import { Tabs, ChooseCase } from './Controls';
@@ -23,28 +23,52 @@ const unames = {
   genre_dim: '类型',
   entity_genre: '作品与类型'
 };
+function runEngineMap(rows, run) {
+  if (!finished(run) || !rows.length) return null;
+  const map = new Map();
+  for (const row of rows) {
+    if (!map.has(row.caseId)) map.set(row.caseId, new Set());
+    map.get(row.caseId).add(row.engine);
+  }
+  return map;
+}
+function enginesFor(c, map) {
+  if (!map) return c.engines;
+  const seen = map.get(c.id) || new Set();
+  const ordered = c.engines.filter((e) => seen.has(e));
+  for (const e of seen) if (!ordered.includes(e)) ordered.push(e);
+  return ordered;
+}
 function MatrixBoard() {
-  const { matches, active, select, cases, current, engines } = useApp();
+  const { matches, active, select, cases, current, engines, rows, run } = useApp();
   const [filter, set] = useState('all');
-  const range = (key) => cases.filter((c) => key === 'all' || String(c.engines.length) === key);
+  const map = runEngineMap(rows, run);
+  const matrix = map ? cases.filter((c) => map.has(c.id)) : cases;
+  const range = (key) =>
+    matrix.filter((c) => key === 'all' || String(enginesFor(c, map).length) === key);
   const groups = { all: '全部' };
-  for (const n of [...new Set(cases.map((c) => c.engines.length))]) groups[n + 'db'] = n + ' 个库';
-  const id = filter.replace('db', '');
-  const showAll = filter === 'all' || !range(id).includes(current);
-  const shown = showAll ? cases : range(id);
+  for (const n of [...new Set(matrix.map((c) => enginesFor(c, map).length))])
+    groups[n + 'db'] = n + ' 个库';
+  const activeFilter = Object.hasOwn(groups, filter) ? filter : 'all';
+  const id = activeFilter.replace('db', '');
+  const showAll = activeFilter === 'all' || !range(id).includes(current);
+  const shown = showAll ? matrix : range(id);
   const focus = (key) => {
     set(key);
     const next = range(key.replace('db', ''));
-    if (!next.includes(current)) select(next[0].id);
+    if (next.length && !next.includes(current)) select(next[0].id);
   };
   const colStyle = { '--n': shown.length };
   return (
     <section className="panel grid-panel">
       <div className="panel-head">
         <h3>
-          数据库覆盖<small>{shown.length} 个用例</small>
+          数据库覆盖
+          <small>
+            {shown.length} 个用例{map ? ' · 按本次运行' : ''}
+          </small>
         </h3>
-        <Tabs options={groups} value={showAll ? 'all' : filter} set={focus} label="按覆盖范围筛选" />
+        <Tabs options={groups} value={showAll ? 'all' : activeFilter} set={focus} label="按覆盖范围筛选" />
       </div>
       <div className="cov-scroll">
         <div className="cov-grid" style={colStyle}>
@@ -61,11 +85,12 @@ function MatrixBoard() {
               <div className="row">
                 <DatabaseIcon e={e} />
                 <b>{nameOf(e)}</b>
-                <small>{shown.filter((c) => c.engines.includes(e)).length}</small>
+                <small>{shown.filter((c) => enginesFor(c, map).includes(e)).length}</small>
               </div>
               {shown.map((c) => {
                 const r = matches(c.id).find((q) => q.engine === e);
-                const waiting = !r && c.engines.includes(e),
+                const declared = enginesFor(c, map);
+                const waiting = !r && declared.includes(e),
                   skip = r?.status === 'SKIPPED';
                 const label =
                   c.id +
@@ -106,11 +131,11 @@ function MatrixBoard() {
       <div className="cov-footer row wrap">
         <span>
           <i className="configured" />
-          已配置 {shown.reduce((n, c) => n + c.engines.length, 0)} 项
+          已配置 {shown.reduce((n, c) => n + enginesFor(c, map).length, 0)} 项
         </span>
         <span>
           <i />
-          未配置 {shown.reduce((n, c) => n + engines.length - c.engines.length, 0)} 项
+          未配置 {shown.reduce((n, c) => n + engines.length - enginesFor(c, map).length, 0)} 项
         </span>
         <div className="space" />
         <small>
@@ -146,11 +171,13 @@ function Lines({ n, flip = false }) {
   );
 }
 function Lineage({ pick }) {
-  const { active, matches, compare, failed, current: c } = useApp();
-  const rr = c.engines.map(
+  const { active, matches, compare, failed, current: c, rows, run } = useApp();
+  const map = runEngineMap(rows, run);
+  const engines = enginesFor(c, map);
+  const rr = engines.map(
     (engine) => matches(active).find((r) => r.engine === engine) || { engine, status: 'PENDING' }
   );
-  const pass = caseStatus(c, rr) === 'PASS';
+  const pass = caseStatus({ ...c, engines }, rr) === 'PASS';
   return (
     <div className="chain">
       <div className="nodes tables">
