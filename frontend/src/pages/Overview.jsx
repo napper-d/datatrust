@@ -44,7 +44,8 @@ function Cover() {
   const { gate, ruleRows: rules, diffs } = p;
   const { title, error, waiting } = verdict(run, gate, rules);
   const review = () => (diffs.length ? compare(diffs[0].caseId) : go('rules'));
-  const total = cases.reduce((n, c) => n + c.engines.length, 0);
+  const planned = cases.reduce((n, c) => n + c.engines.length, 0);
+  const queryTotal = busy(run) ? Math.max(rows.length, planned) : rows.length;
   return (
     <section className={'report-cover ' + (error ? 'error' : waiting ? 'waiting' : '')}>
       <Terrain />
@@ -66,7 +67,7 @@ function Cover() {
             ],
             [
               rows.filter((r) => r.status === 'PASS').length,
-              Math.max(rows.length, total),
+              queryTotal,
               '查询通过',
               () => go('coverage')
             ],
